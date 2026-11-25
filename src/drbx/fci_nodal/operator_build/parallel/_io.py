@@ -6,9 +6,9 @@ from pathlib import Path
 import numpy as np
 
 
-def load(path):
+def load(path, fields=None):
     with np.load(path, allow_pickle=False) as data:
-        return {name: data[name] for name in data.files}
+        return {name: data[name] for name in (data.files if fields is None else fields)}
 
 
 def save(path, **arrays):

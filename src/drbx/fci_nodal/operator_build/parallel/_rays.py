@@ -3,7 +3,7 @@
 from collections import deque
 from concurrent.futures import ProcessPoolExecutor
 from contextlib import contextmanager
-from functools import lru_cache
+from functools import cache, lru_cache, partial
 from hashlib import sha256
 from itertools import islice
 import json
@@ -92,12 +92,18 @@ class RayCache:
         dump(self.root / 'ledger.json', ledger)
 
     def append_call(self, call):
+        self.append_calls([call])
+
+    def append_calls(self, calls):
+        if not calls:
+            return
         ledger = self.ledger
-        replacement = dict(ledger, new_rays=ledger['new_rays'] + call['rays'],
-                           calls=[*ledger['calls'], call])
+        replacement = dict(ledger, new_rays=ledger['new_rays'] + sum(call['rays'] for call in calls),
+                           calls=[*ledger['calls'], *calls])
         self._write_ledger(replacement)
         self.ledger = replacement
-        self._index_call(call)
+        for call in calls:
+            self._index_call(call)
 
     @contextmanager
     def tracing(self, evaluator_factory):
@@ -166,13 +172,37 @@ class RayCache:
         return self.root / filename
 
     def lookup(self, seed, delta):
+        return self._lookup(seed, delta, self._file)
+
+    def field_reader(self, *fields):
+        """Read selected archive members once per reader, for read-only scans."""
+        @cache
+        def load_file(filename):
+            return load(self._file_path(filename), fields)
+
+        return partial(self._lookup, load_file=load_file, fields=fields)
+
+    def _lookup(self, seed, delta, load_file, fields=None):
         q = np.array(seed, float)
         q[1:] %= TAU
         location = self.entries.get(key(q, delta))
         if location is None:
-            return self.archive(q, delta) if self.archive is not None else None
+            row = self.archive(q, delta) if self.archive is not None else None
+            return row if row is None or fields is None else {name: row[name] for name in fields}
         filename, index = location
-        return {name: array[index] for name, array in self._file(filename).items()}
+        return {name: array[index] for name, array in load_file(filename).items()}
+
+    def _find_cached(self, seeds, delta, keys):
+        # One observation can visit more archives than the shared LRU holds.
+        # Its row views already retain the decoded arrays until assembly.
+        load_file = cache(self._file)
+        found, missing = {}, []
+        for i, k in enumerate(keys):
+            if k not in found:
+                found[k] = self._lookup(seeds[i], delta[i], load_file)
+                if found[k] is None:
+                    missing.append(i)
+        return found, missing
 
     def trace_cached(self, ev, seeds, delta, label):
         seeds = np.array(seeds, float)
@@ -182,12 +212,7 @@ class RayCache:
         if not len(seeds):
             return dict(seed=seeds, delta=delta, history=np.empty((0, STEPS, 4, 3)),
                         hit=np.empty(0, bool), wall=np.empty((0, 3)), wall_length=np.empty(0))
-        found, missing = {}, []
-        for i, k in enumerate(keys):
-            if k not in found:
-                found[k] = self.lookup(seeds[i], delta[i])
-                if found[k] is None:
-                    missing.append(i)
+        found, missing = self._find_cached(seeds, delta, keys)
         budget = self.book()
         if missing:
             self.check_call_budget(len(missing))

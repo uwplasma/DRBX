@@ -4,6 +4,7 @@ import hashlib
 import json
 import multiprocessing as mp
 import os
+from pathlib import Path
 import signal
 from time import monotonic, sleep
 from types import SimpleNamespace
@@ -48,6 +49,62 @@ def test_polygon_trace_dispatch_keeps_batch_and_ledger_order(runtime_module, tmp
     assert serial == parallel
 
 
+def test_polygon_trace_reads_each_archive_once_per_observation(runtime_module, tmp_path, monkeypatch):
+    rays = runtime_module('operator_build.parallel._rays')
+    options = runtime_module().PolygonBuildOptions()
+    cache = rays.RayCache(tmp_path, options, _stub_trace)
+    evaluator = SimpleNamespace(beta_min=np.inf, beta_max=-np.inf, max_u=0.)
+    seeds = np.column_stack((np.arange(1., 21.)/21, np.zeros((20, 2))))
+    for offset in range(10):
+        cache.trace_cached(evaluator, seeds[[offset, offset+10]], .1, 'priming')
+
+    files = {path.name: path.read_bytes() for path in cache.root.iterdir()}
+    decode = rays.load
+    reads = []
+
+    def record(path):
+        reads.append(path.name)
+        return decode(path)
+
+    monkeypatch.setattr(rays, 'load', record)
+    request = seeds[np.r_[np.arange(20), [0, 19]]]
+    observed = cache.trace_cached(evaluator, request, .1, 'observation')
+    np.testing.assert_array_equal(observed['endpoint'], request + .1)
+    assert reads == [f'{index:08d}_0.npz' for index in range(10)]
+    assert files == {path.name: path.read_bytes() for path in cache.root.iterdir()}
+    cache._file.cache_clear()
+
+
+def test_polygon_projection_reader_loads_only_requested_members(runtime_module, tmp_path, monkeypatch):
+    rays = runtime_module('operator_build.parallel._rays')
+    io = runtime_module('operator_build.parallel._io')
+    options = runtime_module().PolygonBuildOptions()
+    imported = {'hit': False, 'wall': np.zeros(3), 'history': np.zeros((64, 4, 3))}
+    cache = rays.RayCache(tmp_path, options, _stub_trace, archive=lambda q, delta: imported)
+    seeds = np.array([[.3, 0., 0.], [.4, 0., 0.]])
+    for index, seed in enumerate(seeds):
+        name = f'0000000{index}_0.npz'
+        io.save(cache.root/name, hit=[True], wall=[seed], history=np.ones((1, 64, 4, 3)))
+        cache.append_call({'rays': 1, 'batches': [{'file': name, 'keys': [rays.key(seed, .1)]}]})
+
+    opened = []
+    decode = rays.load
+
+    def record(path, fields):
+        opened.append((path.name, fields))
+        return decode(path, fields)
+
+    monkeypatch.setattr(rays, 'load', record)
+    reader = cache.field_reader('hit', 'wall')
+    for row in [0, 1, 0]:
+        got = reader(seeds[row], .1)
+        assert got.keys() == {'hit', 'wall'} and got['hit']
+        np.testing.assert_array_equal(got['wall'], seeds[row])
+    got = reader([.5, 0., 0.], .1)
+    assert got.keys() == {'hit', 'wall'} and not got['hit']
+    assert opened == [(f'0000000{index}_0.npz', ('hit', 'wall')) for index in range(2)]
+
+
 def test_polygon_plane_commit_keeps_serial_files(runtime_module, tmp_path, monkeypatch):
     from concurrent.futures import ThreadPoolExecutor
     from functools import partial
@@ -73,7 +130,10 @@ def test_polygon_plane_commit_keeps_serial_files(runtime_module, tmp_path, monke
             archive = root/f'history/base_{plane}.json'
             archive.parent.mkdir(exist_ok=True)
             source.rename(archive)
-        result = rays.trace_cached(ev, seeds[:13] if first else seeds[8:], .1, f'{phase} strip{plane}')
+        label = f'{phase} strip{plane}'
+        if first:
+            rays.trace_cached(ev, seeds[:5], .1, label)
+        result = rays.trace_cached(ev, seeds[:13] if first else seeds[8:], .1, label)
         io.save(root/f'outputs/{phase}_{plane}.npz', **result)
         io.dump(root/f'checkpoints/{phase}_{plane}.json', dict(plane=plane))
         log(f'{phase} plane {plane} checkpoint')
@@ -94,6 +154,13 @@ def test_polygon_plane_commit_keeps_serial_files(runtime_module, tmp_path, monke
         root = tmp_path/('parallel' if parallel else 'serial')
         root.mkdir()
         rays, ev, logs = ray_cache(root, options, _stub_trace), evaluator(), []
+        writes, write_ledger = [], rays._write_ledger
+
+        def record_ledger(ledger):
+            writes.append(ledger['new_rays'])
+            write_ledger(ledger)
+
+        monkeypatch.setattr(rays, '_write_ledger', record_ledger)
         stages = bind((root, rays, ev, logs.append))
         for phase in ('base', 'refine'):
             if not parallel:
@@ -118,6 +185,7 @@ def test_polygon_plane_commit_keeps_serial_files(runtime_module, tmp_path, monke
                 publish = partial(execution.run_plane_phase, pool, root, rays, ev, logs.append, work=work)
                 driver._run_phase(stages, phase, range(2), publish)
             assert completion == [1, 0]
+        assert writes == ([13, 26, 34, 42] if parallel else [5, 13, 18, 26, 34, 42])
         assert logs == [
             line
             for phase, plane, count in [('base', 0, 13), ('base', 1, 26), ('refine', 0, 34), ('refine', 1, 42)]
@@ -126,6 +194,50 @@ def test_polygon_plane_commit_keeps_serial_files(runtime_module, tmp_path, monke
         files = {p.relative_to(root): p.read_bytes() for p in root.rglob('*') if p.is_file()}
         states.append((files, rays.book(), (ev.beta_min, ev.beta_max, ev.max_u), logs))
     assert states[0] == states[1]
+
+
+def test_polygon_plane_ledger_failure_can_be_retried(runtime_module, tmp_path, monkeypatch):
+    execution = runtime_module('operator_build.parallel._plane_execution')
+    cache_type = runtime_module('operator_build.parallel._rays').RayCache
+    options = runtime_module().PolygonBuildOptions()
+    root = tmp_path/'route'
+    cache = cache_type(root, options, _stub_trace)
+    evaluator = SimpleNamespace(beta_min=np.inf, beta_max=-np.inf, max_u=0.)
+    cache.trace_cached(evaluator, [[.3, 0., 0.]], .1, 'prefix')
+    prefix = (cache.root/'ledger.json').read_bytes()
+    checkpoint = Path('checkpoints/plane.json')
+
+    def stage(private):
+        worker = cache_type(private, options, _stub_trace)
+        worker.trace_cached(evaluator, [[.4, 0., 0.]], .1, 'plane first')
+        worker.trace_cached(evaluator, [[.5, 0., 0.]], .1, 'plane second')
+        execution.dump(private/checkpoint, {'complete': True})
+        return execution._PlaneResult(0, worker.book()['calls'], execution._extrema(evaluator),
+                                      (checkpoint,), (), ())
+
+    def fail_write(ledger):
+        raise OSError('ledger write failed')
+
+    private = tmp_path/'first'
+    result = stage(private)
+    with monkeypatch.context() as mock:
+        mock.setattr(cache, '_write_ledger', fail_write)
+        with pytest.raises(OSError, match='ledger write failed'):
+            execution._publish_plane(cache, evaluator, print, root, private, result)
+    assert (cache.root/'ledger.json').read_bytes() == prefix
+    assert not (root/checkpoint).exists()
+
+    replay = cache_type(root, options, _stub_trace)
+    private = tmp_path/'retry'
+    execution._publish_plane(replay, evaluator, print, root, private, stage(private))
+    assert (root/checkpoint).is_file()
+    assert [call['label'] for call in replay.book()['calls']] == ['prefix', 'plane first', 'plane second']
+    assert replay.book()['new_rays'] == 3
+    for index, radius in enumerate([.3, .4, .5]):
+        assert (replay.root/f'{index:08d}_0.npz').is_file()
+        np.testing.assert_array_equal(replay.lookup([radius, 0., 0.], .1)['endpoint'],
+                                      np.array([radius, 0., 0.]) + .1)
+    replay._file.cache_clear()
 
 
 _test_tracers = None

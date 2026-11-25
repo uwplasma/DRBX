@@ -39,7 +39,7 @@ def bind(context):
      gap_centroid_trace_audit=load(OUT/f'arrays/gap_centroid_trace_audit_N{N}_{k}.npz');mp=OUT/f'arrays/midpoints_N{N}_{k}.npz'
      if mp.exists():m=load(mp)
      else:
-      assert projection;tt=p['tri'][gap_centroid_trace_audit['parent'][gap_centroid_trace_audit['subdivide']]];ee=edges(tt);xy=p['xy'][ee].mean(1);cache=Lookup();wh=p['wallhit'];vt=np.where(np.isfinite(wh[:,:,2]),abs((wh[:,:,2]-(k+1)*HOP+np.pi)%TAU-np.pi)/HOP,1.);tau=vt[ee].mean(1)
+      assert projection;tt=p['tri'][gap_centroid_trace_audit['parent'][gap_centroid_trace_audit['subdivide']]];ee=edges(tt);xy=p['xy'][ee].mean(1);cache=Lookup('hit','wall');wh=p['wallhit'];vt=np.where(np.isfinite(wh[:,:,2]),abs((wh[:,:,2]-(k+1)*HOP+np.pi)%TAU-np.pi)/HOP,1.);tau=vt[ee].mean(1)
       for i,x in enumerate(xy):
        _,_,observed=cache.observation(x,k)
        for s in range(2):
@@ -62,8 +62,9 @@ def bind(context):
 
 
     def project():
-     cache=Lookup();rows=[];missing_first=set();tails=0;midpoint_missing=set();conditional=False
+     rows=[];missing_first=set();tails=0;midpoint_missing=set();conditional=False
      for k in range(NP):
+      cache=Lookup('hit','wall')
       p,gap_centroid_trace_audit,v,tri,parents,jobs=inputs(k,True);known=0;tail=0;first=set();conditional|=not (OUT/f'arrays/midpoints_N{N}_{k}.npz').exists()
       for x in v['xy'][len(p['xy']):]:
        q,z,_=cache.observation(x,k)

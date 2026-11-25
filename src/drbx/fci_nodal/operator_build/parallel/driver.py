@@ -53,6 +53,10 @@ def _context(root, ev, options, layout_builder, shared_polygon, rays, prior_ledg
     class Lookup:
         ray = staticmethod(rays.lookup)
 
+        def __init__(self, *fields):
+            if fields:
+                self.ray = rays.field_reader(*fields)
+
         def observation(self, ref, k):
             transform = shared.transform
             xy,_=transform(np.asarray(ref)[None],'half');q=seeds(xy,(k+1)*HOP)[0];z=[self.ray(tuple(q),s*HOP) for s in [-1,1]];tau=[]

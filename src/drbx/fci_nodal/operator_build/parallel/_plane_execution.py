@@ -132,17 +132,22 @@ def _publish_plane(rays, evaluator, log, root, private, result):
     """Publish files and assign each ray batch its serial call ordinal."""
     if result.extrema[0] <= result.extrema[1]:
         merge_extrema(evaluator, result.extrema)
-    for old_index, call in enumerate(result.calls, result.first_call):
-        rays.check_call_budget(call['rays'])
-        new_index = len(rays.book()['calls'])
+    rays.check_call_budget(sum(call['rays'] for call in result.calls))
+    first = len(rays.book()['calls'])
+    calls = []
+    for offset, call in enumerate(result.calls):
         batches = []
         for batch in call['batches']:
             prefix, tail = batch['file'].split('_', 1)
-            assert int(prefix) == old_index
-            filename = f'{new_index:08d}_{tail}'
+            assert int(prefix) == result.first_call + offset
+            filename = f'{first + offset:08d}_{tail}'
             (private/'rays'/batch['file']).replace(rays.root/filename)
             batches.append(dict(batch, file=filename))
-        rays.append_call(dict(call, batches=batches))
+        calls.append(dict(call, batches=batches))
+
+    # No later plane can see a partial result. Publish the ledger after its
+    # archives exist and before making the plane's checkpoints visible.
+    rays.append_calls(calls)
 
     for relative in result.files:
         source, target = private/relative, root/relative
