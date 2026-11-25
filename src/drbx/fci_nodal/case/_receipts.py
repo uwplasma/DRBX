@@ -2,9 +2,12 @@
 
 import hashlib
 import json
+import os
 import resource
 import sys
 import time
+from concurrent.futures import ThreadPoolExecutor
+from itertools import chain
 from pathlib import Path
 
 from .._hashing import sha256_file as digest
@@ -52,15 +55,48 @@ def write_json(path, data):
                     encoding="utf-8")
 
 
+# Listing and hashing a product tree wait on the file system for each file, so both are spread over threads.
+HASH_THREADS = 32
+HASH_BATCH = 256
+
+
+def _scan(directory):
+    files, folders = [], []
+    with os.scandir(directory) as entries:
+        for entry in entries:
+            if entry.is_dir(follow_symlinks=False):
+                folders.append(entry.path)
+            elif entry.is_file():
+                files.append(entry.path)
+    return files, folders
+
+
+def _files_below(directory, pool):
+    """Files below a directory; links to files count, linked directories are not entered."""
+    files, pending = [], [pool.submit(_scan, directory)]
+    while pending:
+        found, folders = pending.pop().result()
+        files.extend(found)
+        pending.extend(pool.submit(_scan, folder) for folder in folders)
+    return files
+
+
+def _digests(paths):
+    return [digest(path) for path in paths]
+
+
 def file_receipts(products):
     files = set()
-    for value in products:
-        path = Path(value).resolve(strict=True)
-        if path.is_dir():
-            files.update(p for p in path.rglob("*") if p.is_file())
-        else:
-            files.add(path)
-    return {str(path): digest(path) for path in sorted(files)}
+    with ThreadPoolExecutor(HASH_THREADS) as pool:
+        for value in products:
+            path = Path(value).resolve(strict=True)
+            if path.is_dir():
+                files.update(_files_below(str(path), pool))
+            else:
+                files.add(str(path))
+        ordered = sorted(files, key=lambda name: name.split(os.sep))
+        batches = [ordered[lo:lo + HASH_BATCH] for lo in range(0, len(ordered), HASH_BATCH)]
+        return dict(zip(ordered, chain.from_iterable(pool.map(_digests, batches))))
 
 
 def code_files(name, recorded=()):

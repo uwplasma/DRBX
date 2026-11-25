@@ -2,6 +2,7 @@
 
 from dataclasses import replace
 from hashlib import sha256
+from pathlib import Path
 import sys
 from types import ModuleType, SimpleNamespace
 
@@ -71,6 +72,37 @@ def test_stream_sha256_matches_whole_file(size, tmp_path, runtime_module):
     path.write_bytes(contents)
     with path.open('rb') as stream:
         assert hashing.sha256_stream(stream) == sha256(contents).hexdigest()
+
+
+def test_file_receipts_match_one_by_one_listing_and_hashing(tmp_path, runtime_module):
+    receipts = runtime_module('case._receipts')
+    tree = tmp_path/'tree'
+    for index in range(700):
+        folder = tree/f'part{index % 7}'/f'leaf.{index % 3}' if index % 2 else tree/f'part{index % 7}'
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder/f'file_{index:04d}.bin').write_bytes(bytes([index % 251]) * (index * 37 % 5000))
+    (tree/'part0.extra').write_bytes(b'beside a folder of a similar name')
+    (tree/'empty').mkdir()
+    (tree/'link_to_file').symlink_to(tree/'part0.extra')
+    (tree/'link_to_folder').symlink_to(tree/'part1', target_is_directory=True)
+    (tree/'broken_link').symlink_to(tree/'absent')
+    single = tmp_path/'single.json'
+    single.write_text('{}')
+    products = [tree, single, tree/'part2'/'file_0002.bin']
+
+    files = set()
+    for value in products:
+        path = Path(value).resolve(strict=True)
+        if path.is_dir():
+            files.update(p for p in path.rglob('*') if p.is_file())
+        else:
+            files.add(path)
+    expected = {str(path): sha256(path.read_bytes()).hexdigest() for path in sorted(files)}
+
+    actual = receipts.file_receipts(products)
+    assert actual == expected
+    assert list(actual) == list(expected)
+    assert len(actual) == 703
 
 
 GEOMETRY_SOURCES = (
