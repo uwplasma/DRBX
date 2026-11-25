@@ -32,7 +32,9 @@ def load(path):
 def dump(path, value):
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(value, default=json_value, indent=2) + '\n')
+    text = json.dumps(value, default=json_value, indent=2) + '\n'
+    path.write_text(text)
+    return text
 
 
 def connect_ro(path):

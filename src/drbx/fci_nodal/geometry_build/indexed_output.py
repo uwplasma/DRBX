@@ -1,5 +1,9 @@
 """Write the geometry and Q indexes from one local stream of owner leaves."""
 from contextlib import closing
+from functools import partial
+from hashlib import sha256
+from itertools import islice
+import json
 import os
 from pathlib import Path
 import sqlite3
@@ -63,7 +67,20 @@ class Writer:
  def keys(self):
   return [key for key, in self.db.execute('select distinct key from fit_keys order by key')]
 
- def collect_part(self, root, part, published_root):
+ def _collect_leaf(self, root, shard, published_root, row):
+  rel,expected=row
+  leaf=self.root/rel; source=root/rel
+  data=(source/'complete.json').read_bytes()
+  if sha256(data).hexdigest()!=expected:raise RuntimeError(f'Owner leaf changed: {source}')
+  record=json.loads(data);old=encode(record['frame'],root)
+  record['frame']['path']=str(shard)
+  ref=encode(record['frame'],published_root)
+  record['containers']['data.bin']['path']=os.path.relpath(self.root/shard,leaf)
+  # dump writes ASCII JSON with a single LF on the sharded builder's POSIX hosts.
+  text=dump(leaf/'complete.json',record)
+  return rel,sha256(text.encode('ascii')).hexdigest(),old,ref
+
+ def collect_part(self, root, part, published_root, pool):
   """Attach one private worker index in canonical part order (sharded geometry scheduling and canonical collection owner_build.finish)."""
   self.part_start(part)
   done=load(root/'job_complete.json');versions=done['products']
@@ -73,14 +90,12 @@ class Writer:
   refs={}
   with closing(connect_ro(root/'index.sqlite')) as child:
    leaves=child.execute('select path,sha256 from leaf_hashes order by path')
-   for rel,expected in leaves:
-    leaf=self.root/rel; source=root/rel
-    if sha(source/'complete.json')!=expected:raise RuntimeError(f'Owner leaf changed: {source}')
-    record=load(source/'complete.json');old=encode(record['frame'],root)
-    record['frame']['path']=str(shard);refs[old]=encode(record['frame'],published_root)
-    record['containers']['data.bin']['path']=os.path.relpath(self.root/shard,leaf)
-    dump(leaf/'complete.json',record)
-    self.db.execute('insert into leaf_hashes values(?,?)',(rel,sha(leaf/'complete.json')))
+   collect_leaf=partial(self._collect_leaf,root,shard,published_root)
+   # Keep the executor's input bounded and consume it in the original SQL order.
+   while batch:=list(islice(leaves,256)):
+    for rel,digest,old,ref in pool.map(collect_leaf,batch):
+     refs[old]=ref
+     self.db.execute('insert into leaf_hashes values(?,?)',(rel,digest))
    if refs:os.link(root/'geometry.gds',self.root/shard)
    for row in child.execute('select * from chunks order by sequence,name'):
     self.db.execute('insert into chunks values(?,?,?,?,?,?,?,?,?)',(*row[:-1],row[-1]+self.shift))

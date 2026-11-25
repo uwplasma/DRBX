@@ -1,4 +1,5 @@
 """sharded geometry scheduling and canonical collection cubic rounds, owner prefixes and canonical collection on one host."""
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict
 import fcntl
 import os
@@ -56,12 +57,12 @@ def source_rounds(scheduler,root,planes):
             yield dict(kind='metric',output=clip.parent.parent/'metric'/clip.name,
                        plane=t['plane'],clip=str(clip),bounds=t['bounds'])
 
-    scheduler.run('source_q3_plans',plans(3))
-    scheduler.run('source_base',base_jobs())
-    scheduler.run('source_q8_plans',plans(8))
-    scheduler.run('source_fine',fine_jobs())
-    scheduler.run('source_metrics',metrics())
-    return [root/base for base in bases]
+    new_rays = scheduler.run('source_q3_plans',plans(3))
+    new_rays += scheduler.run('source_base',base_jobs())
+    new_rays += scheduler.run('source_q8_plans',plans(8))
+    new_rays += scheduler.run('source_fine',fine_jobs())
+    new_rays += scheduler.run('source_metrics',metrics())
+    return [root/base for base in bases],new_rays
 
 
 def owner_rounds(scheduler,root,options,m,ns,production,sources):
@@ -116,14 +117,15 @@ def build_identity(options,m):
     return fingerprint([fields,[content_pin(path) for path in dict.fromkeys(paths)]])
 
 
-def collect(root,output,scheduler,m,plan,parts,identity):
+def collect(root,output,scheduler,m,plan,parts,identity,new_rays):
     staging = Path(mkdtemp(dir=root/'attempts'))
     dump(staging/'assembly_plan.json',plan)
     writer = Writer(staging,m,plan)
     try:
-        for part in parts:
-            path = root/part['output']
-            writer.collect_part(path,path.name,output)
+        with ThreadPoolExecutor(max_workers=16) as pool:
+            for part in parts:
+                path = root/part['output']
+                writer.collect_part(path,path.name,output,pool)
         geometry = writer.finish(published_root=output)
         keys = writer.keys()
         tasks = [dict(kind='fit',output=f'fit_tasks/leaf_{lo:09d}',keys=keys[lo:lo+64])
@@ -134,12 +136,9 @@ def collect(root,output,scheduler,m,plan,parts,identity):
         writer.publish_reader()
     finally:
         writer.close()
-    for part in ('source','census'):
-        if (root/part).is_dir():
-            copytree(root/part,staging/part,copy_function=os.link)
+    if (root/'census').is_dir():
+        copytree(root/'census',staging/'census',copy_function=os.link)
     published = ('geometry.json','index.sqlite','parallel_geometry_reader.json','parallel_geometry_spans.sqlite','fit_manifest.json','plane_fit_keys.sqlite')
-    source = root/'source'
-    new_rays = sum(load(marker)['new_rays'] for marker in source.rglob('job_complete.json')) if source.is_dir() else 0
     dump(staging/'sharded_geometry_complete.json',dict(identity=identity,new_rays=new_rays,
                                              products={name:sha(staging/name) for name in published}))
     os.rename(staging,output)
@@ -166,9 +165,9 @@ def build_sharded(options,m,ns,production):
         scheduler = Scheduler(root,options,m,identity)
         try:
             planes = m['N']//m['replication_periods']
-            sources = source_rounds(scheduler,root,planes)
+            sources,new_rays = source_rounds(scheduler,root,planes)
             plan,parts = owner_rounds(scheduler,root,options,m,ns,production,sources)
-            collect(root,output,scheduler,m,plan,parts,identity)
+            collect(root,output,scheduler,m,plan,parts,identity,new_rays)
         finally:
             scheduler.close()
     return output

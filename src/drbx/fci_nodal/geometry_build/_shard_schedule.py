@@ -38,20 +38,20 @@ def atomic_record(path, value):
     os.replace(temp,path)
 
 
-def completed(root, task):
+def completed_record(root, task):
     target = root/task['output']
     marker = target/'job_complete.json'
     if not marker.exists():
         if target.exists():
             raise RuntimeError(f'Uncommitted canonical task: {target}')
-        return False
+        return None
     record = load(marker)
     if record['identity']!=task['identity']:
         raise RuntimeError(f'Resume task identity changed: {target}')
     for name,expected in record['products'].items():
         if sha(target/name)!=expected:
             raise RuntimeError(f'Resume task product changed: {target/name}')
-    return True
+    return record
 
 
 def commit(root, task, execute):
@@ -63,6 +63,7 @@ def commit(root, task, execute):
                   products={name:sha(private/name) for name in products})
     dump(private/'job_complete.json',marker)
     os.rename(private,target)
+    return rays
 
 
 def _initialize(root, lane, options, config):
@@ -82,9 +83,10 @@ def _initialize(root, lane, options, config):
 
 def _execute_block(root, block):
     started = time.monotonic()
+    rays = 0
     try:
         for task in block:
-            commit(root,task,_worker.execute)
+            rays += commit(root,task,_worker.execute)
             _stats['tasks'] += 1
     finally:
         _stats['task_wall_seconds'] += time.monotonic()-started
@@ -92,6 +94,7 @@ def _execute_block(root, block):
         _stats['peak_RSS_bytes'] = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss*(1 if sys.platform=='darwin' else 1024)
         _stats['new_rays'] = sum(rays.traced for rays in _worker.rays.values())
         atomic_record(_receipt,_stats)
+    return rays
 
 
 class Scheduler:
@@ -121,11 +124,16 @@ class Scheduler:
         return plan
 
     def run(self,label,descriptors):
+        """Finish a round and return its committed ray count, including reused tasks."""
         plan = self.tasks(label,descriptors)
         lanes = [[] for _ in self.pools]
+        rays = 0
         for task in sorted(plan,key=lambda desc:desc['output']):
-            if not completed(self.root,task):
+            record = completed_record(self.root,task)
+            if record is None:
                 lanes[slot_for(task,self.planes,self.total)].append(task)
+            else:
+                rays += record['new_rays']
 
         def blocks(jobs):
             batch = []
@@ -154,11 +162,11 @@ class Scheduler:
             done,_ = wait(pending,return_when=FIRST_COMPLETED)
             for future in done:
                 lane = pending.pop(future)
-                future.result()
+                rays += future.result()
                 submit(lane)
         count = len(plan)-sum(len(lane) for lane in lanes)
         atomic_record(self.root/'plans'/f'{label}.done',dict(tasks=len(plan),reused=count))
-        return plan
+        return rays
 
     def close(self):
         for pool in self.pools:
