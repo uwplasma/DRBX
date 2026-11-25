@@ -117,8 +117,11 @@ def _raw_owner(folder,owner,edges,route,plane_paths,geometry,fit,recipe,mu,B,ope
         width=fit['ids'].shape[1]
         if SOURCE_WINDOW*width*128>512*2**20:
             raise MemoryError('moment-reduced face quadrature fit batch exceeds the source working-byte budget')
-        for lo in range(0,nr,SOURCE_WINDOW):
-            hi=min(lo+SOURCE_WINDOW,nr)
+        # Every record of a batch can carry a full-width fit (wall-adjacent nodes), so the record window is
+        # also held to the entry bound; the rows written do not depend on where the batches are cut.
+        window=min(SOURCE_WINDOW,MAX_NNZ//width)
+        for lo in range(0,nr,window):
+            hi=min(lo+window,nr)
             index = slice(lo,hi) if direct_recipe else routed[lo:hi]
             ids = recipe[index]
             F=geometry.take('faces',ids)
