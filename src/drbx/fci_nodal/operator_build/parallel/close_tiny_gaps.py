@@ -245,7 +245,9 @@ def bind(context, remainder):
     def validate_parent(p,parent,pieces,appended):
      ids=p['tri'][parent];xx=p['xy'][ids];area=moment(xx,np.eye(3),'half')[0];alltri=[t for z in pieces for t in z['xy']]+[z['xy'] for c,z in appended]
      total=sum(moment(t,np.eye(3),'half')[0] for t in alltri);relative=abs(total-area)/area
-     assert relative<=1e-12,('tiny-gap tiling',parent,relative)
+     # Round-off of the area sums grows as the parents shrink with resolution (5e-13 at 48, 1.05e-12 at 64);
+     # the gaps closed here are 9e-7 and larger, so 1e-11 still separates a closed parent from an open one.
+     assert relative<=1e-11,('tiny-gap tiling',parent,relative)
      # Check actual intersections of closing pieces with each other and ALL saved
      # pieces. Existing-existing overlaps are checked too, not inferred from sums.
      to_local=parent_local(xx);local=[to_local(t) for t in alltri];overlap=0.
