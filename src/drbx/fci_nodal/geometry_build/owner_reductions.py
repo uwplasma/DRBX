@@ -1,5 +1,6 @@
 """Canonical source census, owner routing and ordered reductions."""
 import numpy as np
+from ._metric_packs import metric_leaves
 from .clipping_primitives import disk,cross
 from .production_splice import polygon_keys, retained_keys, source_band
 from .storage import arrays
@@ -15,8 +16,8 @@ def census(m,ns,k,base):
  N=m['N'];nt=m['angular_subdivisions']*N;xy,_,tri=disk(N,nt)
  mask=source_band(xy,tri,N,m['polygon_rings'],nt)
  got=np.zeros(len(tri));bounds=[];counts=[];allrecords=0
- for leaf in sorted((base/'metric').glob('leaf_*')):
-  z=arrays(leaf,['area','source_triangle']);np.add.at(got,z['source_triangle'],z['area']);counts.append(int((~mask[z['source_triangle']]).sum()));bounds.append(int(leaf.name.split('_')[-1]));allrecords+=len(z['area'])
+ for leaf,z in metric_leaves(base,['area','source_triangle']):
+  np.add.at(got,z['source_triangle'],z['area']);counts.append(int((~mask[z['source_triangle']]).sum()));bounds.append(int(leaf.split('_')[-1]));allrecords+=len(z['area'])
  area=cross(xy[tri][:,1]-xy[tri][:,0],xy[tri][:,2]-xy[tri][:,0])/2;bulk=~mask;diff=abs(got[bulk]-area[bulk]);relative=float(np.max(diff/area[bulk],initial=0));absolute=float(np.max(diff,initial=0))
  bad=(diff/area[bulk]>1e-10)&(diff>1e-14)
  if np.any(bad):raise ArithmeticError(('Original per-triangle amended source-coverage guard',k,np.flatnonzero(bulk)[bad].tolist(),relative,absolute))
@@ -37,14 +38,14 @@ def plane(m,plan,w,base,k,c,production):
   actual=k+per*K;ids=actual*I+np.arange(I);w.emit(f'physical_p{actual:03d}',dict(H=H,moments=mom/H[:,None],centroid=cent/H[:,None]),ids,w.owner(actual))
   ordinal=0
   original=plan['original_face_prefix'][k]+per*plan['coverage'][k]['source_records']
-  for leaf in sorted((base/'metric').glob('leaf_*')):
-   z=arrays(leaf);keep=~mask[z['source_triangle']];q=np.array(z['point'][keep]);q[:,2]=(q[:,2]+0.)%(2*np.pi);q[:,2]=(q[:,2]+per*period_angle)%(2*np.pi)
+  for leaf,z in metric_leaves(base):
+   keep=~mask[z['source_triangle']];q=np.array(z['point'][keep]);q[:,2]=(q[:,2]+0.)%(2*np.pi);q[:,2]=(q[:,2]+per*period_angle)%(2*np.pi)
    f=np.c_[actual*I+z['owners'][keep,0],((actual+1)%N)*I+z['owners'][keep,1],q,z['foot_left'][keep],z['foot_right'][keep],z['ell'][keep],z['mu'][keep]];ids=face0+per*plan['ad_per_period'][k]+ordinal+np.arange(len(f))
    if len(f):
     data=dict(faces=f,face_splice_provenance=np.ones(len(f),np.uint8),face_source_plane_triangle=np.c_[np.full(len(f),actual),z['source_triangle'][keep]])
     data['face_parent_row']=original+np.flatnonzero(keep)
     extra=production.metadata('face',ids,retained_keys(actual,z['source_quad_pair'][keep]))
-    w.emit(f'ad_k{k:03d}_per{per}_{leaf.name}',data,ids,w.owner(actual),extra)
+    w.emit(f'ad_k{k:03d}_per{per}_{leaf}',data,ids,w.owner(actual),extra)
    original+=len(keep)
    ordinal+=len(f)
   if ordinal!=plan['ad_per_period'][k]:raise RuntimeError('Count/prefix census changed')

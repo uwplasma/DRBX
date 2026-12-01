@@ -9,6 +9,7 @@ import sys
 from tempfile import mkdtemp
 import time
 
+from ._metric_packs import completed_metric_records
 from .storage import dump, fingerprint, load
 from .._hashing import sha256_file as sha
 
@@ -39,6 +40,8 @@ def atomic_record(path, value):
 
 
 def completed_record(root, task):
+    if task.get('kind') == 'metric_pack':
+        return completed_metric_records(root, (task,)).get(task['output'])
     target = root/task['output']
     marker = target/'job_complete.json'
     if not marker.exists():
@@ -56,6 +59,8 @@ def completed_record(root, task):
 
 def commit(root, task, execute):
     target = root/task['output']
+    if task['kind'] == 'metric_pack':
+        return execute(task,None,target)[2]
     target.parent.mkdir(parents=True,exist_ok=True)
     private = Path(mkdtemp(dir=root/'attempts'))
     result, products, rays = execute(task,private,target)
@@ -128,8 +133,14 @@ class Scheduler:
         plan = self.tasks(label,descriptors)
         lanes = [[] for _ in self.pools]
         rays = 0
-        for task in sorted(plan,key=lambda desc:desc['output']):
-            record = completed_record(self.root,task)
+        ordered = sorted(plan,key=lambda desc:desc['output'])
+        metric_records = completed_metric_records(self.root,
+            (task for task in ordered if task['kind']=='metric_pack'))
+        for task in ordered:
+            if task['kind']=='metric_pack':
+                record = metric_records.get(task['output'])
+            else:
+                record = completed_record(self.root,task)
             if record is None:
                 lanes[slot_for(task,self.planes,self.total)].append(task)
             else:

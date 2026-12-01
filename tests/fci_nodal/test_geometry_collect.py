@@ -11,6 +11,7 @@ import pytest
 
 from drbx.fci_nodal._hashing import sha256_file
 from drbx.fci_nodal.geometry_build import _shard_schedule, sharded
+from drbx.fci_nodal.geometry_build._metric_packs import write_metric_pack
 from drbx.fci_nodal.geometry_build._shard_schedule import Scheduler, commit
 from drbx.fci_nodal.geometry_build.indexed_output import Writer
 from drbx.fci_nodal.geometry_build.reader import GeometryReader
@@ -127,12 +128,15 @@ def test_source_rounds_count_reused_and_fresh_rays(tmp_path, monkeypatch):
         (tmp_path / name).mkdir()
     made = []
 
-    def execute(task, private, _target):
+    def execute(task, private, target):
         kind = task['kind']
+        made.append(task['output'])
+        if kind == 'metric_pack':
+            write_metric_pack(target, task['identity'], ((bounds, {}) for bounds in task['bounds']))
+            return {}, [], 0
         values = dict(tris=np.zeros((1, 3), dtype=int)) if kind == 'observe' else dict(owner=np.zeros(1, dtype=int))
         FrameWriter(private).write('.', values, {})
-        made.append(task['output'])
-        return {}, ['complete.json', 'geometry.gds'], 0 if kind == 'clip' else 2
+        return {}, ['complete.json', 'geometry.gds'], 2
 
     def submit(function, *args):
         future = Future()
@@ -151,8 +155,10 @@ def test_source_rounds_count_reused_and_fresh_rays(tmp_path, monkeypatch):
         with patch.object(scheduler.pools[0], 'submit', side_effect=submit):
             sources, rays = sharded.source_rounds(scheduler, tmp_path, 1)
         markers = list(sources[0].rglob('job_complete.json'))
-        assert len(markers) == len(made) == 11
-        assert rays == sum(load(marker)['new_rays'] for marker in markers) == 20
+        assert len(markers) == 9 and len(made) == 10
+        assert rays == sum(load(marker)['new_rays'] for marker in markers) == 18
+        assert made.count('source/p000/metric/pack_000000000') == 1
+        assert (sources[0] / 'metric.sqlite').is_file()
         assert load(tmp_path / 'plans/source_q3_plans.done')['reused'] == 1
         with patch.object(scheduler.pools[0], 'submit', side_effect=AssertionError('Reused task dispatched')):
             assert sharded.source_rounds(scheduler, tmp_path, 1) == (sources, rays)

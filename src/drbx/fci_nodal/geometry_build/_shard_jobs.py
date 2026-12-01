@@ -4,6 +4,7 @@ from pathlib import Path
 import numpy as np
 
 from ._geometry_worker import geometry_rays
+from ._metric_packs import write_metric_pack
 from . import owner_reductions as owners
 from .build import clip_leaf, clipping_context
 from .compiled_polygons import Polygons
@@ -43,6 +44,13 @@ class Jobs:
         if kind in {'plane','polygon','physical_wall'}:
             result,files = self.owner(task,private,target)
             return result,files,0
+        if kind == 'metric_pack':
+            observation = self.root/task['observation']
+            leaves = ((bounds, metric_task(self.ns, self.ev, task['plane'],
+                                           self.clip(observation, bounds)))
+                      for bounds in task['bounds'])
+            write_metric_pack(target, task['identity'], leaves)
+            return {}, [], 0
         before = sum(rays.traced for rays in self.rays.values())
         if kind=='census':
             values,meta = owners.census(self.m,self.ns,task['plane'],Path(task['source']))
@@ -52,6 +60,12 @@ class Jobs:
             values,meta = self.source(task)
         FrameWriter(private).write('.',values,meta)
         return meta,['complete.json','geometry.gds'],sum(rays.traced for rays in self.rays.values())-before
+
+    def clip(self, observation, bounds):
+        if observation != self.observation:
+            self.clip_data = clipping_context(arrays(observation), self.polygons)
+            self.observation = observation
+        return clip_leaf(self.clip_data, bounds)
 
     def source(self,task):
         m,ns,ev = self.m,self.ns,self.ev
@@ -82,11 +96,7 @@ class Jobs:
             return observe(ns,self.ray_request(k),k,m['angular_subdivisions'],m['clip_bisections']),dict(plane=k)
         bounds = task['bounds']
         if kind=='clip':
-            path = self.root/task['observation']
-            if path!=self.observation:
-                self.clip_data = clipping_context(arrays(path),self.polygons)
-                self.observation = path
-            return clip_leaf(self.clip_data,bounds),dict(bounds=bounds)
+            return self.clip(self.root/task['observation'], bounds),dict(bounds=bounds)
         if kind=='metric':
             return metric_task(ns,ev,k,arrays(self.root/task['clip'])),dict(bounds=bounds)
         raise ValueError(f'Unknown geometry task: {kind}')

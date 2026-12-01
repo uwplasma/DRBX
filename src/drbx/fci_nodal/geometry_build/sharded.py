@@ -9,6 +9,7 @@ from tempfile import mkdtemp
 
 import numpy as np
 
+from ._metric_packs import metric_pack_jobs
 from ._shard_schedule import Scheduler, atomic_record
 from .build import assembly_plan
 from .indexed_output import Writer, publish_fits
@@ -49,19 +50,12 @@ def source_rounds(scheduler,root,planes):
     def fine_jobs():
         for k,base in enumerate(bases):
             yield from integrations(k,base,8)
-        yield from clips()
-
-    def metrics():
-        for t in clips():
-            clip = t['output']
-            yield dict(kind='metric',output=clip.parent.parent/'metric'/clip.name,
-                       plane=t['plane'],clip=str(clip),bounds=t['bounds'])
 
     new_rays = scheduler.run('source_q3_plans',plans(3))
     new_rays += scheduler.run('source_base',base_jobs())
     new_rays += scheduler.run('source_q8_plans',plans(8))
     new_rays += scheduler.run('source_fine',fine_jobs())
-    new_rays += scheduler.run('source_metrics',metrics())
+    scheduler.run('source_metric_packs',metric_pack_jobs(clips()))
     return [root/base for base in bases],new_rays
 
 
