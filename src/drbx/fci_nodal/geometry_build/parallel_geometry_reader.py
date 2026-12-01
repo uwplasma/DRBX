@@ -1,3 +1,4 @@
+from collections import OrderedDict
 from pathlib import Path
 import base64,hashlib,json,struct
 import numpy as np
@@ -10,6 +11,7 @@ FRAME_READER_SENTINEL = '_indexed_frame_reader_installed'
 MAGIC=b'GUNIT13\0'
 DONE=b'GCOMMIT1'
 HEADER=struct.Struct('<8sQQ')
+MAX_OPEN_CONTAINERS = 128
 
 def encode(frame,root):
  f=dict(frame);f['path']=str((Path(root)/frame['path']).resolve());return FRAME_PREFIX+base64.urlsafe_b64encode(json.dumps(f,separators=(',',':')).encode()).decode()
@@ -21,30 +23,87 @@ def runs(ids):
   if int(ids[i])!=int(ids[i-1])+1:yield start,i;start=i
  yield start,len(ids)
 
-def frame_info(ref,verify=False):
- r=json.loads(base64.urlsafe_b64decode(ref[len(FRAME_PREFIX):]));p=Path(r['path'])
- with p.open('rb') as f:
-  f.seek(r['offset']);head=f.read(HEADER.size)
-  if len(head)!=HEADER.size:raise RuntimeError('Torn geometry frame')
-  magic,nmeta,size=HEADER.unpack(head)
-  if magic!=MAGIC or nmeta>16*1024**2:raise RuntimeError('Geometry frame header differs')
-  body=f.read(nmeta);meta=json.loads(body);data=((r['offset']+HEADER.size+nmeta+63)//64)*64;f.seek(data+size);tail=f.read(40)
-  if len(tail)!=40 or tail[32:]!=DONE or tail[:32].hex()!=r['sha256'] or data+size+40-r['offset']!=r['bytes']:raise RuntimeError('Geometry frame is not committed')
-  if verify:
-   f.seek(r['offset']);h=hashlib.sha256();left=r['bytes']-40
-   while left:
-    b=f.read(min(left,1024**2))
-    if not b:raise RuntimeError('Frame truncated')
-    h.update(b);left-=len(b)
-   if h.hexdigest()!=r['sha256']:raise RuntimeError('Geometry frame checksum differs')
- return r,dict(key=meta['record']['identity'],arrays=meta['record']['arrays']),data
+def _reference(ref):
+    return json.loads(base64.urlsafe_b64decode(ref[len(FRAME_PREFIX):]))
 
-def get(ref,keys=None,verify=False):
- r,meta,data=frame_info(ref,verify);out={}
- for key,x in meta['arrays'].items():
-  if keys is not None and key not in keys:continue
-  out[key]=np.memmap(r['path'],dtype=np.dtype(x['dtype']),mode='r',offset=data+x['offset'],shape=tuple(x['shape'])) if x['bytes'] else np.empty(tuple(x['shape']),np.dtype(x['dtype']))
- return out
+
+def _frame_info(stream, ref, verify):
+    stream.seek(ref['offset'])
+    head = stream.read(HEADER.size)
+    if len(head) != HEADER.size:
+        raise RuntimeError('Torn geometry frame')
+    magic, nmeta, size = HEADER.unpack(head)
+    if magic != MAGIC or nmeta > 16*1024**2:
+        raise RuntimeError('Geometry frame header differs')
+    record = json.loads(stream.read(nmeta))['record']
+    data = ((ref['offset'] + HEADER.size + nmeta + 63)//64)*64
+    stream.seek(data + size)
+    tail = stream.read(40)
+    if (len(tail) != 40 or tail[32:] != DONE or tail[:32].hex() != ref['sha256']
+            or data + size + 40 - ref['offset'] != ref['bytes']):
+        raise RuntimeError('Geometry frame is not committed')
+    if verify:
+        stream.seek(ref['offset'])
+        digest = hashlib.sha256()
+        left = ref['bytes'] - 40
+        while left:
+            batch = stream.read(min(left, 1024**2))
+            if not batch:
+                raise RuntimeError('Frame truncated')
+            digest.update(batch)
+            left -= len(batch)
+        if digest.hexdigest() != ref['sha256']:
+            raise RuntimeError('Geometry frame checksum differs')
+    return dict(key=record['identity'], arrays=record['arrays']), data
+
+
+def frame_info(ref, verify=False):
+    frame = _reference(ref)
+    with Path(frame['path']).open('rb') as stream:
+        meta, data = _frame_info(stream, frame, verify)
+    return frame, meta, data
+
+
+def _get(stream, frame, keys, verify):
+    meta, data = _frame_info(stream, frame, verify)
+    out = {}
+    for key, spec in meta['arrays'].items():
+        if keys is not None and key not in keys:
+            continue
+        dtype, shape = np.dtype(spec['dtype']), tuple(spec['shape'])
+        out[key] = (np.memmap(stream, dtype=dtype, mode='r', offset=data+spec['offset'], shape=shape)
+                    if spec['bytes'] else np.empty(shape, dtype))
+    return out
+
+
+def get(ref, keys=None, verify=False):
+    frame = _reference(ref)
+    with Path(frame['path']).open('rb') as stream:
+        return _get(stream, frame, keys, verify)
+
+
+class FrameReader:
+    """Reuse read-only handles to immutable containers across frame selections."""
+
+    def __init__(self):
+        self.containers = OrderedDict()
+
+    def get(self, ref, keys, verify):
+        frame = _reference(ref)
+        path = frame['path']
+        stream = self.containers.get(path)
+        if stream is None:
+            if len(self.containers) == MAX_OPEN_CONTAINERS:
+                _, prior = self.containers.popitem(last=False)
+                prior.close()
+            stream = self.containers[path] = Path(path).open('rb')
+        self.containers.move_to_end(path)
+        return _get(stream, frame, keys, verify)
+
+    def close(self):
+        for stream in self.containers.values():
+            stream.close()
+        self.containers.clear()
 
 def install_parallel_geometry_reader(indexed_stage):
  """Q adopts one I/O dispatch; its IndexedGeometryArray/View and all kernels are unchanged."""

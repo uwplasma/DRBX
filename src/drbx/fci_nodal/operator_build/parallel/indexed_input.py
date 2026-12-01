@@ -32,6 +32,7 @@ class IndexedInput:
             raise ValueError('Q geometry entries must share the placed span index')
         self.index = span_paths.pop()
         self.db = None
+        self.frames = parallel_geometry_reader.FrameReader()
         self.cache = OrderedDict()
         self.verified = set()
         self.cache_bytes = 0
@@ -59,7 +60,7 @@ class IndexedInput:
             return self.cache[locator]
         if not ref.startswith(parallel_geometry_reader.FRAME_PREFIX):
             raise ValueError('Unsupported geometry frame reference')
-        array = parallel_geometry_reader.get(ref, [key], verify=ref not in self.verified)[key]
+        array = self.frames.get(ref, [key], verify=ref not in self.verified)[key]
         self.verified.add(ref)
         while self.cache and (self.cache_bytes + array.nbytes > BYTES or len(self.cache) >= 128):
             _, prior = self.cache.popitem(last=False)
@@ -119,4 +120,5 @@ class IndexedInput:
     def close(self):
         if self.db is not None:
             self.db.close()
+        self.frames.close()
         self.cache.clear()

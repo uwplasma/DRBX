@@ -82,8 +82,8 @@ def _raw_owner(folder,owner,edges,route,plane_paths,geometry,fit,recipe,mu,B,ope
     names=('C','CT','G','D','Rwall','B','BT','LN','LD','L','R')
     with ExitStack() as stack:
         sinks={key:stack.enter_context(Sink(folder/key,n)) for key in names}
-        CT=stack.enter_context(closing(TransposeRows(route,'C')))
-        BT=stack.enter_context(closing(TransposeRows(route,'K_N')))
+        CT=stack.enter_context(closing(TransposeRows(route,'C',a,b,P)))
+        BT=stack.enter_context(closing(TransposeRows(route,'K_N',a,b,P)))
         for plane in range(a//P,b//P):
             plane_path=plane_paths[plane]
             h0=read(plane_path/'wall_credited_parallel_mass.npy')
