@@ -14,7 +14,11 @@ HEADER=struct.Struct('<8sQQ')
 MAX_OPEN_CONTAINERS = 128
 
 def encode(frame,root):
- f=dict(frame);f['path']=str((Path(root)/frame['path']).resolve());return FRAME_PREFIX+base64.urlsafe_b64encode(json.dumps(f,separators=(',',':')).encode()).decode()
+    return encode_frame(dict(frame, path=str((Path(root)/frame['path']).resolve())))
+
+
+def encode_frame(frame):
+    return FRAME_PREFIX + base64.urlsafe_b64encode(json.dumps(frame, separators=(',', ':')).encode()).decode()
 
 def runs(ids):
  if not len(ids):return
@@ -89,7 +93,9 @@ class FrameReader:
         self.containers = OrderedDict()
 
     def get(self, ref, keys, verify):
-        frame = _reference(ref)
+        return self.get_frame(_reference(ref), keys, verify)
+
+    def get_frame(self, frame, keys, verify):
         path = frame['path']
         stream = self.containers.get(path)
         if stream is None:

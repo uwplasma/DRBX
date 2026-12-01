@@ -136,6 +136,13 @@ data. Some slab files include periodic halo planes. The run writes
 each owner also writes `static_rhs.npz` with the raw and manufactured initial
 right-hand sides. The attempt has a shared `result.json` with scalar summaries.
 
+Indexed geometry schema `drbx.geometry.partitioned.v3` stores builder frame
+locations and checksums in `index.sqlite`. Sharded builds publish one immutable
+`geometry.gds` container per nonempty builder part. Reads verify the checksums
+of the selected frames. Case receipts bind the index and container files by
+content. Version 2 geometry with per-leaf manifests remains readable and can be
+adopted by a new case.
+
 `mms/evolved.py` assembles manufactured stages in `owner_stage` and
 constructs the conducting_wall and floating_wall wall data. `mms/cache.py` validates and places
 prepared manufactured_field_data rows on the owner layout. The conducting_wall and floating_wall closures are

@@ -1,5 +1,5 @@
 """sharded geometry scheduling and canonical collection cubic rounds, owner prefixes and canonical collection on one host."""
-from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from dataclasses import asdict
 import fcntl
 import os
@@ -12,7 +12,8 @@ import numpy as np
 from ._metric_packs import metric_pack_jobs
 from ._shard_schedule import Scheduler, atomic_record
 from .build import assembly_plan
-from .indexed_output import Writer, publish_fits
+from .indexed_output import Writer, publish_fit_manifest, write_fits
+from .reader import GeometryReader
 from .storage import arrays, dump, fingerprint, load
 from .._hashing import sha256_file as sha
 
@@ -116,17 +117,17 @@ def collect(root,output,scheduler,m,plan,parts,identity,new_rays):
     dump(staging/'assembly_plan.json',plan)
     writer = Writer(staging,m,plan)
     try:
-        with ThreadPoolExecutor(max_workers=16) as pool:
-            for part in parts:
-                path = root/part['output']
-                writer.collect_part(path,path.name,output,pool)
+        for part in parts:
+            path = root/part['output']
+            writer.collect_part(path,path.name,output)
         geometry = writer.finish(published_root=output)
         keys = writer.keys()
         tasks = [dict(kind='fit',output=f'fit_tasks/leaf_{lo:09d}',keys=keys[lo:lo+64])
                  for lo in range(0,len(keys),64)]
         scheduler.run('fits',tasks)
         batches = iter(tasks)
-        publish_fits(staging,m,geometry,keys,lambda *_: arrays(root/next(batches)['output']))
+        fit_index = write_fits(staging,m,keys,lambda *_: arrays(root/next(batches)['output']))
+        publish_fit_manifest(staging,m,geometry,fit_index)
         writer.publish_reader()
     finally:
         writer.close()
@@ -152,9 +153,7 @@ def build_sharded(options,m,ns,production):
             raise RuntimeError('Resume build inputs or code changed')
         atomic_record(marker,dict(identity=identity))
         if output.exists():
-            record = load(output/'sharded_geometry_complete.json')
-            if record['identity']!=identity or any(sha(output/name)!=value for name,value in record['products'].items()):
-                raise RuntimeError('Completed geometry publication changed')
+            verify_publication(output,identity)
             return output
         scheduler = Scheduler(root,options,m,identity)
         try:
@@ -165,3 +164,13 @@ def build_sharded(options,m,ns,production):
         finally:
             scheduler.close()
     return output
+
+
+def verify_publication(output,identity):
+    output = Path(output).resolve()
+    record = load(output/'sharded_geometry_complete.json')
+    products = {str(output/name):digest for name,digest in record['products'].items()}
+    if record['identity']!=identity or any(sha(path)!=digest for path,digest in products.items()):
+        raise RuntimeError('Completed geometry publication changed')
+    with closing(GeometryReader(output,file_hashes=products)) as reader:
+        reader.verify_containers()

@@ -19,7 +19,7 @@ from .clipping import triangle_range_numpy
 from .compiled_clipping import triangle_range
 from .compiled_polygons import Polygons
 from .context import context
-from .indexed_output import Writer, publish_fits
+from .indexed_output import Writer
 from .numerics import fit_task, integrate, metric_task, observe, source_plan
 from .production_splice import ProductionSplice, validate_polygon_case
 from .rays import Rays
@@ -233,9 +233,7 @@ def build_geometry(options: GeometryOptions) -> Path:
         for (lo, hi), offset in zip(chunks, plan['physical_prefixes']):
             writer.part_start(f'wall_{lo:012d}')
             owners.physical_wall(m, plan, writer, lo, hi, offset, production)
-        geometry = writer.finish()
-        publish_fits(output, m, geometry, writer.keys(), fit_task)
-        writer.publish_reader()
+        writer.finish_serial(fit_task)
     finally:
         writer.close()
     return output

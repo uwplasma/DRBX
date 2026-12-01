@@ -90,8 +90,7 @@ class FrameWriter:
         self.root = Path(root)
         self.path = self.root / 'geometry.gds'
 
-    def write(self, relative, values, meta):
-        leaf = self.root / relative
+    def write(self, relative, values, meta, *, write_manifest=True):
         identity = fingerprint(relative)
         entries = {}
         payload = bytearray()
@@ -112,7 +111,9 @@ class FrameWriter:
                       storage='geometry-indexed-stage-v1')
         body = json.dumps(dict(logical=relative, record=record), default=json_value,
                           separators=(',', ':')).encode()
-        leaf.mkdir(parents=True, exist_ok=True)
+        if write_manifest:
+            leaf = self.root / relative
+            leaf.mkdir(parents=True, exist_ok=True)
         with self.path.open('ab') as container:
             start = container.tell()
             header = HEADER.pack(MAGIC, len(body), len(payload))
@@ -125,8 +126,10 @@ class FrameWriter:
             container.write(checksum.digest() + DONE)
         frame = dict(path=self.path.name, offset=start, bytes=data + len(payload) + 40 - start,
                      sha256=checksum.hexdigest())
-        record.update(frame=frame, containers={'data.bin': dict(
-            path=str(Path(*(['..'] * len(Path(relative).parts))) / self.path.name),
-            offset=data, bytes=len(payload))})
-        dump(leaf / 'complete.json', record)
+        record['frame'] = frame
+        if write_manifest:
+            record['containers'] = {'data.bin': dict(
+                path=str(Path(*(['..'] * len(Path(relative).parts))) / self.path.name),
+                offset=data, bytes=len(payload))}
+            dump(leaf / 'complete.json', record)
         return record

@@ -23,8 +23,8 @@ def current_case_directory():
         for path in receipts.receipt_products(stage).values():
             path.resolve(strict=True)
     geometry = receipts.receipt_products(read_stage(case, 'geometry'))['indexed_geometry']
-    if receipts.read_json(geometry/'geometry.json')['schema'] != backend_module('geometry_build.reader').GEOMETRY_SCHEMA:
-        raise ValueError('Reference case requires the current indexed geometry schema')
+    if receipts.read_json(geometry/'geometry.json')['schema'] not in backend_module('geometry_build.reader').GEOMETRY_SCHEMAS:
+        raise ValueError('Reference case requires a supported indexed geometry schema')
     owner = receipts.binding(read_stage(case, 'owner_inputs'))['options']
     if owner['owner_count'] != 1 or owner['layout'][:2] != [16, 16]:
         raise ValueError('Reference case requires one owner at resolution 16 with 16 eta planes')

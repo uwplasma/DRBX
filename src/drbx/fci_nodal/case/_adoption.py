@@ -1,5 +1,6 @@
 """Preserve source provenance and check the contracts an adopted artifact exposes."""
 
+from contextlib import closing
 from pathlib import Path
 import hashlib
 import json
@@ -119,16 +120,21 @@ def validate_adoption(name, origin, layout, inputs, metric_options):
             match("symmetry", metadata.get("symmetry"), symmetry)
             hashes(metadata)
     elif name == "geometry":
-        from ..geometry_build.reader import GEOMETRY_SCHEMA
+        from ..geometry_build.reader import GEOMETRY_SCHEMA, GEOMETRY_SCHEMAS, GeometryReader
 
-        metadata = read_json(products["indexed_geometry"] / "geometry.json")
-        if metadata.get("schema") != GEOMETRY_SCHEMA:
+        root = products["indexed_geometry"]
+        metadata = read_json(root / "geometry.json")
+        if metadata.get("schema") not in GEOMETRY_SCHEMAS:
             raise ValueError("Unsupported indexed geometry schema for adoption")
         for key, wanted in (("N", n), ("E", planes), ("symmetry", symmetry), ("field_periods", periods)):
             match(key, metadata.get(key), wanted)
         if metric_options.field_filter is not None:
             match("filter specification", metadata.get("field_filter"), metric_options.field_filter.as_dict())
         hashes(metadata)
+        if metadata["schema"] == GEOMETRY_SCHEMA:
+            file_hashes = origin.get("files")
+            with closing(GeometryReader(root, file_hashes=file_hashes)) as reader:
+                reader.verify_containers(file_hashes)
     elif name == "parallel_operators":
         from ._geometry_binding import verify_parallel_geometry_binding
 

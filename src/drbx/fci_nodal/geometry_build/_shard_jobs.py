@@ -108,7 +108,7 @@ class Jobs:
             self.plan = load(self.root/'assembly_plan.json')
         part = target.name
         production = self.production()
-        writer = Writer(private,m,self.plan,published_root=target)
+        writer = Writer(private,m,self.plan,owner_part=True)
         try:
             writer.part_start(part)
             if kind=='plane':
