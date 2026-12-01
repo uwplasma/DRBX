@@ -1,4 +1,5 @@
 """Numerical helpers bound once per polygon route."""
+from collections import deque
 from functools import lru_cache
 from types import SimpleNamespace
 
@@ -10,6 +11,34 @@ from ...geometry_build.trace_rays import sample
 from ...geometry_build.compiled_fieldline_tracer import trace
 from ._geometry import metric
 from ._repair import seeds
+
+
+@lru_cache(maxsize=2)
+def _triangle_kernels(options):
+    shared = bind(options, None)
+    return shared, shared.arc_tiles()
+
+
+def _triangle_chunk(options, c, indices, xy, maps, measure):
+    shared, tiles = _triangle_kernels(options)
+    return shared.triangle_chunk(c, indices, xy, maps, measure, tiles)
+
+
+def triangle_chunks(pool, options, workers, c, indices, p, measure):
+    """Hand idle trace children contiguous blocks of ray-free triangle work."""
+    jobs = (indices[lo:lo + 128] for lo in range(0, len(indices), 128))
+
+    def submit(ids):
+        maps = p['maps'][ids] if c != 3 else None
+        return pool.submit(_triangle_chunk, options, c, ids, p['xy'][ids], maps, measure)
+
+    pending = deque()
+    for ids in jobs:
+        pending.append(submit(ids))
+        if len(pending) >= 2 * workers:
+            yield pending.popleft().result()
+    for future in pending:
+        yield future.result()
 
 
 def bind(options, trace_sides):
@@ -155,6 +184,19 @@ def bind(options, trace_sides):
   raise ValueError(('point outside direction polygon',x.tolist(),poly.tolist(),distances.tolist()))
 
 
+ def triangle_chunk(c, indices, xy, maps, measure, tiles):
+  moments, rows = [], []
+  for j, (i, xx) in enumerate(zip(indices, xy)):
+   kind = 'half' if measure is None or np.max(np.linalg.norm(xx,axis=1))>(N-1)/N+1e-12 else None
+   if measure is not None:
+    moments.append(moment(xx,np.eye(3),kind))
+   if c != 3:
+    for owners,poly in intersections(xx,maps[j],c,tiles):
+     area,bary,point=moment(xx,poly,kind)
+     q=seeds(point[None],0. if measure is None else measure)[0]
+     rows.append((i,owners,area,bary,q,poly))
+  return moments, rows
+
  def overlaps(p,c,tiles,selected=None):
   rows=[]
   for i,xx in enumerate(p['xy']):
@@ -181,5 +223,5 @@ def bind(options, trace_sides):
      sectors=sectors, transform=transform, moment=moment, BQ=BQ, WQ=WQ,
      arc_tiles=arc_tiles, intersections=intersections, metric_chunks=metric_chunks,
      classify=classify, contains=contains, inverse=inverse, observe=observe,
-     cut=cut, field_at=field_at, overlaps=overlaps, aggregate=aggregate, make_port=make_port,
+     cut=cut, field_at=field_at, overlaps=overlaps, triangle_chunk=triangle_chunk, aggregate=aggregate, make_port=make_port,
  )

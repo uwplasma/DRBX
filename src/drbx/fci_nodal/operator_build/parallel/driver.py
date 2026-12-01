@@ -21,7 +21,7 @@ from ._case import case_inputs, finish_case_record, open_case_record
 from ._plane_execution import log_plane_completion, plane_pool, run_plane_phase
 from ._rays import RayCache, key, sample
 from ...options import PolygonBuildOptions
-from . import _geometry
+from . import _geometry, _polygon_kernels
 from ._classes import point_in_segments, segment_in_cell
 from ._repair import edges, seeds
 from ._support import in_triangles, relative, stats
@@ -65,8 +65,13 @@ def _context(root, ev, options, layout_builder, shared_polygon, rays, prior_ledg
 
     x8,w8=roots_legendre(8);x8=(x8+1)/2;w8=w8/2;u8=x8[:,None];v8=x8[None,:];BQ8=np.stack([np.broadcast_to(1-u8,(8,8)),np.broadcast_to(u8*(1-v8),(8,8)),np.broadcast_to(u8*v8,(8,8))],-1).reshape(-1,3);WQ8=(w8[:,None]*w8[None,:]*u8).ravel()
 
+    triangles = None
+    if shared_polygon is _polygon_kernels and rays._pool is not None:
+        triangles = partial(_polygon_kernels.triangle_chunks, rays._pool,
+                            options, options.workers)
+
     return SimpleNamespace(
-        **vars(shared), N=N, NP=options.source_planes, TAU=TAU, HOP=HOP,
+        **vars(shared), triangle_chunks=triangles, N=N, NP=options.source_planes, TAU=TAU, HOP=HOP,
         SUB=options.face_subdivision, RINGS=options.rings, copies=options.copies,
         period_angle=options.period_angle, disk_angles=options.disk_angles,
         BISECT=options.bisections, wall_bisections=options.wall_bisections,

@@ -21,7 +21,11 @@ def bind(context):
     log = context.log
     arc_tiles = context.arc_tiles
     metric_chunks = context.metric_chunks
-    overlaps = context.overlaps
+    def overlaps(p,c,tiles,selected=None):
+        if context.triangle_chunks is None:
+            return context.overlaps(p,c,tiles,selected)
+        ids = range(len(p['xy'])) if selected is None else np.flatnonzero(selected)
+        return [row for _, rows in context.triangle_chunks(c,ids,p,None) for row in rows]
 
     def classpath(name,k):return ROOT/(f'base_polygon/arrays/{REACH_OUTPUT_STEMS[name][0]}_{k}.npz')
 

@@ -24,6 +24,7 @@ def bind(context):
     moment = context.moment
     arc_tiles = context.arc_tiles
     intersections = context.intersections
+    triangle_chunks = context.triangle_chunks
     metric_chunks = context.metric_chunks
     BQ = context.BQ
     WQ = context.WQ
@@ -47,12 +48,17 @@ def bind(context):
       walls.append(np.r_[plane*gu.P+owner,wi,foot,flux,0.,ell,0.]);wp.append(flux);sides.append(sg);kinds.append(2 if cls==PLANE_WALL_STEM else 1);validation.append(rec)
      for c,name in enumerate(REACH_CLASSES):
       p=load(OUT/f'arrays/{REACH_OUTPUT_STEMS[name][0]}_{k}.npz');records=[];areas=[];points=[];barys=[]
-      for i,xx in enumerate(p['xy']):
-       kind='half' if np.max(np.linalg.norm(xx,axis=1))>(N-1)/N+1e-12 else None
-       a,b,pt=moment(xx,np.eye(3),kind);areas.append(a);points.append(pt);barys.append(b)
-       if c==3:continue
-       for owners,poly in intersections(xx,p['maps'][i],c,tiles):
-        area,bary,point=moment(xx,poly,kind);q=seeds(point[None],(k+1)*HOP)[0];records.append((i,owners,area,bary,q,poly))
+      if triangle_chunks is not None:
+       for moments,rows in triangle_chunks(c,range(len(p['xy'])),p,(k+1)*HOP):
+        for a,b,pt in moments:areas.append(a);points.append(pt);barys.append(b)
+        records.extend(rows)
+      else:
+       for i,xx in enumerate(p['xy']):
+        kind='half' if np.max(np.linalg.norm(xx,axis=1))>(N-1)/N+1e-12 else None
+        a,b,pt=moment(xx,np.eye(3),kind);areas.append(a);points.append(pt);barys.append(b)
+        if c==3:continue
+        for owners,poly in intersections(xx,p['maps'][i],c,tiles):
+         area,bary,point=moment(xx,poly,kind);q=seeds(point[None],(k+1)*HOP)[0];records.append((i,owners,area,bary,q,poly))
       if points:
        q=seeds(np.asarray(points),(k+1)*HOP);met=metric_chunks(ev,q);flux=np.asarray(areas)*abs(met['J']*met['B'][:,2])/q[:,0];classes[name]=dict(area=float(sum(areas)),flux=float(sum(flux)),triangles=len(areas))
       else:classes[name]=dict(area=0.,flux=0.,triangles=0)
