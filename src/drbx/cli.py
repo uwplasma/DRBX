@@ -10,7 +10,11 @@ from pathlib import Path
 from typing import Any
 
 from .config.boutinp import load_bout_input
-from .runtime import configure_jax_runtime, resolve_runtime_precision
+from .runtime import (
+    configure_jax_runtime,
+    initialize_distributed_runtime,
+    resolve_runtime_precision,
+)
 from .runtime.run_config import RunConfiguration
 
 
@@ -166,6 +170,7 @@ def _backend_deck_command(args: argparse.Namespace, *, inspect_only: bool) -> in
             f"{', '.join('--' + n.replace('_', '-') for n in given)} not supported for {name} decks; "
             "set the deck keys instead"
         )
+    initialize_distributed_runtime()
     run_deck(args.input_file, output_dir=args.output_dir, case_name=args.case_name, quiet=args.quiet, overrides=overrides)
     return 0
 
@@ -358,8 +363,9 @@ def _run_command(args: argparse.Namespace) -> int:
         compare_variables=",".join(result.variables),
     )
 
+    is_primary_rank = int(jax.process_index()) == 0
     output_paths: dict[str, str] = {}
-    if output_dir is not None:
+    if output_dir is not None and is_primary_rank:
         output_dir.mkdir(parents=True, exist_ok=True)
         if args.json_out is None and write_summary:
             args.json_out = output_dir / f"{case_name}_summary.json"
@@ -380,11 +386,11 @@ def _run_command(args: argparse.Namespace) -> int:
             run_log_json=args.log_out if args.log_out is not None else "(disabled)",
         )
 
-    if args.json_out is not None:
+    if args.json_out is not None and is_primary_rank:
         path = write_portable_summary_payload(result.payload, args.json_out)
         output_paths["summary_json"] = _sanitize_logged_path(path) or str(path)
         record_event("artifacts", "Wrote summary JSON", path=path)
-    if args.arrays_out is not None:
+    if args.arrays_out is not None and is_primary_rank:
         array_payload = build_portable_array_payload(
             case_name=str(result.payload["case_name"]),
             parity_mode=str(result.payload["parity_mode"]),
@@ -407,7 +413,7 @@ def _run_command(args: argparse.Namespace) -> int:
         )
 
     restart_bundle = build_restart_state(result, parity_mode="run")
-    if args.restart_out is not None and restart_bundle is not None:
+    if args.restart_out is not None and restart_bundle is not None and is_primary_rank:
         path = write_restart_bundle(restart_bundle, args.restart_out)
         output_paths["restart_npz"] = _sanitize_logged_path(path) or str(path)
         record_event(
@@ -417,7 +423,7 @@ def _run_command(args: argparse.Namespace) -> int:
             completed_steps=restart_bundle.completed_steps,
             current_time=restart_bundle.current_time,
         )
-    elif args.restart_out is not None and restart_bundle is None:
+    elif args.restart_out is not None and restart_bundle is None and is_primary_rank:
         output_paths["restart_npz"] = "(unsupported for this component set)"
         record_event(
             "artifacts",
@@ -425,11 +431,11 @@ def _run_command(args: argparse.Namespace) -> int:
             path=args.restart_out,
         )
 
-    if args.log_out is not None:
+    if args.log_out is not None and is_primary_rank:
         output_paths["run_log_json"] = _sanitize_logged_path(args.log_out) or str(
             args.log_out
         )
-    if output_paths:
+    if output_paths and is_primary_rank:
         record_event("artifacts", "Planned run artifacts", **output_paths)
 
     log_payload = build_run_log_payload(
@@ -467,7 +473,7 @@ def _run_command(args: argparse.Namespace) -> int:
         ),
         events=tuple(events),
     )
-    if args.log_out is not None:
+    if args.log_out is not None and is_primary_rank:
         record_event(
             "artifacts",
             "Writing verbose run log JSON",

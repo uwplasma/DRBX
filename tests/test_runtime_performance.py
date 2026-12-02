@@ -96,3 +96,31 @@ def test_host_device_flag_replaces_only_its_own_token(monkeypatch: pytest.Monkey
     performance._configure_host_device_count_xla_flags(4)
     assert os.environ["XLA_FLAGS"] == f"--xla_a=1 {flag}4"
     assert performance._extract_host_device_count_from_flags(f"{flag}x") is None
+
+
+def test_initialize_distributed_runtime_idempotent_and_slurm_aware(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import jax.distributed as jax_distributed
+    from drbx.runtime import initialize_distributed_runtime, performance
+
+    calls: list[int] = []
+    monkeypatch.setattr(performance, "_distributed_runtime_initialized", False)
+    monkeypatch.setattr(jax_distributed, "initialize", lambda: calls.append(1))
+    monkeypatch.delenv("DRBX_DISTRIBUTED", raising=False)
+    monkeypatch.delenv("SLURM_NTASKS", raising=False)
+    monkeypatch.delenv("JAX_COORDINATOR_ADDRESS", raising=False)
+
+    assert initialize_distributed_runtime() == (0, 1)
+    assert calls == []
+
+    monkeypatch.setenv("SLURM_NTASKS", "8")
+    rank, world = initialize_distributed_runtime()
+    assert (rank, world) == (0, 1)
+    assert initialize_distributed_runtime() == (0, 1)
+    assert len(calls) == 1
+
+    monkeypatch.setattr(performance, "_distributed_runtime_initialized", False)
+    monkeypatch.setenv("DRBX_DISTRIBUTED", "0")
+    assert initialize_distributed_runtime() == (0, 1)
+    assert len(calls) == 1

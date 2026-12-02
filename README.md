@@ -411,6 +411,26 @@ carry alternating-sign structures confined to that layer.
 python examples/stellarator/hsx_fci_blob_render.py   # runs the backend, then renders the geometry figure and the movie (drbx[viz])
 ```
 
+## HPC and multi-device execution
+
+DRBX steps 3D fields across multiple devices with `jax.shard_map` and supports
+multi-core CPUs as well as multi-node GPU clusters:
+
+- **Multi-core CPUs:** XLA uses host threads by default; expose multiple
+  logical CPU devices for sharded stepping with `DRBX_HOST_DEVICE_COUNT=4`
+  (sets `--xla_force_host_platform_device_count=4` before JAX initializes).
+- **Multi-node GPUs (Slurm / NERSC Perlmutter):** `drbx run` and
+  `drbx.runtime.configure_jax_runtime()` auto-initialize `jax.distributed`
+  when `SLURM_NTASKS > 1` or `JAX_COORDINATOR_ADDRESS` is set (opt out with
+  `DRBX_DISTRIBUTED=0`), and restrict CLI artifact writes to rank 0. Launch
+  one rank per GPU:
+
+```bash
+srun -N 2 -n 8 --gpus-per-node=4 --gpu-bind=none \
+  shifter --module=gpu,nccl-cu13-plugin --image=nvcr.io/nvidia/jax:26.10-py3 \
+  drbx run examples/inputs/hsx_fci_blob.toml
+```
+
 ## Tests
 
 ```bash

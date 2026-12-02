@@ -6,6 +6,7 @@ from .artifacts import (
 )
 from .performance import (
     configure_jax_runtime,
+    initialize_distributed_runtime,
     resolve_host_device_count,
     resolve_runtime_precision,
     runtime_jax_dtype,
@@ -25,6 +26,7 @@ __all__ = [
     "RestartBundle",
     "build_run_log_payload",
     "configure_jax_runtime",
+    "initialize_distributed_runtime",
     "DOCS_MEDIA_ASSET",
     "format_run_log_text",
     "load_restart_bundle",
