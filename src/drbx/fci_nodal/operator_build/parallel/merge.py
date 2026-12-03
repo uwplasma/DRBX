@@ -49,8 +49,12 @@ def bind(context):
       else:
        targets[ss]=ss[0];fallback.append(dict(owner=owner,side=sg,pieces=len(ss),flux=float(psi[ss].sum())))
      roots,inv=np.unique(targets,return_inverse=True);mw=w[roots].copy();mp=np.zeros(len(roots));np.add.at(mp,inv,psi);ms=side[roots];mf=np.zeros(len(roots),bool);np.logical_or.at(mf,inv,flags);counts=np.bincount(inv);changed=np.flatnonzero(counts>1)
+     # Keep original source-row order within each weighted sum.
+     group_offsets = np.r_[0, np.cumsum(counts)]
+     source_rows = np.argsort(inv, kind='stable')
      for j in changed:
-      ids=np.flatnonzero(inv==j);weights=psi[ids]/mp[j];ref=w[roots[j],2:4];ang=ref+(w[ids,2:4]-ref+np.pi)%TAU-np.pi
+      ids = source_rows[group_offsets[j]:group_offsets[j+1]]
+      weights=psi[ids]/mp[j];ref=w[roots[j],2:4];ang=ref+(w[ids,2:4]-ref+np.pi)%TAU-np.pi
       mw[j,1]=1.;mw[j,2:4]=(weights@ang)%TAU;mw[j,4:6]=weights@w[ids,4:6];mw[j,8]=weights@w[ids,8]
      for lo in range(0,len(changed),1024):
       ix=changed[lo:lo+1024];q=mw[ix,1:4];met=metric_chunks(ev,q);mw[ix,6]=mp[ix]/met['M'];mw[ix,7]=np.sign(met['B'][:,0])

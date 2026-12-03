@@ -6,6 +6,7 @@ from types import SimpleNamespace
 import numpy as np
 from scipy.special import roots_legendre
 
+from ...geometry_build.clip_index import CandidateIndex
 from ...geometry_build.dual_cells import build as build_cells
 from ...geometry_build.trace_rays import sample
 from ...geometry_build.compiled_fieldline_tracer import trace
@@ -121,15 +122,21 @@ def bind(options, trace_sides):
    if cells[owner,1]==1:
     th=np.arctan2(z[1:3,1],z[1:3,0]);dt=(th[1]-th[0])%TAU;z[1:3]/=np.cos(dt/2)
    new.append(z)
-  return new,owners,np.array([q.min(0) for q in new]),np.array([q.max(0) for q in new])
+  index = CandidateIndex(np.array([q.min(0) for q in new]),
+                         np.array([q.max(0) for q in new]))
+  return new, owners, index
 
  def intersections(xx,lands,c,tiles):
-  quads,owners,bb0,bb1=tiles;s=0 if c in [0,1] else 1;ls=lands[:,s];left=np.flatnonzero(np.all(bb1>=ls.min(0)-1e-13,axis=1)&np.all(bb0<=ls.max(0)+1e-13,axis=1))
+  quads, owners, candidates = tiles
+  s = 0 if c in (0, 1) else 1
+  ls = lands[:, s]
+  left = candidates(ls.min(0), ls.max(0))
   for l in left:
    lp=gu.inpoly(np.eye(3),ls,quads[l])
    if len(lp)<3:continue
    if c==0:
-    pts=lp@lands[:,1];right=np.flatnonzero(np.all(bb1>=pts.min(0)-1e-13,axis=1)&np.all(bb0<=pts.max(0)+1e-13,axis=1))
+    pts = lp @ lands[:, 1]
+    right = candidates(pts.min(0), pts.max(0))
     for r in right:
      pol=gu.inpoly(lp,lands[:,1],quads[r]);area,_=gu.area_centroid(pol,xx)
      if area>1e-16:yield (owners[l],owners[r]),pol

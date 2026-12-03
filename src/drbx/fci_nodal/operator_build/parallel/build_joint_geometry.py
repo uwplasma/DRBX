@@ -33,7 +33,8 @@ def bind(context):
     def main(k):
      dest=OUT/f'checkpoints/geometry_N{N}_{k}.json'
      if dest.exists():return
-     ev=EVALUATOR;tiles=arc_tiles();cache=Lookup();cells=gu.build()[1];gap_centroid_trace_audit=load(OUT/f'arrays/gap_centroid_trace_audit_N{N}_{k}.npz');ids=gap_centroid_trace_audit['parent'];validation=[];faceout=[];faceflux=[];walls=[];wp=[];ws=[];flags=[];overrides=[];changed=[]
+     ev=EVALUATOR;cache=Lookup();cells=gu.build()[1];gap_centroid_trace_audit=load(OUT/f'arrays/gap_centroid_trace_audit_N{N}_{k}.npz');ids=gap_centroid_trace_audit['parent'];validation=[];faceout=[];faceflux=[];walls=[];wp=[];ws=[];flags=[];overrides=[];changed=[]
+     tiles = arc_tiles() if context.triangle_chunks is None else None
      old=load(ROOT/f'base_polygon/arrays/geometry_{k}.npz');oldface=old['faces'];oldw=old;oldvr=json.loads((ROOT/f'base_polygon/checkpoints/interpolation_{k}.json').read_text());oldkind=old['wall_kind'];oldside=old['wall_side'];oldwp=old['wall_flux']
      facekeep=np.ones(len(oldface),bool);wallkeep=np.ones(len(oldw['wall']),bool);maxold=0.
      for c,name in enumerate(REACH_CLASSES[:3]):

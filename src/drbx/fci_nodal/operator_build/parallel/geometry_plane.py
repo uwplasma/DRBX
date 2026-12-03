@@ -1,9 +1,59 @@
 """base polygon and wall classification/repaired polygon and merged wall rows bundle numerics bound to explicit local inputs.
 
 """
+from hashlib import sha256
+
+from ._rays import merge_extrema
 from ._case import MIDPOINT_WALL_CLASSES, PLANE_WALL_STEM, REACH_CLASSES, REACH_OUTPUT_STEMS
 import numpy as np
 import time
+
+
+def _wall_fan_fluxes(context, path, fans, eta):
+    """Integrate plane-seeded wall triangles in their saved order at both quadrature orders."""
+    if not len(fans):
+        return np.empty((2, 0))
+
+    rules = ((context.BQ, context.WQ), (context.BQ8, context.WQ8))
+    # The route binds the field table and metric. The individual checkpoint
+    # also binds its evaluation plane, quadrature rules and ordered triangles.
+    signature = sha256(b'wall-fan-flux-v1')
+    for array in (np.asarray(eta), fans, context.BQ, context.WQ, context.BQ8, context.WQ8):
+        signature.update(array.dtype.str.encode('ascii'))
+        signature.update(str(array.shape).encode('ascii'))
+        signature.update(np.ascontiguousarray(array).reshape(-1).view(np.uint8))
+    identity = signature.hexdigest()
+
+    if path.is_file():
+        cached = context.load(path)
+        if cached['signature'].item() == identity:
+            merge_extrema(context.evaluator, cached['extrema'])
+            return cached['fluxes']
+
+    fluxes = []
+    beta_min, beta_max, max_u = np.inf, -np.inf, 0.
+    for barycentric, weights in rules:
+        integrated = []
+        for start in range(0, len(fans), 24):
+            triangles = fans[start:start + 24]
+            reference = np.einsum('qv,tvd->tqd', barycentric, triangles)
+            xy, jacobian = context.transform(reference, 'plane')
+            radius = np.linalg.norm(xy, axis=2)
+            points = context.seeds(xy.reshape(-1, 2), eta)
+            metric = context.metric_chunks(context.evaluator, points)
+            beta = metric['B'][:, 2]
+            density = (abs(metric['J'] * beta) / radius.ravel()).reshape(radius.shape)
+            det = context.gu.cross(triangles[:, 1] - triangles[:, 0],
+                                   triangles[:, 2] - triangles[:, 0])
+            integrated.extend(det * np.sum(density * jacobian * weights, axis=1))
+            beta_min = min(beta_min, float(beta.min()))
+            beta_max = max(beta_max, float(beta.max()))
+            max_u = max(max_u, float(points[:, 0].max()))
+        fluxes.append(np.asarray(integrated))
+
+    fluxes = np.stack(fluxes)
+    context.save(path, signature=identity, extrema=[beta_min, beta_max, max_u], fluxes=fluxes)
+    return fluxes
 
 
 def bind(context):
@@ -20,22 +70,19 @@ def bind(context):
     log = context.log
     relative = context.relative
     seeds = context.seeds
-    transform = context.transform
     moment = context.moment
     arc_tiles = context.arc_tiles
     intersections = context.intersections
     triangle_chunks = context.triangle_chunks
     metric_chunks = context.metric_chunks
-    BQ = context.BQ
-    WQ = context.WQ
-    BQ8 = context.BQ8
-    WQ8 = context.WQ8
 
     def main(k):
      path=OUT/f'checkpoints/geometry_{k}.json'
      if path.exists():return
      assert (OUT/f'checkpoints/traced_{k}.json').exists()
-     start=time.time();ev=EVALUATOR;tiles=arc_tiles();cells=gu.build()[1];cache=Lookup();walls=[];wp=[];kinds=[];sides=[];validation=[];classes={};faces=[];fpsi=[]
+     start=time.time();ev=EVALUATOR;cells=gu.build()[1];cache=Lookup();walls=[];wp=[];kinds=[];sides=[];validation=[];classes={};faces=[];fpsi=[]
+     if triangle_chunks is None:
+      tiles = arc_tiles()
      def wallgeom(cls,sg,owner,flux,foot,ell,hits,bary,poly,qref,reacharc=0.):
       angles=hits[:,1:].copy();angles=angles[0]+(angles-angles[0]+np.pi)%TAU-np.pi;wi=np.r_[1.,(bary@angles)%TAU];width=np.array([cells[owner,3]-cells[owner,2],HOP]);span=np.ptp(poly@angles,axis=0)/width;trace=cache.ray(qref,sg*.5*HOP);valid=trace is not None and bool(trace['hit']);dist=er=None
       if valid:
@@ -71,12 +118,9 @@ def bind(context):
          sg=1 if c==1 else -1;reach=0 if c==1 else 1;hit=1-reach;ra=float(bary@p['arcs'][i,:,reach]);wallgeom(MIDPOINT_WALL_CLASSES[name],sg,int(owners[0]),float(flux[j]),bary@p['maps'][i,:,reach],ra+float(bary@p['hitell'][i,:,hit]),p['wallhit'][i,:,hit],bary,poly,q,ra)
      quadchecks=[]
      for sg in [-1,1]:
-      p=load(OUT/f'arrays/{PLANE_WALL_STEM}_{k}_{sg}.npz');nf=len(p['fans']);fluxes=[]
-      for bq,wq in [(BQ,WQ),(BQ8,WQ8)]:
-       ff=[]
-       for lo in range(0,nf,24):
-        t=p['fans'][lo:lo+24];ref=np.einsum('qv,tvd->tqd',bq,t);xy,jac=transform(ref,'plane');rr=np.linalg.norm(xy,axis=2);q=seeds(xy.reshape(-1,2),(k+.5)*HOP);met=metric_chunks(ev,q);f=(abs(met['J']*met['B'][:,2])/rr.ravel()).reshape(rr.shape);det=gu.cross(t[:,1]-t[:,0],t[:,2]-t[:,0]);ff.extend(det*np.sum(f*jac*wq,axis=1))
-       fluxes.append(np.asarray(ff))
+      p=load(OUT/f'arrays/{PLANE_WALL_STEM}_{k}_{sg}.npz')
+      fluxes = _wall_fan_fluxes(context, OUT/f'checkpoints/wall_flux_integrals_{k}_{sg}.npz',
+                                p['fans'], (k+.5)*HOP)
       quadchecks.append(dict(side=sg,order8_16_relative=relative(*fluxes)))
       det=gu.cross(p['fans'][:,1]-p['fans'][:,0],p['fans'][:,2]-p['fans'][:,0])
       for row,owner in enumerate(p['owner']):

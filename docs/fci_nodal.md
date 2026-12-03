@@ -92,6 +92,12 @@ exact ray by seed and direction and select fields such as wall position.
 The coordinator publishes a completed private file before committing its
 ledger entries. Routes can also reopen older per-batch `.npz` entries.
 
+During wall refinement, a plane side reuses its saved order-8 and order-16
+flux integrals when the evaluation plane, quadrature rules and ordered wall
+triangles match. The route binds the metric and field table. Reuse restores
+the field extrema from those evaluations. Wall-ray lookups and row assembly
+still run against the current ray ledger.
+
 `mms_errors.json` gives common-Hp RMS and maximum node errors against the exact
 solution by field and region at each reached target. It records the first step
 wall time and the mean over subsequent steps, excluding target diagnostics.
