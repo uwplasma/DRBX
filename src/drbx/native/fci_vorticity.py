@@ -148,19 +148,6 @@ def _normalize_preconditioner_name(preconditioner: str | None) -> str | None:
     raise ValueError(f"Unsupported FCI vorticity preconditioner {preconditioner!r}.")
 
 
-def _fci_vorticity_jacobi_inverse_diagonal(
-    density: jnp.ndarray,
-    metric: MetricTensor3D,
-    *,
-    boussinesq: bool,
-    regularization: float,
-) -> jnp.ndarray:
-    _jac, _jw, cx, cz, inv_dx, inv_dz = _vorticity_conductances(density, metric, boussinesq=boussinesq)
-    diagonal = jnp.concatenate((cx[:1], cx[1:] + cx[:-1], cx[-1:]), axis=0) * inv_dx
-    diagonal = diagonal + (cz + jnp.roll(cz, 1, axis=2)) * inv_dz + float(regularization)
-    return 1.0 / jnp.maximum(diagonal, 1.0e-30)
-
-
 def _remove_mean(value: jnp.ndarray, metric: MetricTensor3D) -> jnp.ndarray:
     weights = jnp.asarray(metric.J, dtype=jnp.float64)
     return value - jnp.sum(weights * value) / jnp.maximum(jnp.sum(weights), 1.0e-30)
