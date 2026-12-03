@@ -105,7 +105,7 @@ def test_polygon_projection_reader_loads_only_requested_members(runtime_module, 
     assert opened == [(f'0000000{index}_0.npz', ('hit', 'wall')) for index in range(2)]
 
 
-def test_polygon_plane_commit_keeps_serial_files(runtime_module, tmp_path, monkeypatch):
+def test_polygon_plane_commit_keeps_serial_plane_archives(runtime_module, tmp_path, monkeypatch):
     from concurrent.futures import ThreadPoolExecutor
     from functools import partial
     from threading import Event
@@ -164,7 +164,7 @@ def test_polygon_plane_commit_keeps_serial_files(runtime_module, tmp_path, monke
         stages = bind((root, rays, ev, logs.append))
         for phase in ('base', 'refine'):
             if not parallel:
-                driver._run_phase(stages, phase, range(2))
+                driver._run_phase(stages, phase, range(2), partial(execution.run_serial_planes, rays, logs.append))
                 continue
             second_finished = Event()
             completion = []
@@ -192,6 +192,14 @@ def test_polygon_plane_commit_keeps_serial_files(runtime_module, tmp_path, monke
             for line in (f'{phase} plane {plane} checkpoint', f'{phase} plane {plane} complete; ledger {count}/43')
         ]
         files = {p.relative_to(root): p.read_bytes() for p in root.rglob('*') if p.is_file()}
+        assert len(list(rays.root.glob('*.gds'))) == 4
+        assert not list(rays.root.glob('*.npz'))
+        reopened = ray_cache(root, options, None)
+        for plane in range(2):
+            for radius in np.arange(1., 22.)/22:
+                seed = np.array([radius, 0., plane+.5])
+                np.testing.assert_array_equal(reopened.field_reader('endpoint')(seed, .1)['endpoint'], seed+.1)
+        reopened.close()
         states.append((files, rays.book(), (ev.beta_min, ev.beta_max, ev.max_u), logs))
     assert states[0] == states[1]
 
@@ -209,10 +217,11 @@ def test_polygon_plane_ledger_failure_can_be_retried(runtime_module, tmp_path, m
 
     def stage(private):
         worker = cache_type(private, options, _stub_trace)
-        worker.trace_cached(evaluator, [[.4, 0., 0.]], .1, 'plane first')
-        worker.trace_cached(evaluator, [[.5, 0., 0.]], .1, 'plane second')
+        with worker.plane_archive('trace_plane', 1):
+            worker.trace_cached(evaluator, [[.4, 0., 0.]], .1, 'plane first')
+            worker.trace_cached(evaluator, [[.5, 0., 0.]], .1, 'plane second')
         execution.dump(private/checkpoint, {'complete': True})
-        return execution._PlaneResult(0, worker.book()['calls'], execution._extrema(evaluator),
+        return execution._PlaneResult(worker.book()['calls'], execution._extrema(evaluator),
                                       (checkpoint,), (), ())
 
     def fail_write(ledger):
@@ -233,11 +242,41 @@ def test_polygon_plane_ledger_failure_can_be_retried(runtime_module, tmp_path, m
     assert (root/checkpoint).is_file()
     assert [call['label'] for call in replay.book()['calls']] == ['prefix', 'plane first', 'plane second']
     assert replay.book()['new_rays'] == 3
-    for index, radius in enumerate([.3, .4, .5]):
-        assert (replay.root/f'{index:08d}_0.npz').is_file()
+    assert {p.name for p in replay.root.iterdir()} == {
+        'ledger.json', '00000000_0.npz', '00000001_trace_plane_p0001.gds'}
+    for radius in [.3, .4, .5]:
         np.testing.assert_array_equal(replay.lookup([radius, 0., 0.], .1)['endpoint'],
                                       np.array([radius, 0., 0.]) + .1)
     replay._file.cache_clear()
+
+
+def test_packed_ray_restart_reads_committed_prefix_and_detects_damage(runtime_module, tmp_path):
+    rays = runtime_module('operator_build.parallel._rays')
+    cache = rays.RayCache(tmp_path, runtime_module().PolygonBuildOptions(), _stub_trace)
+    ev = SimpleNamespace(beta_min=np.inf, beta_max=-np.inf, max_u=0.)
+    seeds = np.column_stack((np.arange(1., 41.)/41., np.zeros((40, 2))))
+    with cache.plane_archive('trace_plane', 0):
+        first = cache.trace_cached(ev, seeds, .1, 'first')
+        cache.trace_cached(ev, seeds, .1, 'cached')
+    cache.close()
+    reopened = rays.RayCache(tmp_path, cache.options, None)
+    with reopened.plane_archive('trace_plane', 0):
+        again = reopened.trace_cached(ev, seeds, .1, 'recover')
+    for name, array in first.items():
+        np.testing.assert_array_equal(again[name], array)
+    assert reopened.book()['new_rays'] == len(seeds)
+    packed, = reopened.root.glob('*.gds')
+    reopened.close()
+    # Damage one byte inside the frame payload, retaining its header and trailer.
+    ref = reopened.book()['calls'][0]['batches'][-1]
+    with packed.open('r+b') as stream:
+        stream.seek(ref['offset'] + ref['bytes'] - 41)
+        value = stream.read(1)
+        stream.seek(-1, 1)
+        stream.write(bytes([value[0] ^ 1]))
+    with pytest.raises(RuntimeError, match='checksum'):
+        reopened.field_reader('endpoint')(seeds[-1], .1)
+    reopened.close()
 
 
 _test_tracers = None
@@ -268,7 +307,8 @@ def _nested_stub_plane(root, private, phase, plane, snapshot_path, quota, extrem
     evaluator = SimpleNamespace(beta_min=extrema[0], beta_max=extrema[1], max_u=extrema[2])
     rays = _PlaneRays(private, root/'rays', options, _stub_trace, snapshot, quota, _test_tracers)
     seeds = np.column_stack((np.arange(1., 26.)/26, np.zeros(25), np.full(25, plane+.5)))
-    rays.trace_cached(evaluator, seeds, .1, f'{phase} strip{plane}')
+    with rays.plane_archive(phase, plane):
+        rays.trace_cached(evaluator, seeds, .1, f'{phase} strip{plane}')
     if phase == 'error':
         # Both nested pools must start before the first plane fails.
         (root/f'finished_{plane}').touch()
@@ -278,7 +318,7 @@ def _nested_stub_plane(root, private, phase, plane, snapshot_path, quota, extrem
                 sleep(.02)
             assert (root/'finished_1').exists()
             raise ValueError('forced stub plane failure')
-    return _PlaneResult(0, rays.book()['calls'], _extrema(evaluator), (), (), ())
+    return _PlaneResult(rays.book()['calls'], _extrema(evaluator), (), (), ())
 
 
 def _exercise_nested_plane_phase(root):

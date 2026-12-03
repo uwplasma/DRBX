@@ -1,4 +1,5 @@
 """Local immutable leaves and published indexed immutable geometry frames frames."""
+from contextlib import nullcontext
 import hashlib
 import json
 from pathlib import Path
@@ -86,11 +87,11 @@ def verify(root):
 
 
 class FrameWriter:
-    def __init__(self, root):
+    def __init__(self, root, filename='geometry.gds'):
         self.root = Path(root)
-        self.path = self.root / 'geometry.gds'
+        self.path = self.root / filename
 
-    def write(self, relative, values, meta, *, write_manifest=True):
+    def write(self, relative, values, meta, *, write_manifest=True, stream=None):
         identity = fingerprint(relative)
         entries = {}
         payload = bytearray()
@@ -114,7 +115,7 @@ class FrameWriter:
         if write_manifest:
             leaf = self.root / relative
             leaf.mkdir(parents=True, exist_ok=True)
-        with self.path.open('ab') as container:
+        with (self.path.open('ab') if stream is None else nullcontext(stream)) as container:
             start = container.tell()
             header = HEADER.pack(MAGIC, len(body), len(payload))
             padding = bytes((-(start + len(header) + len(body))) % 64)

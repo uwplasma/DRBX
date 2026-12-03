@@ -68,13 +68,30 @@ def frame_info(ref, verify=False):
     return frame, meta, data
 
 
-def _get(stream, frame, keys, verify):
+def _get(stream, frame, keys, verify, buffered=False):
     meta, data = _frame_info(stream, frame, verify)
     out = {}
+    payload = None
+    if buffered and keys is None:
+        size = max((s['offset'] + s['bytes'] for s in meta['arrays'].values()), default=0)
+        stream.seek(data)
+        payload = bytearray(size)
+        if stream.readinto(payload) != size:
+            raise RuntimeError('Frame truncated')
     for key, spec in meta['arrays'].items():
         if keys is not None and key not in keys:
             continue
         dtype, shape = np.dtype(spec['dtype']), tuple(spec['shape'])
+        if buffered:
+            if payload is None:
+                stream.seek(data + spec['offset'])
+                raw = bytearray(spec['bytes'])
+                if stream.readinto(raw) != len(raw):
+                    raise RuntimeError('Frame truncated')
+                out[key] = np.frombuffer(raw, dtype).reshape(shape)
+            else:
+                out[key] = np.ndarray(shape, dtype, buffer=payload, offset=spec['offset'])
+            continue
         out[key] = (np.memmap(stream, dtype=dtype, mode='r', offset=data+spec['offset'], shape=shape)
                     if spec['bytes'] else np.empty(shape, dtype))
     return out
@@ -95,7 +112,7 @@ class FrameReader:
     def get(self, ref, keys, verify):
         return self.get_frame(_reference(ref), keys, verify)
 
-    def get_frame(self, frame, keys, verify):
+    def get_frame(self, frame, keys, verify, *, buffered=False):
         path = frame['path']
         stream = self.containers.get(path)
         if stream is None:
@@ -104,7 +121,7 @@ class FrameReader:
                 prior.close()
             stream = self.containers[path] = Path(path).open('rb')
         self.containers.move_to_end(path)
-        return _get(stream, frame, keys, verify)
+        return _get(stream, frame, keys, verify, buffered)
 
     def close(self):
         for stream in self.containers.values():

@@ -14,7 +14,9 @@ import re
 import numpy as np
 
 from ._io import dump, load, save
+from ._ray_archive import PlaneRayArchive
 from ._geometry import TAU
+from ...geometry_build.parallel_geometry_reader import FrameReader
 from ...geometry_build.trace_rays import sample
 
 SIZES = (8, 16, 128)
@@ -71,6 +73,8 @@ class RayCache:
         self.archive = archive
         self._pool = None
         self.entries = {}
+        self._plane_archive = None
+        self._frame_reader = FrameReader()
         inherited = max((ledger['new_rays'] for ledger in prior_ledgers), default=0)
         self.ledger = dict(new_rays=inherited, inherited_count=inherited,
                            cap=options.max_rays, calls=[])
@@ -85,8 +89,25 @@ class RayCache:
 
     def _index_call(self, call):
         for batch in call['batches']:
+            location = batch['file']
+            if 'offset' in batch:
+                location = (location, batch['offset'], batch['bytes'], batch['sha256'])
             for index, cache_key in enumerate(batch['keys']):
-                self.entries[cache_key] = (batch['file'], index)
+                self.entries[cache_key] = (location, index)
+
+    @contextmanager
+    def plane_archive(self, phase, plane):
+        writer = PlaneRayArchive(self.root, phase, plane, len(self.ledger['calls']))
+        self._plane_archive = writer
+        try:
+            yield
+        finally:
+            self._plane_archive = None
+            writer.close()
+
+    def close(self):
+        self._file.cache_clear()
+        self._frame_reader.close()
 
     def _write_ledger(self, ledger):
         dump(self.root / 'ledger.json', ledger)
@@ -165,8 +186,16 @@ class RayCache:
                    and re.search(r'(?:half|plane|strip)' + str(k) + r'(?!\d)', c['label']))
 
     @lru_cache(maxsize=8)
-    def _file(self, filename):
-        return load(self._file_path(filename))
+    def _file(self, location):
+        return self._read_batch(location)
+
+    def _read_batch(self, location, fields=None):
+        if isinstance(location, str):
+            path = self._file_path(location)
+            return load(path) if fields is None else load(path, fields)
+        filename, offset, size, checksum = location
+        frame = dict(path=self._file_path(filename), offset=offset, bytes=size, sha256=checksum)
+        return self._frame_reader.get_frame(frame, fields, True, buffered=True)
 
     def _file_path(self, filename):
         return self.root / filename
@@ -177,8 +206,8 @@ class RayCache:
     def field_reader(self, *fields):
         """Read selected archive members once per reader, for read-only scans."""
         @cache
-        def load_file(filename):
-            return load(self._file_path(filename), fields)
+        def load_file(location):
+            return self._read_batch(location, fields)
 
         return partial(self._lookup, load_file=load_file, fields=fields)
 
@@ -223,14 +252,21 @@ class RayCache:
             batches = []
             for lo, ids, actual in self._trace_missing(ev, seeds, delta, missing, size, width):
                 actual.update(seed=seeds[ids], delta=delta[ids])
-                filename = f"{len(budget['calls']):08d}_{lo}.npz"
-                save(self.root / filename, **actual)
+                ordinal = len(budget['calls'])
+                if self._plane_archive is None:
+                    filename = f"{ordinal:08d}_{lo}.npz"
+                    save(self.root / filename, **actual)
+                    batch = dict(file=filename)
+                else:
+                    batch = self._plane_archive.append(ordinal, lo, actual)
                 batch_keys = [keys[i] for i in ids]
-                batches.append(dict(file=filename, keys=batch_keys))
+                batches.append(dict(batch, keys=batch_keys))
                 for index, cache_key in enumerate(batch_keys):
                     found[cache_key] = {name: data[index] for name, data in actual.items()}
             call = dict(label=label, rays=len(missing), batch_size=size, batches=batches,
                         identity_segment=None)
+            if self._plane_archive is not None:
+                self._plane_archive.flush()
             self.append_call(call)
         return {name: np.array([found[k][name] for k in keys]) for name in found[keys[0]]}
 

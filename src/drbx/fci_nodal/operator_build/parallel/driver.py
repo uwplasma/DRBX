@@ -18,7 +18,7 @@ from . import geometry_plane, joint, merge, mesh, partition_baseline, gap_centro
 from . import footprint_repair, prepare_children, project, quadrature_plane, refine, trace_plane
 from ._io import dump, load, save
 from ._case import case_inputs, finish_case_record, open_case_record
-from ._plane_execution import log_plane_completion, plane_pool, run_plane_phase
+from ._plane_execution import log_plane_completion, plane_pool, run_plane_phase, run_serial_planes
 from ._rays import RayCache, key, sample
 from ...options import PolygonBuildOptions
 from . import _geometry, _polygon_kernels
@@ -219,14 +219,20 @@ def open_route(root, *, metric_cache, field_table, layout_builder, shared_polygo
                         wall_rows=arrays/f'wall_rows_N{options.resolution}.npz')
         return dict(products, case_record=finish_case_record(receipt, inputs, products))
 
-    def run():
+    def run_route():
         if (options.workers > 1 and options.source_planes > 1
                 and _can_spawn(layout_builder, shared_polygon, archive)):
             with plane_pool(options.workers, options.source_planes, metric_cache, field_table_path,
                             options, layout_builder, shared_polygon, rss_limit_bytes) as pool:
                 return run_stages(partial(run_plane_phase, pool, root, rays, ev, log))
         with rays.tracing(partial(Evaluator, metric_cache, field_table_path, options)):
-            return run_stages()
+            return run_stages(partial(run_serial_planes, rays, log))
+
+    def run():
+        try:
+            return run_route()
+        finally:
+            rays.close()
 
     stages.run = run
     return stages

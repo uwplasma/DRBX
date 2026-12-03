@@ -85,6 +85,13 @@ edge. The u = 1 surface followed the vessel to about 2 mm RMS.
 | `mms_prepare` | Prepared parallel geometry and conducting_wall/floating_wall manufactured_field_data rows by owner |
 | `mms_run` | Final state by owner, `result.json`, and `mms_errors.json` |
 
+During polygon construction, each plane that traces new rays writes its batches
+to a single indexed `.gds` file for that phase. The ray ledger records each
+batch's file, byte range, checksum and ordered keys. Workers can reopen an
+exact ray by seed and direction and select fields such as wall position.
+The coordinator publishes a completed private file before committing its
+ledger entries. Routes can also reopen older per-batch `.npz` entries.
+
 `mms_errors.json` gives common-Hp RMS and maximum node errors against the exact
 solution by field and region at each reached target. It records the first step
 wall time and the mean over subsequent steps, excluding target diagnostics.

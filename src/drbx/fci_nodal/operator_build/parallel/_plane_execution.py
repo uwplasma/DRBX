@@ -92,7 +92,6 @@ def _stage_file_view(root, private):
 
 @dataclass(frozen=True)
 class _PlaneResult:
-    first_call: int
     calls: list
     extrema: tuple
     files: tuple
@@ -110,16 +109,19 @@ def stage_plane(root, private, name, plane, snapshot, quota, extrema, worker):
     rays = _PlaneRays(private, root/'rays', options, module.trace, snapshot, quota, pool)
     stages = _bind_stages(_context(private, evaluator, options, layout_builder, module, rays, (), messages.append))
     try:
-        getattr(stages, name)(plane)
+        with rays.plane_archive(name, plane):
+            getattr(stages, name)(plane)
     except _PlaneQuotaExceeded:
         return None
     finally:
-        rays._file.cache_clear()
+        rays.close()
     files = {path.relative_to(private): path.stat().st_ino for path in private.rglob('*')
              if path.is_file() and path.parent != private/'rays'}
-    changed = tuple(sorted(name for name, inode in files.items() if inode != original.get(name)))
+    marker = Path(f'base_polygon/checkpoints/traced_{plane}.json') if name == 'trace_plane' else None
+    changed = tuple(sorted((path for path, inode in files.items() if inode != original.get(path)),
+                           key=lambda path: (path == marker, path.suffix == '.json', path)))
     removed = tuple(sorted(original.keys() - files.keys()))
-    return _PlaneResult(rays.first_call, rays.book()['calls'][rays.first_call:],
+    return _PlaneResult(rays.book()['calls'][rays.first_call:],
                         _extrema(evaluator), changed, removed, tuple(messages))
 
 
@@ -133,21 +135,14 @@ def _publish_plane(rays, evaluator, log, root, private, result):
     if result.extrema[0] <= result.extrema[1]:
         merge_extrema(evaluator, result.extrema)
     rays.check_call_budget(sum(call['rays'] for call in result.calls))
-    first = len(rays.book()['calls'])
-    calls = []
-    for offset, call in enumerate(result.calls):
-        batches = []
-        for batch in call['batches']:
-            prefix, tail = batch['file'].split('_', 1)
-            assert int(prefix) == result.first_call + offset
-            filename = f'{first + offset:08d}_{tail}'
-            (private/'rays'/batch['file']).replace(rays.root/filename)
-            batches.append(dict(batch, file=filename))
-        calls.append(dict(call, batches=batches))
-
-    # No later plane can see a partial result. Publish the ledger after its
-    # archives exist and before making the plane's checkpoints visible.
-    rays.append_calls(calls)
+    if result.calls:
+        # The worker appended every new batch to this plane's private container.
+        source, = {b['file'] for call in result.calls for b in call['batches']}
+        first = len(rays.book()['calls'])
+        filename = f"{first:08d}_{source.split('_', 1)[1]}"
+        (private/'rays'/source).replace(rays.root/filename)
+        rays.append_calls([dict(call, batches=[dict(batch, file=filename) for batch in call['batches']])
+                           for call in result.calls])
 
     for relative in result.files:
         source, target = private/relative, root/relative
@@ -162,6 +157,13 @@ def _publish_plane(rays, evaluator, log, root, private, result):
 def log_plane_completion(log, book, phase, plane):
     ledger = book()
     log(f'{phase} plane {plane} complete; ledger {ledger["new_rays"]}/{ledger["cap"]}')
+
+
+def run_serial_planes(rays, log, name, planes, stage):
+    for plane in planes:
+        with rays.plane_archive(name, plane):
+            stage(plane)
+        log_plane_completion(log, rays.book, name, plane)
 
 
 def run_plane_phase(pool, root, rays, evaluator, log, name, planes, serial, work=run_plane):
@@ -189,9 +191,7 @@ def run_plane_phase(pool, root, rays, evaluator, log, name, planes, serial, work
                                      for batch in call['batches'] for key in batch['keys']):
                 # A quota (or an overlapping key) can prevent speculation. The
                 # serial path decides the actual cap with the complete prefix.
-                for plane in planes[index:]:
-                    serial(plane)
-                    log_plane_completion(log, rays.book, name, plane)
+                run_serial_planes(rays, log, name, planes[index:], serial)
                 break
             _publish_plane(rays, evaluator, log, root, private_root/str(plane), result)
             log_plane_completion(log, rays.book, name, plane)
