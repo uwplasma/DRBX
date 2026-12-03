@@ -414,18 +414,20 @@ python examples/stellarator/hsx_fci_blob_render.py   # runs the backend, then re
 ## HPC and multi-device execution
 
 DRBX steps 3D fields across multiple devices with `jax.shard_map` and supports
-multi-core CPUs as well as multi-node GPU clusters:
+multi-core CPUs as well as multi-node GPU clusters. Key parameters and settings:
 
-- **Multi-core CPUs:** XLA uses host threads by default; expose multiple
-  logical CPU devices for sharded stepping with `DRBX_HOST_DEVICE_COUNT=4`
-  (sets `--xla_force_host_platform_device_count=4` before JAX initializes).
-- **Multi-node GPUs (Slurm / NERSC Perlmutter):** `drbx run` and
-  `drbx.runtime.configure_jax_runtime()` auto-initialize `jax.distributed`
-  when `SLURM_NTASKS > 1` or `JAX_COORDINATOR_ADDRESS` is set (opt out with
-  `DRBX_DISTRIBUTED=0`), and restrict CLI artifact writes to rank 0. Launch
-  one rank per GPU:
+| Parameter / Setting | Default | Purpose |
+|---|---|---|
+| `DRBX_HOST_DEVICE_COUNT` / `configure_jax_runtime(host_device_count=N)` | unset (XLA threads across cores) | Sets `--xla_force_host_platform_device_count=N` before JAX import for multi-core CPU `shard_map` stepping |
+| `DRBX_PRECISION` / `--precision` (`float64` \| `float32`) | `float64` | Selects runtime floating-point precision |
+| `DRBX_CACHE_DIR` / `DRBX_DISABLE_COMPILATION_CACHE` | user cache dir / enabled | Points persistent XLA compilation cache to fast shared scratch on clusters (or disables it) |
+| `DRBX_DISTRIBUTED=1\|0`, `SLURM_NTASKS`, `JAX_COORDINATOR_ADDRESS` | auto on `SLURM_NTASKS > 1` or `JAX_COORDINATOR_ADDRESS` | `drbx run` and `configure_jax_runtime()` call `initialize_distributed_runtime()` idempotently and restrict CLI artifact writes to rank 0; opt out with `DRBX_DISTRIBUTED=0` |
+| `XLA_PYTHON_CLIENT_PREALLOCATE=false`, `--module=gpu,nccl-cu13-plugin` | JAX default / Perlmutter Shifter | Avoids multi-rank GPU OOM and enables Slingshot-11 RDMA collectives |
+
+Multi-node Slurm launch (one rank per GPU):
 
 ```bash
+export XLA_PYTHON_CLIENT_PREALLOCATE=false
 srun -N 2 -n 8 --gpus-per-node=4 --gpu-bind=none \
   shifter --module=gpu,nccl-cu13-plugin --image=nvcr.io/nvidia/jax:26.10-py3 \
   drbx run examples/inputs/hsx_fci_blob.toml
