@@ -42,15 +42,93 @@ def bind(context):
      assert np.all(owner>=0),('outside cells',xy[owner<0]);return owner
 
 
+    geometry_fields = ('faces', 'face_flux', 'wall', 'wall_flux', 'wall_side', 'wall_kind')
+
+    def plane_geometry():
+        for plane in range(NP):
+            yield load(OUT / 'arrays' / f'geometry_{plane}.npz', geometry_fields)
+
+    def cell_fluxes(planes):
+        phi = np.array([load(OUT / 'arrays' / f'phi_{k}.npz', ('phi',))['phi'] for k in range(NP)])
+        face = np.zeros((NP, gu.P, 2))
+        hasface = np.zeros_like(face, dtype=bool)
+        midpoint = np.zeros_like(face)
+        seeded = np.zeros_like(face)
+        for geometry in planes:
+            for side, column in ((1, 0), (0, 1)):
+                owners = geometry['faces'][:, column].astype(int) % (NP * gu.P)
+                np.add.at(face.reshape(-1, 2), (owners, side), geometry['face_flux'])
+                hasface.reshape(-1, 2)[owners, side] = True
+            for kind, flux in ((1, midpoint), (2, seeded)):
+                rows = geometry['wall_kind'] == kind
+                owners = geometry['wall'][rows, 0].astype(int) % (NP * gu.P)
+                sides = ((geometry['wall_side'][rows] + 1) // 2).astype(int)
+                np.add.at(flux.reshape(-1, 2), (owners, sides), geometry['wall_flux'][rows])
+        return phi, face, midpoint, seeded, hasface
+
+    def flux_balance(phi, face, midpoint, seeded):
+        complement = phi[:, :, None] - face - midpoint
+        delta = complement - seeded
+        relative = delta / phi[:, :, None]
+        unresolved = ~(seeded > 0) & (relative > .01)
+        return complement, delta, relative, unresolved
+
+    def traced_scope(cells, scope, rings):
+        level = RINGS - rings
+        ids = level * DISK_ANGLES + np.arange(DISK_ANGLES)
+        edges = np.column_stack((ids, np.roll(ids, -1)))
+        all_good = True
+        for k in range(NP):
+            z = load(OUT / 'checkpoints' / f'midpoint_trace_vertices_{k}.npz', ('classes', 'maps'))
+            all_good &= bool(np.all(z['classes'][ids] == 0))
+            for reach in (0, 1):
+                plane, side = (k + reach) % NP, 1 - reach
+                image = z['maps'][edges, reach]
+                start = image[:, 0]
+                direction = image[:, 1] - start
+                t = np.clip(-np.sum(start * direction, axis=1) / np.sum(direction * direction, axis=1), 0, 1)
+                emin = np.linalg.norm(start + t[:, None] * direction, axis=1)
+                emax = np.linalg.norm(image, axis=2).max(1)
+                for j in np.flatnonzero(scope[plane, :, side]):
+                    cell = cells[j]
+                    radius = (cell[0] + cell[1]) / 2
+                    theta = (cell[2] + cell[3]) / 2
+                    center = radius * np.array([np.cos(theta), np.sin(theta)])
+                    nearby = image[(emax >= cell[0] - 2e-12) & (emin <= cell[1] + 2e-12)]
+                    scope[plane, j, side] = (not point_in_segments(center, image)
+                                             and not any(segment_in_cell(edge, cell) for edge in nearby))
+        return scope, all_good
+
+    def target_rows(mask, relative):
+        return [dict(plane=int(k), cell=int(j), side=int(2 * s - 1), residual=float(relative[k, j, s]))
+                for k, j, s in np.argwhere(mask)]
+
+    def select_refinement():
+        # Keep the original requests across a restart after any plane has been refined.
+        path = OUT / 'checkpoints' / 'refinement_targets.json'
+        if path.is_file():
+            return
+        legacy_balance = OUT / 'balance.json'
+        if legacy_balance.is_file():
+            targets = json.loads(legacy_balance.read_text())['unresolved_first_period']
+        else:
+            phi, face, midpoint, seeded, hasface = cell_fluxes(plane_geometry())
+            _, _, relative, unresolved = flux_balance(phi, face, midpoint, seeded)
+            candidates = scope_candidates(hasface) & unresolved
+            if candidates.any():
+                candidates, _ = traced_scope(gu.build()[1], candidates, RINGS)
+            targets = target_rows(candidates, relative)
+        dump(path, targets)
+
     def main():
-     start=time.time();cells=gu.build()[1];P=gu.P;phi=np.array([load(OUT/f'arrays/phi_{k}.npz')['phi'] for k in range(NP)]);face=np.zeros((NP,P,2));midpoint_wall_flux=np.zeros_like(face);plane_seeded_wall_flux=np.zeros_like(face);hasface=np.zeros_like(face,bool);walls=[];faces=[];wflux=[];fflux=[];sides=[];kinds=[];inter=[];units=[]
+     start=time.time();cells=gu.build()[1];P=gu.P
+     planes=list(plane_geometry())
+     phi,face,midpoint_wall_flux,plane_seeded_wall_flux,hasface=cell_fluxes(planes)
+     f,fp,wall,wp,side,kind=(np.concatenate([plane[key] for plane in planes]) for key in geometry_fields)
+     del planes
+     inter=[];units=[]
      for k in range(NP):
-      a=load(OUT/f'arrays/geometry_{k}.npz');f=a['faces'];fw=a['face_flux'];w=a['wall'];wp=a['wall_flux'];s=a['wall_side'];kind=a['wall_kind'];walls.append(w);faces.append(f);wflux.append(wp);fflux.append(fw);sides.append(s);kinds.append(kind);inter.extend(json.loads((OUT/f'checkpoints/interpolation_{k}.json').read_text()));units.append(json.loads((OUT/f'checkpoints/quadrature_{k}.json').read_text()))
-      for si,j in [(1,0),(0,1)]:
-       ow=f[:,j].astype(int)%(NP*P);np.add.at(face.reshape(-1,2),(ow,si),fw);hasface.reshape(-1,2)[ow,si]=True
-      for typ,out in [(1,midpoint_wall_flux),(2,plane_seeded_wall_flux)]:
-       take=kind==typ;np.add.at(out.reshape(-1,2),(w[take,0].astype(int)%(NP*P),((s[take]+1)//2).astype(int)),wp[take])
-     wall=np.vstack(walls);wp=np.concatenate(wflux);side=np.concatenate(sides);kind=np.concatenate(kinds);f=np.vstack(faces);fp=np.concatenate(fflux)
+      inter.extend(json.loads((OUT/f'checkpoints/interpolation_{k}.json').read_text()));units.append(json.loads((OUT/f'checkpoints/quadrature_{k}.json').read_text()))
      # Geometric completeness against the artificial inner boundary, plus the boundary one ring inward of it.
      certificates={};scopes={};required=np.zeros_like(hasface);cut=(midpoint_wall_flux+plane_seeded_wall_flux)>0;required|=cut
      refs=[]
@@ -58,21 +136,11 @@ def bind(context):
       z=load(OUT/f'arrays/wall_reference_{k}.npz');ids=np.flatnonzero(~z['hit']);q=z['endpoint'][ids];xy=q[:,0,None]*np.c_[np.cos(q[:,1]),np.sin(q[:,1])];ow=locate(xy);plane=(k+(z['sign'][ids]>0).astype(int))%NP;si=(z['sign'][ids]<0).astype(int);required[plane,ow,si]=True;refs.append((k,z,ids,ow,plane,si,xy))
      required&=hasface.any(2)[:,:,None]
      for rings in [RINGS-1,RINGS]:
-      scope=scope_candidates(hasface);allgood=True
-      level=RINGS-rings
-      for k in range(NP):
-       z=load(OUT/f'checkpoints/midpoint_trace_vertices_{k}.npz');ids=level*DISK_ANGLES+np.arange(DISK_ANGLES);allgood&=bool(np.all(z['classes'][ids]==0));edge=np.c_[ids,np.roll(ids,-1)]
-       for reach in [0,1]:
-        plane=(k+reach)%NP;si=1-reach;image=z['maps'][edge,reach]
-        aa=image[:,0];dd=image[:,1]-aa;tt=np.clip(-np.sum(aa*dd,axis=1)/np.sum(dd*dd,axis=1),0,1);emin=np.linalg.norm(aa+tt[:,None]*dd,axis=1);emax=np.linalg.norm(image,axis=2).max(1)
-        for j,c in enumerate(cells):
-         if not scope[plane,j,si]:continue
-         r=(c[0]+c[1])/2;t=(c[2]+c[3])/2;x=r*np.array([np.cos(t),np.sin(t)])
-         scope[plane,j,si]=not point_in_segments(x,image) and not any(segment_in_cell(e,c) for e in image[(emax>=c[0]-2e-12)&(emin<=c[1]+2e-12)])
+      scope,allgood=traced_scope(cells,scope_candidates(hasface),rings)
       missing=required&~scope;certificates[str(rings)]=dict(rings=rings,artificial_boundary_all_G=allgood,required_cut_cellsides=int(required.sum()),incomplete_required=int(missing.sum()),missing_indices=np.argwhere(missing).tolist(),scope_cellsides=int(scope.sum()));scopes[rings]=scope
      assert certificates[str(RINGS)]['artificial_boundary_all_G'] and certificates[str(RINGS)]['incomplete_required']==0,certificates
      assert certificates[str(RINGS-1)]['artificial_boundary_all_G'] and certificates[str(RINGS-1)]['incomplete_required']==0,('one-ring margin not certified',certificates)
-     scope=scopes[RINGS];comp=phi[:,:,None]-face-midpoint_wall_flux;delta=comp-plane_seeded_wall_flux;rd=delta/phi[:,:,None];has_plane_seeded_wall=plane_seeded_wall_flux>0;scale=np.full_like(plane_seeded_wall_flux,np.nan);scale[has_plane_seeded_wall]=comp[has_plane_seeded_wall]/plane_seeded_wall_flux[has_plane_seeded_wall];negative=scope&(comp<0);unresolved=scope&~has_plane_seeded_wall&(rd>.01);floor=np.minimum(phi[:,:,None]-face,0)/phi[:,:,None]
+     scope=scopes[RINGS];comp,delta,rd,unresolved=flux_balance(phi,face,midpoint_wall_flux,plane_seeded_wall_flux);has_plane_seeded_wall=plane_seeded_wall_flux>0;scale=np.full_like(plane_seeded_wall_flux,np.nan);scale[has_plane_seeded_wall]=comp[has_plane_seeded_wall]/plane_seeded_wall_flux[has_plane_seeded_wall];negative=scope&(comp<0);unresolved&=scope;floor=np.minimum(phi[:,:,None]-face,0)/phi[:,:,None]
      groups=dict(global_=np.ones(P,bool),core=cells[:,0]<gu.build()[0].blocks[0].R_c-1e-12,interface=(cells[:,0]>=gu.build()[0].blocks[0].R_c-1e-12)&(cells[:,0]<gu.build()[0].blocks[0].R_c+3/N-1e-12),interior=(cells[:,0]>=gu.build()[0].blocks[0].R_c+3/N-1e-12)&(cells[:,0]<(N-4)/N-1e-12),outer_three=(cells[:,0]>=(N-4)/N-1e-12)&(cells[:,1]<1-1e-12),wall_ring=cells[:,1]==1);groups['global']=groups.pop('global_');rows=[];scalerows=[]
      for region,reg in groups.items():
       for si,label in enumerate(['backward','forward']):
@@ -87,7 +155,7 @@ def bind(context):
      candidate=scope_candidates(hasface)
      excluded=candidate&~scope
      dump(OUT/'scope.json',dict(complete=True,band_rings=RINGS,certified_without_margin=RINGS-1,margin_rings=1,certificates=certificates,excluded_inner_edge_first_period=int(excluded.sum()),excluded_inner_edge_full_torus=COPIES*int(excluded.sum()),excluded_inner_edge_indices=np.argwhere(excluded).tolist(),index_columns=['plane_in_first_period','cell','side_0_backward_1_forward'],no_face_cells_outside_flux_box=int((~hasface.any(2)).sum()),limitation='Finite affine mesh and observed wall quadrature; unsampled sub-grid hit islands are not certified.'))
-     dump(OUT/'balance.json',dict(complete=True,rows=rows,scales=scalerows,negative_complement=COPIES*int(negative.sum()),no_plane_wall_unresolved_above_1percent=COPIES*int(unresolved.sum()),unresolved_first_period=[dict(plane=int(k),cell=int(j),side=int(2*s-1),residual=float(rd[k,j,s])) for k,j,s in np.argwhere(unresolved)],scope_full=COPIES*int(scope.sum())))
+     dump(OUT/'balance.json',dict(complete=True,rows=rows,scales=scalerows,negative_complement=COPIES*int(negative.sum()),no_plane_wall_unresolved_above_1percent=COPIES*int(unresolved.sum()),unresolved_first_period=target_rows(unresolved,rd),scope_full=COPIES*int(scope.sum())))
      # Disjoint support accounting from fresh plane-reaching surface rays. These retain dense histories.
      accounting=collections.defaultdict(float);reference_flux=0.;surface_rows=[]
      for k,z,ids,ow,plane,si,xy in refs:
@@ -126,4 +194,4 @@ def bind(context):
      cells=gu.build()[1]
      return hasface.any(2)[:,:,None]&np.ones_like(hasface)&(cells[:,0]>=(N-RINGS)/N-1e-12)[None,:,None]
 
-    return {'inverse': inverse, 'locate': locate, 'main': main, 'scope_candidates': scope_candidates}
+    return {'inverse': inverse, 'locate': locate, 'main': main, 'select_refinement': select_refinement, 'scope_candidates': scope_candidates}

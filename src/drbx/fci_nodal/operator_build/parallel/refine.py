@@ -23,8 +23,11 @@ def bind(context, plane_mesh, clip_plane_seeded_wall):
     transform = context.transform
 
     def main(plane=None):
-     rec=json.loads((OUT/'balance.json').read_text());requested=rec['unresolved_first_period'];done=OUT/(f'refinement_{plane}.json' if plane is not None else 'refinement.json')
+     done=OUT/(f'refinement_{plane}.json' if plane is not None else 'refinement.json')
      if done.exists():return
+     targets = OUT/'checkpoints'/'refinement_targets.json'
+     requested = (json.loads(targets.read_text()) if targets.is_file()
+                  else json.loads((OUT/'balance.json').read_text())['unresolved_first_period'])
      rows=[];planes=[]
      if requested:
       HISTORY.mkdir(parents=True,exist_ok=True)

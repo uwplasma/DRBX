@@ -92,6 +92,12 @@ exact ray by seed and direction and select fields such as wall position.
 The coordinator publishes a completed private file before committing its
 ledger entries. Routes can also reopen older per-batch `.npz` entries.
 
+Before wall refinement, the builder selects in-scope cell sides with more than
+1% unresolved flux and no positive plane-seeded wall flux. It saves the selection
+before any plane changes so an interrupted build uses the original requests.
+It writes the full base polygon diagnostics once, after any refined planes have
+been rebuilt.
+
 During wall refinement, a plane side reuses its saved order-8 and order-16
 flux integrals when the evaluation plane, quadrature rules and ordered wall
 triangles match. The route binds the metric and field table. Reuse restores

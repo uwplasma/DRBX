@@ -109,7 +109,7 @@ def _bind_stages(context):
         trace_plane=trace['main'],
         geometry_plane=lane('base_polygon', geometry_plane),
         quadrature_plane=lane('base_polygon', quadrature_plane, meshes['midpoint_mesh'])['main'],
-        diagnostics=diagnostic['main'],
+        select_refinement=diagnostic['select_refinement'], diagnostics=diagnostic['main'],
         refine=lane('base_polygon', refine, meshes['plane_mesh'], classification['clip_plane_seeded_wall']),
         partition_baseline=lane('partition_audit', partition_baseline)['main'], gap_centroid_trace_audit=lane('polygon_repair', gap_centroid_trace_audit),
         prepare_children=lane('polygon_repair', prepare_children, project_stage['remainder']),
@@ -189,7 +189,7 @@ def open_route(root, *, metric_cache, field_table, layout_builder, shared_polygo
         planes = range(options.source_planes)
         for phase in ('trace_plane', 'geometry_plane', 'quadrature_plane'):
             _run_phase(stages, phase, planes, do_planes)
-        _run_phase(stages, 'diagnostics')
+        _run_phase(stages, 'select_refinement')
         _run_phase(stages, 'refine', planes, do_planes)
         reports = [json.loads((root/'base_polygon'/f'refinement_{k}.json').read_text()) for k in planes]
         rebuilt = [k for report in reports for k in report['rebuild_planes']]
@@ -199,7 +199,7 @@ def open_route(root, *, metric_cache, field_table, layout_builder, shared_polygo
             rebuild_planes=rebuilt, ledger=stages.ray_ledger()['new_rays']))
         if rebuilt:
             _run_phase(stages, 'geometry_plane', rebuilt, do_planes)
-            _run_phase(stages, 'diagnostics')
+        _run_phase(stages, 'diagnostics')
         _run_phase(stages, 'partition_baseline')
         for phase in ('gap_centroid_trace_audit', 'prepare_children'):
             _run_phase(stages, phase, planes, do_planes)

@@ -509,3 +509,38 @@ def test_geometry_field_refuses_incompatible_table(tmp_path, runtime_module):
         context(config)
     with pytest.raises(ValueError, match='Geometry field table periods'):
         context(dict(config, filter_spec=spec, field_periods=1))
+
+
+def test_refinement_selects_in_scope_residuals_and_keeps_initial_requests(runtime_module, tmp_path):
+    diagnostics = runtime_module('operator_build.parallel.diagnostics')
+    io = runtime_module('operator_build.parallel._io')
+    predicates = runtime_module('operator_build.parallel._classes')
+    cells = np.array([[.2, .3, 0., .1], [.50, .55, 0., .1], [.65, .70, 0., .1],
+                      [.75, .80, 0., .1], [.90, .95, 0., .1]])
+    gu = SimpleNamespace(P=len(cells), build=lambda: (None, cells))
+    context = SimpleNamespace(N=4, NP=1, TAU=2*np.pi, HOP=1, RINGS=2, copies=4, period_angle=1,
+                              disk_angles=4, out=tmp_path, gu=gu, load=io.load, dump=io.dump, save=io.save,
+                              log=None, book=None, sectors=None, cut=None, in_triangles=None, stats=None,
+                              point_in_segments=predicates.point_in_segments,
+                              segment_in_cell=predicates.segment_in_cell)
+    owner = np.arange(len(cells))
+    geometry = dict(faces=np.column_stack((owner, owner)), face_flux=np.array([80, 80, 99, 96, 97]),
+                    wall=np.array([[4]]), wall_flux=np.array([1]), wall_side=np.array([-1]), wall_kind=np.array([2]))
+    io.save(tmp_path/'arrays/geometry_0.npz', **geometry)
+    io.save(tmp_path/'arrays/phi_0.npz', phi=np.full(len(cells), 100.))
+    # The traced boundary encloses cells 0 and 1. Cell 2 is exactly at the 1% threshold.
+    ring = np.array([[.6, 0], [0, .6], [-.6, 0], [0, -.6]])
+    io.save(tmp_path/'checkpoints/midpoint_trace_vertices_0.npz', classes=np.zeros(4), maps=np.stack((ring,ring), axis=1))
+    select = diagnostics.bind(context)['select_refinement']
+    select()
+    plan = tmp_path/'checkpoints/refinement_targets.json'
+    expected = [dict(plane=0, cell=3, side=-1, residual=.04), dict(plane=0, cell=3, side=1, residual=.04),
+                dict(plane=0, cell=4, side=1, residual=.03)]
+    assert json.loads(plan.read_text()) == expected
+    assert not (tmp_path/'balance.json').exists()
+    io.save(tmp_path/'arrays/geometry_0.npz', **dict(geometry, face_flux=np.full(len(cells), 100.)))
+    select()
+    assert json.loads(plan.read_text()) == expected
+    plan.unlink()
+    select()
+    assert json.loads(plan.read_text()) == []
