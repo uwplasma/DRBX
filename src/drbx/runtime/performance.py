@@ -11,47 +11,22 @@ from ..config.boutinp import BoutConfig
 
 _VALID_PRECISIONS = {"float32", "float64"}
 _HOST_DEVICE_FLAG_PREFIX = "--xla_force_host_platform_device_count="
-_distributed_runtime_initialized = False
-
-
 def initialize_distributed_runtime() -> tuple[int, int]:
-    """Idempotently initialize JAX multi-process distributed execution on HPC/Slurm runs.
+    """Join the tasks of an ``srun`` or ``mpirun`` step when ``DRBX_DISTRIBUTED=1``.
 
-    Returns ``(rank, world_size)``. On single-process CPU or single-node GPU runs
-    this is a no-op returning ``(0, 1)``. Opt out explicitly with ``DRBX_DISTRIBUTED=0``.
+    Returns ``(rank, world_size)``, ``(0, 1)`` on one process. Call it before
+    any JAX computation. It is opt-in because stepping across processes is not
+    validated: without it a step of N tasks runs N independent copies. A plain
+    ``python`` in a batch script is one task whatever ``SLURM_NTASKS`` says.
     """
-    global _distributed_runtime_initialized
-    flag = os.environ.get("DRBX_DISTRIBUTED", "").strip().lower()
-    if flag in {"0", "false", "no", "off"}:
-        return 0, 1
-    explicit = flag in {"1", "true", "yes", "on"}
-    ntasks_raw = os.environ.get("SLURM_NTASKS", "").strip()
-    try:
-        slurm_multi = bool(ntasks_raw) and int(ntasks_raw) > 1
-    except ValueError:
-        slurm_multi = False
-    jax_coord = os.environ.get("JAX_COORDINATOR_ADDRESS", "").strip()
-    if not (explicit or slurm_multi or jax_coord):
-        return 0, 1
-
     import jax
 
-    if not _distributed_runtime_initialized:
-        try:
-            import solvax
-        except ImportError:
-            solvax = None
-        init_fn = getattr(solvax, "initialize_distributed", None)
-        if callable(init_fn):
-            rank, world = init_fn()
-            _distributed_runtime_initialized = True
-            return int(rank), int(world)
-        try:
-            jax.distributed.initialize()
-        except RuntimeError as exc:
-            if "already" not in str(exc).lower():
-                raise
-        _distributed_runtime_initialized = True
+    env = os.environ
+    tasks = env.get("SLURM_STEP_NUM_TASKS") or env.get("OMPI_COMM_WORLD_SIZE") or "1"
+    wanted = env.get("DRBX_DISTRIBUTED", "").strip().lower() in {"1", "true", "yes", "on"}
+    if wanted and tasks.isdecimal() and int(tasks) > 1 and not jax.distributed.is_initialized():
+        jax.config.update("jax_cpu_collectives_implementation", "gloo")
+        jax.distributed.initialize()
     return int(jax.process_index()), int(jax.process_count())
 
 
@@ -108,7 +83,6 @@ def configure_jax_runtime(
         cache_dir.mkdir(parents=True, exist_ok=True)
 
     import jax
-    initialize_distributed_runtime()
     jax.config.update("jax_enable_x64", resolved_precision == "float64")
     if cache_dir is not None:
         from jax.experimental.compilation_cache import compilation_cache as compilation_cache

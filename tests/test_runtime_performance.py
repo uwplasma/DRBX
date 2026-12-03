@@ -98,29 +98,24 @@ def test_host_device_flag_replaces_only_its_own_token(monkeypatch: pytest.Monkey
     assert performance._extract_host_device_count_from_flags(f"{flag}x") is None
 
 
-def test_initialize_distributed_runtime_idempotent_and_slurm_aware(
+def test_initialize_distributed_runtime_is_opt_in_for_a_parallel_step(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    import jax.distributed as jax_distributed
-    from drbx.runtime import initialize_distributed_runtime, performance
+    import jax
+    from drbx.runtime import initialize_distributed_runtime
 
     calls: list[int] = []
-    monkeypatch.setattr(performance, "_distributed_runtime_initialized", False)
-    monkeypatch.setattr(jax_distributed, "initialize", lambda: calls.append(1))
-    monkeypatch.delenv("DRBX_DISTRIBUTED", raising=False)
-    monkeypatch.delenv("SLURM_NTASKS", raising=False)
-    monkeypatch.delenv("JAX_COORDINATOR_ADDRESS", raising=False)
-
+    monkeypatch.setattr(jax.distributed, "initialize", lambda: calls.append(1))
+    for name in ("DRBX_DISTRIBUTED", "SLURM_STEP_NUM_TASKS", "OMPI_COMM_WORLD_SIZE"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("SLURM_NTASKS", "8")  # an allocation, not a step
+    assert initialize_distributed_runtime() == (0, 1)
+    monkeypatch.setenv("SLURM_STEP_NUM_TASKS", "8")  # srun -n 8, not asked for
+    assert initialize_distributed_runtime() == (0, 1)
+    monkeypatch.setenv("DRBX_DISTRIBUTED", "1")
+    monkeypatch.setenv("SLURM_STEP_NUM_TASKS", "1")  # asked for, one task
     assert initialize_distributed_runtime() == (0, 1)
     assert calls == []
-
-    monkeypatch.setenv("SLURM_NTASKS", "8")
-    rank, world = initialize_distributed_runtime()
-    assert (rank, world) == (0, 1)
+    monkeypatch.setenv("SLURM_STEP_NUM_TASKS", "8")
     assert initialize_distributed_runtime() == (0, 1)
-    assert len(calls) == 1
-
-    monkeypatch.setattr(performance, "_distributed_runtime_initialized", False)
-    monkeypatch.setenv("DRBX_DISTRIBUTED", "0")
-    assert initialize_distributed_runtime() == (0, 1)
-    assert len(calls) == 1
+    assert calls == [1]

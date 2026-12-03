@@ -111,17 +111,17 @@ from different machines can coexist in the same output directory.
 
 ### HPC and multi-node runtime settings
 
-For multi-node Slurm/GPU allocations (one process per GPU) or explicit CPU
-sharding, configure DRBX through `configure_jax_runtime(...)` or environment
-variables before importing JAX:
+One process steps over the devices it sees, the GPUs of a node or the CPU
+devices of `host_device_count`. Set these through `configure_jax_runtime(...)`
+or the environment before JAX is imported:
 
 | Setting | Default | Role |
 |---|---|---|
 | `DRBX_HOST_DEVICE_COUNT` / `host_device_count=` | unset | Sets `--xla_force_host_platform_device_count=N` before JAX initializes for CPU `shard_map` runs |
-| `DRBX_DISTRIBUTED=1\|0` | auto when `SLURM_NTASKS > 1` or `JAX_COORDINATOR_ADDRESS` is set | Controls `initialize_distributed_runtime()` in `configure_jax_runtime()` and `drbx run` (rank-0 guards CLI artifact writes) |
+| `DRBX_DISTRIBUTED=1` | off | With several `srun`/`mpirun` tasks, `drbx run` calls `initialize_distributed_runtime()` and the first task writes the outputs. Stepping across processes is not validated |
 | `DRBX_PRECISION` / `--precision` | `float64` | Sets `float64` or `float32` across all ranks |
 | `DRBX_CACHE_DIR`, `DRBX_DISABLE_COMPILATION_CACHE` | user cache dir / off | Moves the persistent compilation cache to shared scratch (or disables it) |
-| `XLA_PYTHON_CLIENT_PREALLOCATE=false`, `--module=gpu,nccl-cu13-plugin` | JAX default / Shifter module | Prevents multi-rank GPU OOM and enables Slingshot-11 RDMA collectives on Perlmutter |
+| `XLA_PYTHON_CLIENT_PREALLOCATE=false` | JAX preallocates | Lets several processes share a GPU |
 
 ## Current Fast Native Lanes
 
