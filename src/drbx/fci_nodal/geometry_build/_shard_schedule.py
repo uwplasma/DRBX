@@ -26,7 +26,7 @@ def slot_for(task, planes, total):
         shard = int.from_bytes(sha256(key.encode()).digest()[:8],'little') % SHARDS
         return shard % total
     index = task['plane'] if 'plane' in task else task['bounds'][0]//8192
-    mode = 1 if kind in {'plane','census','wall'} else 2
+    mode = 1 if kind in {'plane','census','wall','observe'} else 2
     index += {'polygon':1,'masks':2}.get(kind,0)
     if mode==2 and total>planes:
         return planes+index%(total-planes)

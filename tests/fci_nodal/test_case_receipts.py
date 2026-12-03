@@ -106,7 +106,7 @@ def test_file_receipts_match_one_by_one_listing_and_hashing(tmp_path, runtime_mo
 
 
 GEOMETRY_SOURCES = (
-    'geometry_build/dual_cells.py', 'geometry_build/_volume_base.py',
+    'geometry_build/dual_cells.py',
     'geometry_build/_shard_jobs.py', 'geometry_build/_geometry_worker.py',
 )
 

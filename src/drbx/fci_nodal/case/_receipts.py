@@ -34,9 +34,9 @@ OWNER_STAGES = (
     "mms_run",
 )
 BACKEND_ROOT = Path(__file__).resolve().parents[1]
-# Geometry executes its two kernels directly and imports the lane modules in spawned workers.
+# Geometry also imports these sources in its spawned workers.
 GEOMETRY_EXECUTED_SOURCES = (
-    "geometry_build/dual_cells.py", "geometry_build/_volume_base.py",
+    "geometry_build/dual_cells.py",
     "geometry_build/_shard_jobs.py", "geometry_build/_geometry_worker.py",
 )
 

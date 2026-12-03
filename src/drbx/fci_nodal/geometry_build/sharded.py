@@ -21,25 +21,6 @@ from .._hashing import sha256_file as sha
 def source_rounds(scheduler,root,planes):
     bases = [Path('source')/f'p{k:03d}' for k in range(planes)]
 
-    def plans(order):
-        for k,base in enumerate(bases):
-            for sign in (1,-1):
-                yield dict(kind='source_plan',output=base/f'q{order}_{sign}'/'plan',
-                           plane=k,base=str(base),order=order,sign=sign)
-
-    def integrations(k,base,order):
-        for sign in (1,-1):
-            p = base/f'q{order}_{sign}'/'plan'
-            n = load(root/p/'complete.json')['arrays']['owner']['shape'][0]
-            for lo in range(0,n,64):
-                yield dict(kind='integrate',output=p.parent/f'leaf_{lo:09d}',plane=k,
-                           plan=str(p),order=order,sign=sign,bounds=[lo,min(lo+64,n)])
-
-    def base_jobs():
-        for k,base in enumerate(bases):
-            yield from integrations(k,base,3)
-            yield dict(kind='observe',output=base/'observation',plane=k)
-
     def clips():
         for k,base in enumerate(bases):
             obs = base/'observation'
@@ -48,14 +29,9 @@ def source_rounds(scheduler,root,planes):
                 yield dict(kind='clip',output=base/'clip'/f'leaf_{lo:09d}',plane=k,
                            observation=str(obs),bounds=[lo,min(lo+8,n)])
 
-    def fine_jobs():
-        for k,base in enumerate(bases):
-            yield from integrations(k,base,8)
-
-    new_rays = scheduler.run('source_q3_plans',plans(3))
-    new_rays += scheduler.run('source_base',base_jobs())
-    new_rays += scheduler.run('source_q8_plans',plans(8))
-    new_rays += scheduler.run('source_fine',fine_jobs())
+    observations = (dict(kind='observe', output=base/'observation', plane=k)
+                    for k, base in enumerate(bases))
+    new_rays = scheduler.run('source_observations', observations)
     scheduler.run('source_metric_packs',metric_pack_jobs(clips()))
     return [root/base for base in bases],new_rays
 
@@ -104,7 +80,7 @@ def build_identity(options,m):
             paths.append(path)
     code = Path(__file__).resolve().parent
     paths.extend(sorted(code.glob('*.py')))
-    for name in ('_hashing.py', 'evaluators/magnetic_field.py', 'evaluators/metric_derivatives.py',
+    for name in ('_hashing.py', 'evaluators/magnetic_field.py',
                  'operators/parallel/geometry_io.py', 'operators/parallel/weights.py'):
         paths.append(code.parent / name)
     fields = asdict(options)

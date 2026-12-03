@@ -42,9 +42,3 @@ def evaluate(ev,points,volume_only=False,*,cache=None):
   for k,v in values.items():out.setdefault(k,[]).append(v)
  if not len(q):return {}
  return {k:np.concatenate(v) for k,v in out.items()}
-
-def volume_metric(ev,q,derivatives=True):
- if not derivatives:
-  B,M,A,_=ev(q);return dict(B=B,M=M,J=np.linalg.det(A),b=B/M[:,None])
- values=evaluate(ev,q,True)
- return {k:values[k] for k in ['B','M','J','b','divB']}

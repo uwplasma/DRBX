@@ -77,7 +77,7 @@ edge. The u = 1 surface followed the vessel to about 2 mm RMS.
 | `metric` | `hsx_metric_*.npz` with the dense metric, evaluator data and reference magnetic field |
 | `field_table` | `field_table_*.npz` shared by geometry and operators |
 | `polygon` | Polygon geometry, merged wall rows, face flux and wall rows bound by `polygon_case.json` |
-| `geometry` | Indexed physical volumes, faces, polygon wall rows, fits and provenance |
+| `geometry` | Indexed bulk and polygon faces, wall rows, fits and provenance |
 | `parallel_operators` | Indexed owner construction with per-plane parallel rows and moment-reduced face quadrature recipe |
 | `perpendicular_operators` | Owner perpendicular reference and SBP leaves with a build report |
 | `owner_inputs` | Receipt binding those build inputs and the owner parallel application products |
@@ -149,12 +149,13 @@ data. Some slab files include periodic halo planes. The run writes
 each owner also writes `static_rhs.npz` with the raw and manufactured initial
 right-hand sides. The attempt has a shared `result.json` with scalar summaries.
 
-Indexed geometry schema `drbx.geometry.partitioned.v3` stores builder frame
+Indexed geometry schema `drbx.geometry.partitioned.v4` stores builder frame
 locations and checksums in `index.sqlite`. Sharded builds publish one immutable
 `geometry.gds` container per nonempty builder part. Reads verify the checksums
 of the selected frames. Case receipts bind the index and container files by
-content. Version 2 geometry with per-leaf manifests remains readable and can be
-adopted by a new case.
+content. New geometry omits the physical cell volume, its moments and its centroid.
+The parallel operator computes its nodal mass from face weights and wall contributions.
+New cases can also read and adopt version 2 and 3 geometry.
 
 `mms/evolved.py` assembles manufactured stages in `owner_stage` and
 constructs the conducting_wall and floating_wall wall data. `mms/cache.py` validates and places

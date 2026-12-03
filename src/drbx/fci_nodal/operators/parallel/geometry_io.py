@@ -13,10 +13,9 @@ class Layout:
  node_theta:np.ndarray
  node_ring:np.ndarray
  @classmethod
- def from_options(cls,options,geo):
+ def from_options(cls,options):
   from ..nodal.nodal_layout_specs import build_zernike_core_ring_layout
   n=options.resolution;l=build_zernike_core_ring_layout(n,n_eta=options.eta_planes);P=int(l.P);nn=P*l.n_eta
-  if len(geo['H']) != nn:raise ValueError('Q geometry H must match the nodal layout')
   return cls(n,l.n_eta,nn,np.arange(l.n_eta+1,dtype=np.int64)*P,options.symmetry_period_planes,np.asarray(l.node_u),np.asarray(l.node_theta),np.asarray(l.node_ring))
  @property
  def P(self):

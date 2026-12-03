@@ -256,8 +256,7 @@ def build_indexed_parallel_operators(options):
         raise ValueError('Indexed Q output must be separate from its geometry input')
     with closing(IndexedInput(geometry_path)) as geometry:
         identity = geometry.identity()
-        h = range(geometry.shape('H')[0])
-        layout = Layout.from_options(options,{'H':h})
+        layout = Layout.from_options(options)
         actual = (layout.N,layout.eta_planes,layout.P,layout.nodes)
         if actual != tuple(geometry.info[key] for key in ('N','E','P','NN')):
             raise ValueError('Q options differ from indexed geometry layout')

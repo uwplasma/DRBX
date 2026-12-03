@@ -1,15 +1,11 @@
-"""Bind cubic geometry kernels to one build's field, layout and dense sampler."""
-from .dual_cells import build as build_cells
+"""Bind cubic geometry kernels to one build's field and nodal layout."""
 from functools import partial
-from pathlib import Path
 
 import numpy as np
-from scipy.special import roots_legendre
 
 from ..evaluators.magnetic_field import Evaluator, _MISSING
 from .compiled_cell_locator import locate
-from ..evaluators.metric_derivatives import volume_metric
-from .rays import Rays
+from .dual_cells import build as build_cells
 
 
 def context(config):
@@ -27,12 +23,5 @@ def context(config):
     n = config['N']
     layout = build_zernike_core_ring_layout(n, n_eta=n)
     tau = 2 * np.pi
-    ns = dict(np=np, build_zernike_core_ring_layout=build_zernike_core_ring_layout,
-              roots_legendre=roots_legendre, N=n, P=layout.P, NN=n*layout.P,
-              TAU=tau, HOP=tau/n, metric=volume_metric, locate=locate)
-    sampler = Rays(ev, config['trace_substeps'])
-    ns['sample'] = sampler.sample
-    ns['build'] = partial(build_cells, n)
-    path = Path(__file__).with_name('_volume_base.py')
-    exec(compile(path.read_bytes(), str(path), 'exec'), ns)
-    return ns, ev
+    return dict(N=n, P=layout.P, NN=n * layout.P, HOP=tau / n,
+                build=partial(build_cells, n), locate=locate), ev

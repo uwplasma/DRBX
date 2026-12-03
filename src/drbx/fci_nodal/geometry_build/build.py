@@ -20,7 +20,7 @@ from .compiled_clipping import triangle_range
 from .compiled_polygons import Polygons
 from .context import context
 from .indexed_output import Writer
-from .numerics import fit_task, integrate, metric_task, observe, source_plan
+from .numerics import fit_task, metric_task, observe
 from .production_splice import ProductionSplice, validate_polygon_case
 from .rays import Rays
 from .storage import FrameWriter, dump, fingerprint
@@ -124,22 +124,6 @@ def clip_leaf(data, bounds):
 
 def source_plane(m, ns, ev, rays, out, k, compiled):
     frame = FrameWriter(out)
-    for sign in (1, -1):
-        cuts = None
-        for order in (3, 8):
-            plan = source_plan(ns, k, order, cuts)
-            if cuts is not None:
-                plan['cuts'] = cuts
-            parent = f'q{order}_{sign}'
-            frame.write(f'{parent}/plan', plan, dict(order=order, sign=sign))
-            cut = np.zeros(ns['P'], bool)
-            for lo in range(0, len(plan['owner']), 64):
-                bounds = (lo, min(lo + 64, len(plan['owner'])))
-                result = integrate(ns, ev, rays, plan, sign, order, bounds)
-                frame.write(f'{parent}/leaf_{lo:09d}', result, dict(bounds=bounds))
-                if order == 3:
-                    cut[result['owner'][result['hit']]] = True
-            cuts = np.flatnonzero(cut)
     observation = observe(ns, rays, k, m['angular_subdivisions'], m['clip_bisections'])
     frame.write('observation', observation, dict(plane=k))
     data = clipping_context(observation, compiled)

@@ -120,7 +120,7 @@ def validate_adoption(name, origin, layout, inputs, metric_options):
             match("symmetry", metadata.get("symmetry"), symmetry)
             hashes(metadata)
     elif name == "geometry":
-        from ..geometry_build.reader import GEOMETRY_SCHEMA, GEOMETRY_SCHEMAS, GeometryReader
+        from ..geometry_build.reader import FRAME_SCHEMAS, GEOMETRY_SCHEMAS, GeometryReader
 
         root = products["indexed_geometry"]
         metadata = read_json(root / "geometry.json")
@@ -131,7 +131,7 @@ def validate_adoption(name, origin, layout, inputs, metric_options):
         if metric_options.field_filter is not None:
             match("filter specification", metadata.get("field_filter"), metric_options.field_filter.as_dict())
         hashes(metadata)
-        if metadata["schema"] == GEOMETRY_SCHEMA:
+        if metadata["schema"] in FRAME_SCHEMAS:
             file_hashes = origin.get("files")
             with closing(GeometryReader(root, file_hashes=file_hashes)) as reader:
                 reader.verify_containers(file_hashes)

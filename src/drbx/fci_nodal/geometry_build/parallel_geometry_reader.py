@@ -3,7 +3,8 @@ from pathlib import Path
 import base64,hashlib,json,struct
 import numpy as np
 
-PARALLEL_GEOMETRY_READER_SCHEMA = 'drbx.parallel.geometry_reader.v2'
+PARALLEL_GEOMETRY_READER_SCHEMA = 'drbx.parallel.geometry_reader.v3'
+LEGACY_READER_SCHEMA = 'drbx.parallel.geometry_reader.v2'
 
 FRAME_PREFIX = 'geometry_frame:'
 FRAME_READER_SENTINEL = '_indexed_frame_reader_installed'

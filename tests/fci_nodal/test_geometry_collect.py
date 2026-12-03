@@ -46,7 +46,7 @@ def collect_case(attempt):
             writer.part_start(target.name)
             rows = {'plane': [(0, 1, 'z'), (1, 2, 'a')], 'polygon': [(2, 3, 'p')]}
             for lo, hi, label in rows.get(task['kind'], []):
-                writer.emit(label, dict(faces=np.array([[lo, hi]]), H=np.array([float(lo + 1)]),
+                writer.emit(label, dict(faces=np.array([[lo, hi]]),
                                         face_splice_provenance=np.array([task['kind'] == 'plane'], np.uint8)),
                             [lo], [lo // 2])
             if task['kind'] == 'physical_wall' and task['bounds'][0] == 0:
@@ -227,12 +227,16 @@ def test_legacy_geometry_reads_and_checks_leaf_manifest(tmp_path):
         reader.read('faces', 0, 1)
 
 
-def test_serial_index_binds_builder_and_fit_frames(tmp_path):
+@pytest.mark.parametrize('legacy_schema', [False, True])
+def test_serial_index_binds_builder_and_fit_frames(tmp_path, legacy_schema):
     _, _, m, plan, _, _ = collect_case(tmp_path)
     serial = tmp_path / 'serial'
     legacy = tmp_path / 'legacy'
-    face_values = dict(faces=np.array([[0, 1]]), wall=np.array([[0, 0.5]]), H=np.array([1.0]),
+    face_values = dict(faces=np.array([[0, 1]]), wall=np.array([[0, 0.5]]),
                        face_splice_provenance=np.array([1], np.uint8))
+
+    if legacy_schema:
+        face_values['H'] = np.array([1.0])
 
     def fit(_m, keys):
         return dict(keys=np.array(keys), ncol=np.ones(len(keys), dtype=np.int64))
@@ -241,6 +245,13 @@ def test_serial_index_binds_builder_and_fit_frames(tmp_path):
         writer.part_start('plane000')
         writer.emit('leaf', face_values, [0], [0])
         geometry = writer.finish_serial(fit)
+    if legacy_schema:
+        for filename, schema in [('geometry.json', 'drbx.geometry.partitioned.v3'),
+                                 ('parallel_geometry_reader.json', 'drbx.parallel.geometry_reader.v2')]:
+            catalog = serial / filename
+            dump(catalog, dict(load(catalog), schema=schema))
+    else:
+        assert {'H', 'moments', 'centroid'}.isdisjoint(geometry['arrays'])
     old = FrameWriter(legacy)
     old.write('builders/plane000/owners/o000/leaf', dict(face_values, logical_ids=np.array([0])),
               dict(owner=0, count=1))
@@ -255,6 +266,12 @@ def test_serial_index_binds_builder_and_fit_frames(tmp_path):
             np.testing.assert_array_equal(q.read(name, 0, 1), values)
 
 
+@pytest.mark.parametrize('workers', [2, 4, 5])
+def test_plane_observations_use_available_workers(workers):
+    slots = {_shard_schedule.slot_for(dict(kind='observe', plane=k), 4, workers) for k in range(4)}
+    assert len(slots) == min(workers, 4)
+
+
 def test_source_rounds_count_reused_and_fresh_rays(tmp_path, monkeypatch):
     for name in ('attempts', 'plans', 'workers'):
         (tmp_path / name).mkdir()
@@ -266,8 +283,8 @@ def test_source_rounds_count_reused_and_fresh_rays(tmp_path, monkeypatch):
         if kind == 'metric_pack':
             write_metric_pack(target, task['identity'], ((bounds, {}) for bounds in task['bounds']))
             return {}, [], 0
-        values = dict(tris=np.zeros((1, 3), dtype=int)) if kind == 'observe' else dict(owner=np.zeros(1, dtype=int))
-        FrameWriter(private).write('.', values, {})
+        assert kind == 'observe'
+        FrameWriter(private).write('.', dict(tris=np.zeros((1, 3), dtype=int)), {})
         return {}, ['complete.json', 'geometry.gds'], 2
 
     def submit(function, *args):
@@ -279,18 +296,17 @@ def test_source_rounds_count_reused_and_fresh_rays(tmp_path, monkeypatch):
     monkeypatch.setattr(_shard_schedule, '_stats', dict(tasks=0, task_wall_seconds=0), raising=False)
     monkeypatch.setattr(_shard_schedule, '_started', monotonic(), raising=False)
     monkeypatch.setattr(_shard_schedule, '_receipt', tmp_path / 'workers/lane-0.json', raising=False)
-    m = dict(N=2, replication_periods=2)
+    m = dict(N=2, replication_periods=1)
     with closing(Scheduler(tmp_path, SimpleNamespace(workers=1), m, 'source-build')) as scheduler:
-        descriptors = [dict(kind='source_plan', output=f'source/p000/q3_{sign}/plan',
-                            plane=0, base='source/p000', order=3, sign=sign) for sign in (1, -1)]
-        commit(tmp_path, scheduler.tasks('source_q3_plans', descriptors)[0], execute)
+        observations = [dict(kind='observe', output=f'source/p{k:03d}/observation', plane=k)
+                        for k in range(2)]
+        commit(tmp_path, scheduler.tasks('source_observations', observations)[0], execute)
         with patch.object(scheduler.pools[0], 'submit', side_effect=submit):
-            sources, rays = sharded.source_rounds(scheduler, tmp_path, 1)
-        markers = list(sources[0].rglob('job_complete.json'))
-        assert len(markers) == 9 and len(made) == 10
-        assert rays == sum(load(marker)['new_rays'] for marker in markers) == 18
-        assert made.count('source/p000/metric/pack_000000000') == 1
-        assert (sources[0] / 'metric.sqlite').is_file()
-        assert load(tmp_path / 'plans/source_q3_plans.done')['reused'] == 1
+            sources, rays = sharded.source_rounds(scheduler, tmp_path, 2)
+        markers = [marker for base in sources for marker in base.rglob('job_complete.json')]
+        assert len(markers) == 2 and len(made) == 4
+        assert rays == sum(load(marker)['new_rays'] for marker in markers) == 4
+        assert all((base / 'metric.sqlite').is_file() for base in sources)
+        assert load(tmp_path / 'plans/source_observations.done')['reused'] == 1
         with patch.object(scheduler.pools[0], 'submit', side_effect=AssertionError('Reused task dispatched')):
-            assert sharded.source_rounds(scheduler, tmp_path, 1) == (sources, rays)
+            assert sharded.source_rounds(scheduler, tmp_path, 2) == (sources, rays)

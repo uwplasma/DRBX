@@ -5,8 +5,9 @@ from .parallel_geometry_reader import FrameReader
 from .storage import load, verify, arrays, connect_ro
 from .._hashing import sha256_file as sha
 
-GEOMETRY_SCHEMA = 'drbx.geometry.partitioned.v3'
-GEOMETRY_SCHEMAS = ('drbx.geometry.partitioned.v2', GEOMETRY_SCHEMA)
+GEOMETRY_SCHEMA = 'drbx.geometry.partitioned.v4'
+FRAME_SCHEMAS = ('drbx.geometry.partitioned.v3', GEOMETRY_SCHEMA)
+GEOMETRY_SCHEMAS = ('drbx.geometry.partitioned.v2', *FRAME_SCHEMAS)
 
 
 def _digest(path, file_hashes):
@@ -20,7 +21,7 @@ class GeometryReader:
   if schema not in GEOMETRY_SCHEMAS:raise ValueError(f'Unsupported indexed geometry schema: {schema}')
   if verify_index and _digest(p,file_hashes)!=self.manifest['index_sha256']:raise RuntimeError('Geometry index changed')
   self.db=connect_ro(p)
-  self.frames=FrameReader() if schema==GEOMETRY_SCHEMA else None
+  self.frames=FrameReader() if schema in FRAME_SCHEMAS else None
   self.has_leaf_hashes=bool(self.db.execute('select 1 from sqlite_master where name="leaf_hashes"').fetchone());self.validated=OrderedDict()
 
  def _container(self,relative):

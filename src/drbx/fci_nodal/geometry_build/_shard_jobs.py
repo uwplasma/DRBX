@@ -1,8 +1,6 @@
 """Intact cubic units from sharded geometry scheduling and canonical collection tasks/owner_jobs, using the placed kernels."""
 from pathlib import Path
 
-import numpy as np
-
 from ._geometry_worker import geometry_rays
 from ._metric_packs import write_metric_pack
 from . import owner_reductions as owners
@@ -10,7 +8,7 @@ from .build import clip_leaf, clipping_context
 from .compiled_polygons import Polygons
 from .context import context
 from .indexed_output import Writer
-from .numerics import fit_task, integrate, metric_task, observe, source_plan
+from .numerics import fit_task, metric_task, observe
 from .production_splice import ProductionSplice
 from .storage import FrameWriter, arrays, load
 
@@ -73,25 +71,6 @@ class Jobs:
         if kind=='fit':
             return fit_task(m,task['keys']),dict(stage='fits')
         k = task['plane']
-        if kind=='source_plan':
-            sign,order = task['sign'],task['order']
-            cuts = None
-            if order==8:
-                base = self.root/task['base']/f'q3_{sign}'
-                cut = np.zeros(ns['P'],bool)
-                for leaf in sorted(base.glob('leaf_*')):
-                    z = arrays(leaf,['owner','hit'])
-                    cut[z['owner'][z['hit']]] = True
-                cuts = np.flatnonzero(cut)
-            plan = source_plan(ns,k,order,cuts)
-            if cuts is not None:
-                plan['cuts'] = cuts
-            return plan,dict(order=order,sign=sign)
-        if kind=='integrate':
-            sign,order = task['sign'],task['order']
-            bounds = task['bounds']
-            values = integrate(ns,ev,self.ray_request(k),arrays(self.root/task['plan']),sign,order,bounds)
-            return values,dict(bounds=bounds)
         if kind=='observe':
             return observe(ns,self.ray_request(k),k,m['angular_subdivisions'],m['clip_bisections']),dict(plane=k)
         bounds = task['bounds']

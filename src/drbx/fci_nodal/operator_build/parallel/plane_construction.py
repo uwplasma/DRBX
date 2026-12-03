@@ -65,15 +65,15 @@ def mass_plane(folder, reader, layout, table, ev, a, b, ids):
         parts.append(R)
     R=sparse.vstack(parts,format='csr') if parts else sparse.csr_matrix((0,nodes))
     CSC=R.tocsc();H0=read(folder/'H0.npy');gram=[]
-    fields={key: mapped(folder/(key+'.npy'),(nodes,),np.float64) for key in ('H','wall_credited_parallel_mass','MB_V')}
+    fields={key: mapped(folder/(key+'.npy'),(nodes,),np.float64) for key in ('wall_credited_parallel_mass','MB_V')}
     for lo in range(a,b,256):
         hi=min(b,lo+256);local_lo=lo-a;local_hi=hi-a
         ii=np.unique(CSC.indices[CSC.indptr[local_lo]:CSC.indptr[local_hi]])
         selected=R[ii];cols=np.unique(selected.indices);right=selected[:,cols];left=selected[:,local_lo:local_hi];w=wall[ii];mu=w[:,6];ell=w[:,8];coef=mu*rr[ii]/ell
         KB=(left.T@right.multiply(coef[:,None])).tocsr();KB.indices=(cols[KB.indices]+a).astype(KB.indices.dtype,copy=False);KB._shape=(hi-lo,n);gram.append(KB)
-        V=left.T@Vwall[ii];credit=left.T@(mu*ell);H=reader.read('H',lo,hi);Hw=H0[local_lo:local_hi]+credit
+        V=left.T@Vwall[ii];credit=left.T@(mu*ell);Hw=H0[local_lo:local_hi]+credit
         if Hw.min()<=0 or (Hw-V).min()<=0:raise ArithmeticError('Mass positivity changed')
-        for key,value in dict(H=H,wall_credited_parallel_mass=Hw,MB_V=V).items():
+        for key,value in dict(wall_credited_parallel_mass=Hw,MB_V=V).items():
             fields[key][local_lo:local_hi]=value
     # Same plane pair block and Cholesky certificate as the placed gathered path.
     H=fields['wall_credited_parallel_mass']

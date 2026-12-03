@@ -3,14 +3,6 @@ import numpy as np
 from ._metric_packs import metric_leaves
 from .clipping_primitives import disk,cross
 from .production_splice import polygon_keys, retained_keys, source_band
-from .storage import arrays
-
-def volume_parts(base,sign):
- cut=arrays(base/f'q8_{sign}/plan',['cuts'])['cuts']
- for order in [3,8]:
-  for leaf in sorted((base/f'q{order}_{sign}').glob('leaf_*')):
-   z=arrays(leaf);take=~np.isin(z['owner'],cut) if order==3 else np.ones(len(z['owner']),bool)
-   yield {key:value[take] if key not in ['slab_volume','divergence_exponent_max'] and value.ndim and len(value)==len(take) else value for key,value in z.items()},leaf
 
 def census(m,ns,k,base):
  N=m['N'];nt=m['angular_subdivisions']*N;xy,_,tri=disk(N,nt)
@@ -29,13 +21,8 @@ def physical_count(lo,hi):
 
 def plane(m,plan,w,base,k,c,production):
  N=m['N'];p=m['replication_periods'];K=N//p;I=plan['plane_nodes'];mask=c['mask'];face0=plan['face_prefix'][k];nfp=m['field_periods'];period_angle=2*np.pi/nfp
- H=np.zeros(I);mom=np.zeros((I,6));cent=np.zeros((I,3))
- for sign in [1,-1]:
-  for z,leaf in volume_parts(base,sign):
-   np.add.at(H,z['owner'],z['volume']);np.add.at(mom,z['owner'],z['label_moments']);np.add.at(cent,z['owner'],z['centroid_integral'])
- if np.any(H<=0) or not np.isfinite(H).all():raise ArithmeticError('Original physical H positivity/finite guard')
  for per in range(p):
-  actual=k+per*K;ids=actual*I+np.arange(I);w.emit(f'physical_p{actual:03d}',dict(H=H,moments=mom/H[:,None],centroid=cent/H[:,None]),ids,w.owner(actual))
+  actual=k+per*K
   ordinal=0
   original=plan['original_face_prefix'][k]+per*plan['coverage'][k]['source_records']
   for leaf,z in metric_leaves(base):

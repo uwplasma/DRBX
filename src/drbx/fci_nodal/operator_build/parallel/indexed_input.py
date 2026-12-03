@@ -12,7 +12,7 @@ from ...geometry_build import parallel_geometry_reader
 
 ROWS = 32000
 BYTES = 64 * 2**20
-INPUTS = ('H', 'faces', 'wall', 'face_splice_provenance')
+INPUTS = ('faces', 'wall', 'face_splice_provenance')
 
 
 class IndexedInput:
@@ -21,9 +21,14 @@ class IndexedInput:
         if self.handoff.is_dir():
             self.handoff /= 'parallel_geometry_reader.json'
         self.info = json.loads(self.handoff.read_text())
-        if self.info['schema'] != parallel_geometry_reader.PARALLEL_GEOMETRY_READER_SCHEMA:
+        schema = self.info['schema']
+        if schema == parallel_geometry_reader.PARALLEL_GEOMETRY_READER_SCHEMA:
+            inputs = INPUTS
+        elif schema == parallel_geometry_reader.LEGACY_READER_SCHEMA:
+            inputs = (*INPUTS, 'H')
+        else:
             raise ValueError('Unsupported Q geometry reader schema')
-        self.entries = {name: self.info['geometry'][name] for name in INPUTS}
+        self.entries = {name: self.info['geometry'][name] for name in inputs}
         if any(entry['format'] != 'drbx.parallel.owner_geometry_containers.v1' or entry['array'] != name
                for name, entry in self.entries.items()):
             raise ValueError('Invalid Q owner entry')
