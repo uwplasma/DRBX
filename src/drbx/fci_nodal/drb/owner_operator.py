@@ -17,8 +17,8 @@ from .stepper import ssprk3_step
 
 def _sparse_local(matrix, arrays, value):
     # Same owner sparse apply as operators.parallel.owner_sparse.csr_kernel, inside the PCG map.
-    data, index, ptr, send, _, order, _ = (x[0] for x in (*arrays[:3], *arrays[6:]))
-    expanded = _expand(value,send,matrix.delta,matrix.mesh)[order]
+    data, index, ptr, order = (x[0] for x in (*arrays[:3], arrays[8]))
+    expanded = _expand(value,arrays[6],matrix.delta,matrix.mesh)[order]
     shape = (matrix.rows, matrix.cols+len(matrix.delta)*matrix.width)
     return BCSR((data,index,ptr),shape=shape,indices_sorted=True,unique_indices=True) @ expanded
 
