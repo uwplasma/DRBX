@@ -109,6 +109,20 @@ from different machines can coexist in the same output directory.
     `taskset`) the demo still runs and verifies the cross-shard checksums, but
     the wall times are threading-limited, not a true scaling curve.
 
+### HPC and multi-node runtime settings
+
+One process steps over the devices it sees, the GPUs of a node or the CPU
+devices of `host_device_count`. Set these through `configure_jax_runtime(...)`
+or the environment before JAX is imported:
+
+| Setting | Default | Role |
+|---|---|---|
+| `DRBX_HOST_DEVICE_COUNT` / `host_device_count=` | unset | Sets `--xla_force_host_platform_device_count=N` before JAX initializes for CPU `shard_map` runs |
+| `DRBX_DISTRIBUTED=1` | off | With several `srun`/`mpirun` tasks, `drbx run` calls `initialize_distributed_runtime()` and the first task writes the outputs. Stepping across processes is not validated |
+| `DRBX_PRECISION` / `--precision` | `float64` | Sets `float64` or `float32` across all ranks |
+| `DRBX_CACHE_DIR`, `DRBX_DISABLE_COMPILATION_CACHE` | user cache dir / off | Moves the persistent compilation cache to shared scratch (or disables it) |
+| `XLA_PYTHON_CLIENT_PREALLOCATE=false` | JAX preallocates | Lets several processes share a GPU |
+
 ## Current Fast Native Lanes
 
 The strongest current native paths are the compact JAX-native field updates that
