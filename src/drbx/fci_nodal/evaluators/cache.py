@@ -13,10 +13,7 @@ import jax.numpy as jnp
 import numpy as np
 
 from .metric_evaluator import MetricEvaluator, require_metric_construction
-from .._metric_contract import (
-    BASE_MESH_SHAPE, BASE_POLOIDAL_MODES, BASE_PROJECTIONS, BASE_RADIAL_DEGREE, BASE_TOROIDAL_MODES,
-    spline_cache_settings,
-)
+from .._metric_contract import metric_fit_settings
 
 from ._dense_geometry import BFieldGeometry, MetricGeometry
 from ._hsx import (
@@ -94,12 +91,7 @@ def build_metric_cache(options: MetricOptions) -> Path:
         "metric_spline_degree": 1,
         "mmpde_iterations": 0,
         "axis_core_radius": 0.03,
-        "metric_mesh_shape": list(BASE_MESH_SHAPE),
-        "metric_radial_degree": BASE_RADIAL_DEGREE,
-        "metric_poloidal_modes": BASE_POLOIDAL_MODES,
-        "metric_toroidal_modes": BASE_TOROIDAL_MODES,
-        "eta_projection_iterations": BASE_PROJECTIONS,
-        **spline_cache_settings(),
+        **metric_fit_settings(options.base_fit, options.spline_fit),
         "reference_magnetic_field": (
             None
             if reference_magnetic_field is None
@@ -202,9 +194,9 @@ def build_metric_cache(options: MetricOptions) -> Path:
                 2.0 * np.pi,
             ):
                 raise ValueError("cached evaluator theta extent is inconsistent")
-            if cached_metric_evaluator.radial_degree != BASE_RADIAL_DEGREE:
+            if cached_metric_evaluator.radial_degree != cache_spec["metric_radial_degree"]:
                 raise ValueError("cached evaluator radial degree is inconsistent")
-            if _mode_cutoff(cached_metric_evaluator.poloidal_modes) != BASE_POLOIDAL_MODES:
+            if _mode_cutoff(cached_metric_evaluator.poloidal_modes) != cache_spec["metric_poloidal_modes"]:
                 raise ValueError("cached evaluator poloidal modes are inconsistent")
             if _mode_cutoff(cached_metric_evaluator.toroidal_modes) != cache_spec["metric_toroidal_modes"]:
                 raise ValueError("cached evaluator toroidal modes are inconsistent")
@@ -258,6 +250,7 @@ def build_metric_cache(options: MetricOptions) -> Path:
     metric_evaluator, _, bfield, nfp = build_metric_evaluator(
         makegrid_path=makegrid_path, vessel_path=vessel_path,
         resolution=(nu, nv, neta), makegrid_currents=makegrid_current_array,
+        base_fit=options.base_fit, spline_fit=options.spline_fit,
     )
     if filtered_identity:
         from .map_filter import filter_solved_map

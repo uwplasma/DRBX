@@ -56,4 +56,7 @@ jobs:
             tests/test_mms_shifted_torus_EB.py \
             tests/test_multigrid_preconditioner.py \
             tests/test_shifted_torus_EB_blob.py
+          # Cold nodal build and MMS steps on an analytic device; minutes, so outside the fast suite.
+          uv run pytest -q -m synthetic_case --cov=drbx --cov-branch --cov-append \
+            tests/fci_nodal/test_synthetic_device.py
           uv run coverage report --fail-under=58

@@ -23,7 +23,15 @@ PHI_NEWTON_ITERATIONS = 8
 LEVEL_SET_TOLERANCE = 1.0e-9
 
 
-def spline_cache_settings():
-    """Explicit tags and fixed fit settings already used by the cold spline case."""
+def spline_cache_settings(h=SPLINE_FIT["h"], nphi=SPLINE_FIT["nphi"]):
+    """Explicit tags and spline fit settings; the defaults reproduce the cold HSX spline case."""
     return dict(eta_representation="spline", plane_construction="exact",
-                spline_eta=dict(SPLINE_FIT, coarse=dict(SPLINE_COARSE_FIT)))
+                spline_eta=dict(SPLINE_FIT, h=h, nphi=nphi, coarse=dict(SPLINE_COARSE_FIT, h=2 * h, nphi=nphi // 2)))
+
+
+def metric_fit_settings(base_fit, spline_fit):
+    """Metric cache specification entries for MetricOptions.base_fit and spline_fit."""
+    mesh, degree, poloidal, toroidal = base_fit
+    return dict(metric_mesh_shape=[mesh] * 3, metric_radial_degree=degree, metric_poloidal_modes=poloidal,
+                metric_toroidal_modes=toroidal, eta_projection_iterations=BASE_PROJECTIONS,
+                **spline_cache_settings(*spline_fit))

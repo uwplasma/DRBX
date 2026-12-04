@@ -398,6 +398,8 @@ The example is `examples/inputs/fci_nodal_mms.toml`. See [FCI nodal manufactured
 | `geometry.rings` | `int` | `required` | Number of rings in the polygon band. |
 | `geometry.resolution` | `tuple[int, int, int]` | `required` | Dense metric output grid. |
 | `geometry.workers` | `int` | `1` | Local geometry build workers. |
+| `geometry.base_fit` | `tuple[int, int, int, int]` | `[64, 17, 15, 15]` | Fourier-Zernike metric base: mesh points per axis, radial degree, poloidal and toroidal modes. The default is sized for HSX. |
+| `geometry.spline_fit` | `tuple[float, int]` | `[0.01, 90]` | Spline eta fit: cell width in metres and cells per field period. The default is sized for HSX. |
 | `field_filter.max_harmonic_per_period` | `int` | `required` | Retained field-table harmonic cutoff. |
 | `field_filter.samples_per_period` | `int` | `required` | Samples of each column per field period. |
 | `field_filter.table_grid` | `tuple[int, int, float]` | `required` | Radial samples, poloidal samples and maximum logical radius. |

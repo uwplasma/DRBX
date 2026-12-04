@@ -1,6 +1,9 @@
 # FCI nodal test layers
 
 Run `pytest -m fast tests/fci_nodal` for data-free checks. Both resolution 16 profiles carry `slow`.
+`pytest -m synthetic_case tests/fci_nodal` builds a resolution 16 case for an analytic
+device (`support/synthetic_device.py`) and steps the manufactured solution; it needs no
+device files, takes minutes, and runs in the coverage workflow.
 
 Set `DRBX_FCI_NODAL_REFERENCE_CASE` to a complete current-format, one-owner
 resolution 16 case with current source receipts. Use a reference built on the

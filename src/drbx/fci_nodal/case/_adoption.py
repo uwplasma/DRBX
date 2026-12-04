@@ -64,10 +64,7 @@ def validate_adoption(name, origin, layout, inputs, metric_options):
                         match(f"{role} source hash", expected, digest(inputs[role]))
 
     if name == "metric":
-        from .._metric_contract import (
-            BASE_MESH_SHAPE, BASE_POLOIDAL_MODES, BASE_PROJECTIONS, BASE_RADIAL_DEGREE, BASE_TOROIDAL_MODES,
-            spline_cache_settings,
-        )
+        from .._metric_contract import metric_fit_settings
         from ..evaluators.metric_evaluator import require_metric_construction
 
         with np.load(products["metric_cache"], allow_pickle=False) as archive:
@@ -77,10 +74,8 @@ def validate_adoption(name, origin, layout, inputs, metric_options):
             match("map periods", int(archive["nfp"]), periods)
             spec = json.loads(archive["cache_spec"].item())
             expected = dict(
-                spline_cache_settings(), resolution=list(metric_options.resolution), topology="toroidal",
-                metric_mesh_shape=list(BASE_MESH_SHAPE), metric_radial_degree=BASE_RADIAL_DEGREE,
-                metric_poloidal_modes=BASE_POLOIDAL_MODES, metric_toroidal_modes=BASE_TOROIDAL_MODES,
-                eta_projection_iterations=BASE_PROJECTIONS,
+                metric_fit_settings(metric_options.base_fit, metric_options.spline_fit),
+                resolution=list(metric_options.resolution), topology="toroidal",
             )
             expected.update(metric_options.filtered_map_identity())
             for key, value in expected.items():

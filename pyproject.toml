@@ -49,11 +49,14 @@ markers = [
     "fast: data-free nodal tests",
     "pinned_case: nodal checks using pinned resolution 16 products",
     "rebuild_case: nodal checks that rebuild a resolution 16 case",
+    "synthetic_case: nodal cold build and MMS steps on an analytic device",
 ]
 
 [tool.coverage.run]
 branch = true
 source = ["src/drbx"]
+# Nodal case stages run in worker interpreters.
+patch = ["subprocess"]
 
 [tool.coverage.report]
 show_missing = true
