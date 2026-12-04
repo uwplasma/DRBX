@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import json
-from .options import FIELD_PROFILE_NAMES, WALL_LAW_NAMES, validate_face_record_chunk, validate_mms_device
+from .options import (FIELD_PROFILE_NAMES, HSX_BASE_FIT, HSX_SPLINE_FIT, WALL_LAW_NAMES,
+                      validate_face_record_chunk, validate_mms_device)
 from dataclasses import asdict, dataclass
 from math import isfinite
 from pathlib import Path
@@ -38,6 +39,8 @@ class GeometryConfig:
     rings: int
     resolution: tuple[int, int, int]
     workers: int = 1
+    base_fit: tuple[int, int, int, int] = HSX_BASE_FIT
+    spline_fit: tuple[float, int] = HSX_SPLINE_FIT
 
 
 @dataclass(frozen=True)
@@ -118,7 +121,8 @@ def resolve_case_options(config):
         raise ValueError("[geometry] makegrid_currents must list the device coil currents")
     metric = MetricOptions(makegrid_path=geometry.makegrid_path, vessel_path=geometry.vessel_path,
                            makegrid_currents=geometry.makegrid_currents, resolution=geometry.resolution,
-                           field_filter=spec, table_grid=field.table_grid, filter_map=field.filter_map)
+                           field_filter=spec, table_grid=field.table_grid, filter_map=field.filter_map,
+                           base_fit=geometry.base_fit, spline_fit=geometry.spline_fit)
     layout = dict(resolution=run.resolution, symmetry=run.symmetry, field_periods=run.field_periods)
     polygon = PolygonBuildOptions(**layout, rings=geometry.rings, field_filter=spec,
                                   workers=geometry.workers)

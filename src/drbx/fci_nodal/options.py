@@ -4,6 +4,9 @@ from pathlib import Path
 
 import numpy as np
 
+from ._metric_contract import (
+    BASE_MESH_SHAPE, BASE_POLOIDAL_MODES, BASE_RADIAL_DEGREE, BASE_TOROIDAL_MODES, SPLINE_FIT,
+)
 from .evaluators.eta_filtered_field import DEFAULT_TABLE_GRID, EtaFilterSpec
 
 
@@ -82,14 +85,21 @@ HSX_QHS_MAIN_CURRENT_AMPERES = 10722.0
 DEFAULT_HSX_QHS_MAKEGRID_CURRENTS = (
     (HSX_QHS_MAIN_CURRENT_AMPERES,) * 6 + (0.0,) * 6
 )
+# Fourier-Zernike base (mesh points per axis, radial degree, poloidal and toroidal modes) and
+# spline eta fit (cell width in metres, cells per field period) sized for HSX.
+HSX_BASE_FIT = (BASE_MESH_SHAPE[0], BASE_RADIAL_DEGREE, BASE_POLOIDAL_MODES, BASE_TOROIDAL_MODES)
+HSX_SPLINE_FIT = (SPLINE_FIT["h"], SPLINE_FIT["nphi"])
+
+
 @dataclass(frozen=True, kw_only=True)
 class MetricOptions:
-    """Locked HSX inputs, with all file paths supplied by the caller.
+    """Metric and field-table inputs; the defaults are the HSX settings.
 
     For the table, supply a metric_cache_path and field_table_dir. A None
     field_filter uses the raw field. makegrid_sha256 may be supplied from a
     verified input manifest; otherwise the table builder hashes the file.
-    The metric uses the fixed spline fit and exact level-set planes.
+    The metric uses a spline eta fit (spline_fit) and exact level-set planes
+    of a Fourier-Zernike base (base_fit).
     """
 
     makegrid_path: Path
@@ -106,6 +116,8 @@ class MetricOptions:
     bfield_toroidal: str = "compact_hermite_c3"
     makegrid_sha256: str | None = None
     filter_map: bool = False
+    base_fit: tuple[int, int, int, int] = HSX_BASE_FIT
+    spline_fit: tuple[float, int] = HSX_SPLINE_FIT
 
     def __post_init__(self):
         if type(self.filter_map) is not bool:
@@ -115,8 +127,10 @@ class MetricOptions:
 
     def numerical_options(self):
         settings = asdict(self)
-        if not self.filter_map:
-            del settings["filter_map"]
+        # Default settings stay out of the record so receipts of existing HSX cases still match.
+        for key, default in (("filter_map", False), ("base_fit", HSX_BASE_FIT), ("spline_fit", HSX_SPLINE_FIT)):
+            if settings[key] == default:
+                del settings[key]
         return settings
 
     def filtered_map_identity(self):
