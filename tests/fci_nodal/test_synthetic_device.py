@@ -95,39 +95,47 @@ def test_parallel_transpose_is_stored_transpose(parallel_operators):
 
 
 def test_parallel_gradient_and_divergence_are_adjoint(parallel_operators):
-    # G = H^-1 C and D = -H^-1 C^T (application.py), so <G a, b>_H = -<a, D b>_H.
+    # G = H^-1 C and D = -H^-1 C^T (application.py), so <G a, b>_H = -<a, D b>_H to round-off.
     H, ops = parallel_operators
-    rng = np.random.default_rng(0)
-    a, b = rng.standard_normal((2, H.size))
+    a, b = np.random.default_rng(0).standard_normal((2, H.size))
     left, right = b @ (H * (ops["G"] @ a)), -a @ (H * (ops["D"] @ b))
-    assert abs(left - right) <= 1e-12 * np.linalg.norm(H * a) * np.linalg.norm(b) * abs(ops["C"]).max() / H.min()
+    assert abs(left - right) <= 1e-12 * (abs(b) @ (abs(ops["C"]) @ abs(a)))
 
 
 def test_parallel_divergence_conserves_interior_mass(parallel_operators):
-    # linear_ops.gradient: G 1 = H^-1 C 1 = 0, so 1^T H D a = -(C 1)^T a = 0 and only the wall lift changes the total.
+    # linear_ops.gradient: G 1 = H^-1 C 1 = 0, so 1^T H D a = -(C 1)^T a = 0; only the wall lift
+    # (linear_ops.lift) changes the total.
     H, ops = parallel_operators
-    scale = abs(ops["C"]).max()
-    assert np.abs(ops["C"] @ np.ones(H.size)).max() <= 1e-12 * scale
+    ones = np.ones(H.size)
+    assert np.all(abs(ops["C"] @ ones) <= 1e-12 * (abs(ops["C"]) @ ones))
     a = np.random.default_rng(1).standard_normal(H.size)
-    assert abs(np.sum(H * (ops["D"] @ a))) <= 1e-12 * scale * np.abs(a).sum()
+    assert abs(H @ (ops["D"] @ a)) <= 1e-12 * (ones @ (abs(ops["CT"]) @ abs(a)))
 
 
 def test_build_stages_are_deterministic(device_case, tmp_path):
+    # Rebuild the metric, table and both operator stages and compare every array with the case.
+    # Q reads the case's own polygon and geometry products; P reads the rebuilt metric and table.
     root, deck = device_case
     case = root / "case"
-    _, config = load_deck(deck, {})
-    options = resolve_case_options(config)
+    options = resolve_case_options(load_deck(deck, {})[1])
+    built = {name: receipt_products(stage_receipt(case, name)[0])
+             for name in ("metric", "field_table", "polygon", "geometry", "parallel_operators",
+                          "perpendicular_operators")}
+    case_inputs = {role: path for name in ("metric", "field_table", "polygon", "geometry")
+                   for role, path in built[name].items()}
     inputs = {}
-    for name, payload in (("metric", options.metric), ("field_table", options.metric),
-                          ("perpendicular_operators", (replace(options.perpendicular, map_periods=8,
-                                                                covered_periods=8), 1))):
+    for name, payload, sources in (
+        ("metric", options.metric, inputs),
+        ("field_table", options.metric, inputs),
+        ("parallel_operators", replace(options.parallel, owners=1), case_inputs),
+        ("perpendicular_operators", (replace(options.perpendicular, map_periods=8, covered_periods=8), 1), inputs),
+    ):
         out = tmp_path / name
         out.mkdir()
-        products, *_ = _execute(name, payload, out, inputs, _settings(name))
+        products, *_ = _execute(name, payload, out, dict(sources), _settings(name))
         inputs.update(products)
-        first = receipt_products(stage_receipt(case, name)[0])
         for role, path in products.items():
-            _assert_same_arrays(Path(first[role]), Path(path))
+            _assert_same_arrays(Path(built[name][role]), Path(path))
 
 
 def _assert_same_arrays(first, second):
@@ -136,22 +144,25 @@ def _assert_same_arrays(first, second):
         assert names == sorted(p.relative_to(second) for p in second.rglob("*") if p.suffix in (".npy", ".npz"))
         for name in names:
             _assert_same_arrays(first / name, second / name)
-        return
-    if first.suffix == ".npy":
-        assert np.array_equal(np.load(first), np.load(second)), first
-        return
-    with np.load(first, allow_pickle=False) as a, np.load(second, allow_pickle=False) as b:
-        assert sorted(a.files) == sorted(b.files)
-        for key in a.files:
-            if key.endswith("_json") or key == "meta":
-                assert _without_timing(json.loads(a[key].item())) == _without_timing(json.loads(b[key].item())), key
-            else:
-                assert np.array_equal(a[key], b[key]), (first, key)
+    elif first.suffix == ".npy":
+        assert _same(np.load(first), np.load(second)), first
+    elif first.suffix == ".npz":  # JSON products are run records: pid, seconds, peak RSS
+        with np.load(first, allow_pickle=False) as a, np.load(second, allow_pickle=False) as b:
+            assert sorted(a.files) == sorted(b.files)
+            for key in a.files:
+                assert _same(a[key], b[key]), (first, key)
+
+
+def _same(a, b):
+    if a.dtype.kind == "U" and a.ndim == 0 and a.item().startswith("{"):
+        return _without_timing(json.loads(a.item())) == _without_timing(json.loads(b.item()))
+    return np.array_equal(a, b)
 
 
 def _without_timing(value):
-    # The spline fit diagnostics record wall-clock seconds, so the metric cache bytes differ between
-    # builds, and the field-table identity (arm_sha256) hashes those bytes (field_table.py).
+    # The spline fit diagnostics record wall-clock seconds, so metric cache bytes differ between
+    # builds; the field-table identity arm_sha256 hashes those bytes (field_table.py) and is
+    # copied into the table and the perpendicular bundle metadata.
     if isinstance(value, dict):
         return {key: _without_timing(item) for key, item in value.items() if key not in ("seconds", "arm_sha256")}
     return value
