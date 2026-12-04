@@ -129,6 +129,18 @@ def test_cross_owner_limiter_correction():
         np.testing.assert_array_equal(a,b)
 
 
+
+def test_limiter_action_is_differentiable():
+    mesh = cpu_mesh(1)
+    nodes = LocalLayout(4, 4, 1, {0: np.arange(4, dtype=np.int32)})
+    K = sparse.csr_matrix([[1.,-2.,1.,0.],[-2.,2.,0.,0.],[1.,0.,1.,-2.],[0.,0.,-2.,2.]])
+    edges = {0: (np.array([0]), np.array([0]), np.array([2]), np.array([1.]))}
+    graph = afc.build_owner_limiter_graph(mesh, nodes, {0: K}, edges, {0: np.full(4, 2.)})
+    put = lambda a: nodes.put({0: a}, mesh)
+    _, tangent = jax.jvp(lambda v: afc.owner_action(graph, v, 1., put(np.ones(4)))[0],
+                         (put(np.array([1., 1., 3., 3.])),), (put(np.ones(4)),))
+    assert np.all(np.isfinite(np.asarray(tangent)))
+
 def test_owner_mms_cache_and_stage(tmp_path):
     def jet(value):
         value = np.asarray(value)

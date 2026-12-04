@@ -122,7 +122,8 @@ def owner_action(graph,u,chi,mass):
         count=jnp.concatenate((jnp.sum((alpha<1.)&valid[0,:,None],axis=0),jnp.sum(valid[0])[None]))
         counts=jax.lax.all_gather(count,'records')
         sums=jax.lax.fori_loop(0,mesh.size,lambda p,s:s+counts[p],jnp.zeros_like(count))
-        stats=dict(fraction_limited=sums[:-1]/sums[-1],alpha_min=jax.lax.pmin(jnp.min(alpha,axis=0),'records'),
+        # pmin has no JVP rule; alpha_min is a diagnostic, so keep it off the tangent path.
+        stats=dict(fraction_limited=sums[:-1]/sums[-1],alpha_min=jax.lax.pmin(jax.lax.stop_gradient(jnp.min(alpha,axis=0)),'records'),
                    wrong_sign_pairs=sums[-1])
         return correction,stats
     correction,stats=mapped(finish,(spec,)*7,(spec,P()))(
