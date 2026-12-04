@@ -40,6 +40,7 @@ def test_multi_device_sharded_step_matches_direct_in_subprocess() -> None:
     existing_flags = env.get("XLA_FLAGS", "")
     env["XLA_FLAGS"] = f"{existing_flags} --xla_force_host_platform_device_count=4".strip()
     env.pop("DRBX_HOST_DEVICE_COUNT", None)
+    env["JAX_PLATFORMS"] = "cpu"  # host devices; a visible GPU would otherwise be the only device
 
     completed = subprocess.run(
         [
