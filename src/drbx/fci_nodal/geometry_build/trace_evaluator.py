@@ -2,20 +2,10 @@
 import jax
 import jax.numpy as jnp
 import numpy as np
-from ..evaluators.metric_evaluator import MetricEvaluator
-from ..evaluators.eta_filtered_field import EtaFilterTable
-from ..evaluators.jax_metric_evaluator import JaxMetricEvaluator
 
 
 class Evaluator:
     capacity = 512
-
-    def __init__(self, metric_cache, field_table, options):
-        with np.load(metric_cache, allow_pickle=False) as payload:
-            metric = MetricEvaluator.from_cache_payload(payload, prefix='metric_evaluator_')
-        self.metric = JaxMetricEvaluator.from_metric_evaluator(metric)
-        table = EtaFilterTable.load(field_table)
-        self._bind(self.metric, table, options)
 
     @classmethod
     def from_objects(cls, metric, table, options):

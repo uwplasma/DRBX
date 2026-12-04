@@ -9,7 +9,6 @@ import pytest
 
 from drbx.fci_nodal.case import case as driver, _mms_stages
 from drbx.fci_nodal.drb import Switches, owner_operator
-from drbx.fci_nodal.drb.wall_plan import build_owner_wall_plan
 from drbx.fci_nodal.operators.parallel import owner_products, owner_runtime
 from drbx.fci_nodal.options import RuntimeOptions
 
@@ -55,16 +54,13 @@ class Device:
 
 @pytest.mark.parametrize("devices, message", [
     ([Device("gpu")], "mesh construction reached"),
-    ([Device("tpu")], "same CPU or GPU platform"),
-    ([Device("cpu"), Device("gpu")], "same CPU or GPU platform"),
-    ([Device("gpu"), Device("gpu")], "distinct device"),
+    ([Device("tpu")], "CPU or GPU device"),
+    ([Device("cpu"), Device("gpu")], "CPU or GPU device"),
+    ([Device("gpu"), Device("gpu")], "distinct CPU or GPU device"),
 ])
 def test_owner_products_platform_guard(tmp_path, monkeypatch, devices, message):
-    (tmp_path / "metadata.json").write_text(json.dumps(dict(
-        version=owner_products.VERSION, complete=True, owner_count=len(devices), N=16, symmetry="none",
-        field_periods=1, params=[1., 1836.],
-        face_quadrature_degree=owner_products.MOMENT_REDUCED_FACE_QUADRATURE_DEGREE,
-    )))
+    reader = SimpleNamespace(metadata=dict(owners=len(devices),resolution=16,symmetry="none",
+        nfp=1,tau=1.,mu=1836.))
 
     class MeshReached(Exception):
         pass
@@ -77,20 +73,7 @@ def test_owner_products_platform_guard(tmp_path, monkeypatch, devices, message):
     monkeypatch.setattr(owner_products, "Mesh", mesh)
     error = MeshReached if devices == [Device("gpu")] else ValueError
     with pytest.raises(error, match=message):
-        owner_products.load_owner_parallel(tmp_path, RuntimeOptions(owner_count=len(devices)), devices=devices)
-
-
-@pytest.mark.parametrize("devices, axes, message", [
-    ([Device("gpu")], ("records",), "At least four eta planes"),
-    ([Device("tpu")], ("records",), "requires the Q records mesh"),
-    ([Device("cpu"), Device("gpu")], ("records",), "requires the Q records mesh"),
-    ([Device("gpu")], ("wrong",), "requires the Q records mesh"),
-])
-def test_wall_mesh_platform_guard(devices, axes, message):
-    mesh = SimpleNamespace(size=len(devices), axis_names=axes, devices=np.asarray(devices))
-    with pytest.raises(ValueError, match=message):
-        build_owner_wall_plan(mesh, None, None, None, None, eta_planes=1, nodes_per_plane=1,
-                              wall_per_plane=1, deta=1., Om=None, Bdiv=None, Wm=None, gi=None)
+        owner_products.load_owner_parallel(reader, RuntimeOptions(owner_count=len(devices)), devices=devices)
 
 
 @pytest.mark.parametrize("missing_backend", [False, True])
@@ -118,7 +101,8 @@ def test_gpu_selection_uses_first_visible_device(monkeypatch):
     ("local", "require exactly one owner"),
 ])
 def test_run_mms_refuses_unsupported_gpu_layout(tmp_path, monkeypatch, launch, message):
-    initial = (dict(identity=dict(options=dict(owner_count=2))), {})
-    monkeypatch.setattr(driver, "verify_chain", lambda *_: {"owner_inputs": initial})
+    from drbx.fci_nodal.case.storage import CaseWriter
+    with CaseWriter(tmp_path/"case.nc",dict(owners=2)) as writer:
+        writer.write("grid/owner_plane_offsets",np.array([0,4,8]))
     with pytest.raises(ValueError, match=message):
         driver.run_mms(tmp_path, dict(runtime=RuntimeOptions(), device="gpu", launch_mode=launch))

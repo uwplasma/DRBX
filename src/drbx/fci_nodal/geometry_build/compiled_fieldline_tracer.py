@@ -7,6 +7,11 @@ import numpy as np
 import jax
 import jax.numpy as jnp
 import inspect
+
+# Bump when the dense integrator, wall-event calculation, or trace field/metric
+# evaluation changes numerically. The checkpoint ledger binds this revision.
+TRACE_SCHEME_REVISION = 1
+
 # Match the NumPy polynomial companion convention in the reference environment.
 _REVERSED="[::-1,::-1]" in "".join(inspect.getsource(np.polynomial.polynomial.polyroots).split())
 

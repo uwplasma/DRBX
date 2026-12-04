@@ -18,6 +18,7 @@ dependencies = [
     "scipy",
     "matplotlib",
     "netCDF4",
+    "psutil",
     "rich",
     "solvax>=0.36.1",
 ]

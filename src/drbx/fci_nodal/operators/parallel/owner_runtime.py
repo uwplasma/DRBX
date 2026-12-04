@@ -49,9 +49,9 @@ class OwnedRuntime:
   self.summarize=status_kernel(self.mesh)
  def operators(self):
   return {**{k:self.p[k] for k in ['C','CT','G','D','R','RT']},'B':self.B,'BT':self.BT,
-          'LN':self.LN,'LD':self.LD,'observation_L':self.L,'observation_R':self.R}
+          'LN':self.LN,'K_N':self.KN,'K_D':self.KD,'observation_L':self.L,'observation_R':self.R}
  def arrays(self):
-  return self.p,self.B,self.BT,self.LN,self.LD,self.L,self.R,self.meta,self.wall_ids
+  return self.p,self.B,self.BT,self.KN,self.KD,self.L,self.R,self.meta,self.wall_ids
  def _input(self,x,layout,neutral):
   sh=NamedSharding(self.mesh,P('records'))
   if hasattr(x,'sharding') and x.ndim>0 and x.sharding.is_equivalent_to(sh,x.ndim):
@@ -113,7 +113,7 @@ def coupled_action(mesh,params,rhs_chunk,*,robust=True):
     from .absolute_flux import absolute_action
     tau,mu=params
 
-    def apply(p,B,BT,LN,LD,L,R,meta,U,psi,g,load_N,load_D,chi,mass_ratio,dirichlet_mass_correction,
+    def apply(p,B,BT,KN,KD,L,R,meta,U,psi,g,load_N,load_D,chi,mass_ratio,perpendicular_mass,
               *,hit_active=None):
         t_A=g
         j_wall=g[:,0]*(g[:,3]-g[:,4])
@@ -136,10 +136,11 @@ def coupled_action(mesh,params,rhs_chunk,*,robust=True):
         sat=-ops.apply_lift(p,flux)
         potential=rr.phi_action(p,psi)
         pattern=jnp.array([True,True,True,False,False,True])
-        diffusion=chi[None,:]*jnp.where(pattern[None,:],LN@U+load_N,
-                   (LD@U+load_D)*dirichlet_mass_correction[:,None])
+        neumann=(-1/p['H'])[:,None]*(KN@U)+load_N
+        diffusion=chi[None,:]*jnp.where(pattern[None,:],neumann*mass_ratio[:,None],
+                   (load_D-KD@U)/perpendicular_mass[:,None])
         weight=jnp.where(jnp.asarray(FLUX_BOX_ADVECTIVE_MASS_FIELDS)[None,:],1.,mass_ratio[:,None])
-        result=((center+jump+sat+potential)*weight+diffusion*mass_ratio[:,None],status,
-                diffusion*mass_ratio[:,None])
+        result=((center+jump+sat+potential)*weight+diffusion,status,
+                diffusion)
         return result if robust else (*result,records[2]|wall_failed)
     return jax.jit(apply)

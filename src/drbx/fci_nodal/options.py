@@ -84,49 +84,26 @@ DEFAULT_HSX_QHS_MAKEGRID_CURRENTS = (
 )
 @dataclass(frozen=True, kw_only=True)
 class MetricOptions:
-    """Locked HSX inputs, with all file paths supplied by the caller.
-
-    For the table, supply a metric_cache_path and field_table_dir. A None
-    field_filter uses the raw field. makegrid_sha256 may be supplied from a
-    verified input manifest; otherwise the table builder hashes the file.
-    The metric uses the fixed spline fit and exact level-set planes.
-    """
+    """Scientific inputs to the shared map and filtered field."""
 
     makegrid_path: Path
     vessel_path: Path | None = None
-    metric_cache_dir: Path | None = None
     makegrid_currents: tuple[float, ...] | None = DEFAULT_HSX_QHS_MAKEGRID_CURRENTS
     resolution: tuple[int, int, int] = (16, 16, 16)
     reference_magnetic_field: float | None = None
-    rebuild_metric_cache: bool = False
-    metric_cache_path: Path | None = None
-    field_table_dir: Path | None = None
     field_filter: EtaFilterSpec | None = EtaFilterSpec()
     table_grid: tuple[int, int, float] = DEFAULT_TABLE_GRID
     bfield_toroidal: str = "compact_hermite_c3"
-    makegrid_sha256: str | None = None
     filter_map: bool = False
 
     def __post_init__(self):
+        nu, nv, ne = self.resolution
+        if nu < 3 or nv < 3 or ne < 4 or nv % 2:
+            raise ValueError("Metric normalization needs at least (3, 4, 4) cells and even poloidal resolution")
         if type(self.filter_map) is not bool:
             raise ValueError("filter_map must be a boolean")
         if self.filter_map and self.field_filter is None:
             raise ValueError("filter_map requires a field filter")
-
-    def numerical_options(self):
-        settings = asdict(self)
-        if not self.filter_map:
-            del settings["filter_map"]
-        return settings
-
-    def filtered_map_identity(self):
-        from ._metric_contract import FILTERED_MAP_CONSTRUCTION
-
-        if not self.filter_map:
-            return {}
-        return dict(plane_construction=FILTERED_MAP_CONSTRUCTION,
-                    metric_toroidal_modes=self.field_filter.max_harmonic_per_period,
-                    map_filter_nfp=self.field_filter.nfp)
 
 
 def boundary_bisection_count(resolution, override=None):

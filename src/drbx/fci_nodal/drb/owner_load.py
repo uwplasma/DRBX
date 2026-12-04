@@ -1,7 +1,5 @@
-"""Join checksum-bound perpendicular and parallel owner products on the Q records mesh."""
+"""Load perpendicular, parallel, wall and limiter operators onto their common owner mesh."""
 from dataclasses import dataclass, replace
-import json
-from pathlib import Path
 
 import jax
 from jax.sharding import NamedSharding, PartitionSpec as P
@@ -12,10 +10,9 @@ from ..operators.perp.rhs_options import (
     FIELD_NAMES, PerpendicularOptions, NodalPerpendicularParams,
 )
 from ..operators.parallel.owner_products import LocalLayout, load_owner_parallel
-from .cache import load_owner_limiter_graph, load_owner_wall
 from .operator import Plan
-from .owner_route_store import addressable, replicate, route_plans
-from .rank_runtime import rank_sbp, read_owned_p
+from .owner_route_store import addressable, replicate
+from .rank_runtime import sbp_slices
 
 
 @dataclass(frozen=True)
@@ -65,91 +62,104 @@ def _plane_layout(slabs, width, *, owners=None):
     return LocalLayout(slabs.n_eta*width, cap, slabs.parts, ids)
 
 
-def load_owner_resolution(*, layout, owner_p, q_products, wall_cache, wall_constants,
-                          perpendicular_identity_sha256, indexed_geometry, read_parallel_mass, read_parallel_face_stiffness,
-                          options, read_owner_sbp=None, devices=None, routes=None):
-    """Read and place owner slices only.
+def _load_limiter(reader, q, stiffness):
+    from ..operators.parallel.case_sparse import padded, path
+    from ..operators.parallel.owner_routes import Requests, owner_array
+    from .afc import OwnerLimiterGraph
 
-    The expected P source hash and Q indexed identity come from the same
-    build. read_parallel_mass(owner, *, node_ids) returns owned wall_credited_parallel_mass and MB_V;
-    read_parallel_face_stiffness(owner, *, node_ids) returns owned K_N CSR with canonical columns.
-    """
-    md = json.loads((Path(q_products)/'metadata.json').read_text())
-    p_meta = owner_p.manifest
-    slabs = sbp.SlabLayout(layout.n_eta, options.owner_count)
-    if tuple(owner_p.edges) != slabs.edges:
-        raise ValueError('P owner plane cuts differ from Q v3 plane cuts')
-    keys = ('N', 'symmetry', 'field_periods')
-    if ((p_meta['N'], p_meta['P'], p_meta['n_eta']) != (layout.n, layout.P, layout.n_eta)
-        or md['eta_planes'] != layout.n_eta or any(p_meta[k] != md[k] for k in keys)):
-        raise ValueError('P layout differs from Q geometry')
-    if (p_meta['source_identity_sha256'] != perpendicular_identity_sha256
-        or md['indexed_geometry'] != indexed_geometry):
-        raise ValueError('Owner P/Q geometry identity differs from the bound inputs')
+    mesh,nodes = q.mesh,q.nodes
+    meta = reader.metadata["limiter"]
+    edges,ends = meta["edge_capacity"],meta["end_capacity"]
+    pieces = {}
+    for p,owned in nodes.ids_by_owner.items():
+        A = stiffness[p]
+        def read(key):
+            return reader.read(path(p,"limiter/"+key))
+        pos,right = read("entries"),read("right")
+        row = np.repeat(np.arange(A.shape[0],dtype=np.int32),np.diff(A.indptr))
+        item = dict(row=padded(row,q.KN.arrays[0].shape[1],nodes.cap),i=padded(row[pos],edges,nodes.cap),
+                    j=padded(right,ends,nodes.cap),weights=padded(A.data[pos],edges),diag=read("diagonal"),
+                    edge_valid=np.arange(edges)<len(pos))
+        for name,cap in (("forward",edges),("reverse",ends)):
+            desc = meta[name]
+            delta,width = desc["delta"],desc["width"]
+            if delta:
+                ix = read(name+"/slots")
+            elif name == "forward":
+                ix = A.indices[pos]-owned[0]
+            else:
+                ix = np.arange(len(right),dtype=np.int32)
+            send = np.zeros((len(delta),width),np.int32)
+            for k,d in enumerate(delta):
+                v = read(f"{name}/send_{d}")
+                send[k,:len(v)] = v
+            item[name+"_slots"],item[name+"_send"] = padded(ix,cap),send
+        pieces[p] = item
+    def pack(key):
+        return owner_array(mesh,{p:x[key] for p,x in pieces.items()},packed=True)
+    def request(name):
+        return Requests(pack(name+"_slots"),pack(name+"_send"),tuple(meta[name]["delta"]),meta[name]["width"])
+    return OwnerLimiterGraph(q.KN,pack("row"),pack("i"),pack("j"),pack("weights"),
+        nodes.put({p:x["diag"] for p,x in pieces.items()},mesh),
+        nodes.put({p:a>=0 for p,a in nodes.ids_by_owner.items()},mesh),pack("edge_valid"),
+        request("forward"),request("reverse"))
 
-    q = load_owner_parallel(q_products, options, devices=devices)
-    mesh, nodes, hits = q.mesh, q.nodes, q.walls
-    local = addressable(mesh)
-    owners = {i for i,_ in local}
-    rank_mode = routes is not None
-    canonical = _plane_layout(slabs, layout.P, owners=owners)
-    if ((nodes.n, nodes.cap) != (canonical.n, canonical.cap)
-        or any(not np.array_equal(nodes.ids_by_owner[i], ids) for i, ids in canonical.ids_by_owner.items())):
-        raise ValueError('perpendicular and parallel canonical node rows differ')
+
+def load_case_resolution(reader, options, *, devices=None, mms=False):
+    """Place canonical data and rebuild templates using only addressable owner groups."""
+    from ..operators.parallel.case_sparse import load_matrix, path
+    from ..operator_build.perp.sbp_setup import _layout
+    from .wall_plan import OwnerWallGrid
+    from .wall_traction import admittance
+    from .walls import WallOps
+    from ..case._wall_data import CHI,D
+
+    md = reader.metadata
+    identity = dict(n=md["resolution"],n_eta=md["eta_planes"])
+    if "shape" in md:
+        identity["shape"] = md["shape"]
+    layout = _layout(identity)
+    if layout.P!=md["nodes_per_plane"]:
+        raise ValueError("Case node count differs from the canonical layout")
+    slabs = sbp.SlabLayout(layout.n_eta,options.owner_count)
+    if tuple(md["owner_plane_offsets"])!=slabs.edges:
+        raise ValueError("Case owner boundaries differ from the canonical partition")
+    q,stiffness = load_owner_parallel(reader,options,devices=devices)
+    mesh,nodes,hits = q.mesh,q.nodes,q.walls
+    owners = list(nodes.ids_by_owner)
+    def rows(name):
+        return {p:reader.read(path(p,name)) for p in owners}
+    opts = PerpendicularOptions(fields=FIELD_NAMES,diffusion_kinds=("neumann",)*5+("dirichlet",),
+        phi_mode="prescribed",psi="phi_plus_tau_pi",phi_rtol=2e-13,phi_maxit=200)
+    metrics = {p:{k:reader.read(path(p,"perpendicular/metric/"+k)) for k in ("h","jac","B","K","A","ginv_u")}
+               for p in owners}
+    setup = {p:dict(md["perpendicular_setup"],**{k:reader.read(path(p,"perpendicular/setup/"+k))
+               for k in ("aee_h","ge_diag")}) for p in owners}
+    q.p["B2"] = nodes.put({p:x["B"].ravel()**2 for p,x in metrics.items()},mesh,1)
+    data = sbp_slices(mesh,slabs,metrics,setup)
+    plans = {p:sbp.build_owner_plan(layout,slabs,p,data[p],c_kappa=opts.laplacian_c_kappa) for p in owners}
+    H = nodes.put({p:v.nodal.Hp[:slabs.counts[p]].ravel()*layout.deta for p,v in plans.items()},mesh,1)
     boundary = layout.walls[0]
-    p_walls = _plane_layout(slabs, layout.blocks[boundary.block_idx].sides[boundary.side].N, owners=owners)
-    if rank_mode:
-        wall,grid,graph = route_plans(routes,mesh,nodes,p_walls,hits,edges=slabs.edges,
-            deta=layout.deta,q_products=q_products,constants=wall_constants)
-    else:
-        wall, grid = load_owner_wall(wall_cache, mesh, nodes, p_walls, hits, eta_planes=layout.n_eta,
-                                     nodes_per_plane=layout.P, wall_per_plane=p_walls.n//layout.n_eta,
-                                     deta=layout.deta, **wall_constants)
-    replica = NamedSharding(mesh, P())
-    opts = PerpendicularOptions(fields=FIELD_NAMES, diffusion_kinds=('neumann',)*5+('dirichlet',),
-        phi_mode='prescribed', psi='phi_plus_tau_pi', phi_rtol=2e-13, phi_maxit=200)
-    reader = owner_p.read_owner_sbp if read_owner_sbp is None else read_owner_sbp
-    for owner in owners if not rank_mode else ():
-        owner_p.verify(owner,leaves=('points','h','jac','B','K','A','ginv_u'))
-    plans, K, mass_ratio, dirichlet_ratio = [], {}, {}, {}
-    node_leaves = ({s.device:s.data for s in array.addressable_shards}
-                   for array in (q.p['H'],q.p['B2'],wall.H))
-    q_H, q_B2, p_H = node_leaves
-    for owner, device in local:
-        ids = nodes.ids_by_owner[owner]
-        ids = ids[ids >= 0]
-        owned = read_owned_p(owner_p,owner) if rank_mode else None
-        points = owned[0]['points'] if rank_mode else owner_p.read(owner, leaves=('points',))['points']
-        planes = slabs.plane_ids(owner)
-        u, theta, eta = np.moveaxis(points, -1, 0)
-        if (points.shape != (len(planes),layout.P,3)
-            or not np.allclose(u, layout.node_u, rtol=0, atol=1e-13)
-            or not np.allclose(theta, layout.node_theta, rtol=0, atol=1e-13)
-            or not np.allclose(eta, (planes[:,None]+.5)*layout.deta, rtol=0, atol=1e-13)):
-            raise ValueError('P owner nodes differ from the bound canonical geometry')
-        data = rank_sbp(mesh,slabs,owner,owned) if rank_mode else reader(owner, edges=slabs.edges)
-        if not np.array_equal(np.asarray(data.nodal.B).ravel()**2, np.asarray(q_B2[device])[:len(ids)]):
-            raise ValueError('P/Q normalized magnetic metric differs at owner nodes')
-        plans.append(sbp.build_owner_plan(layout, slabs, owner, data, c_kappa=opts.laplacian_c_kappa))
-        if not rank_mode:
-            K[owner] = read_parallel_face_stiffness(owner, node_ids=ids)
-        wall_credited_parallel_mass, MB_V = map(np.asarray, read_parallel_mass(owner, node_ids=ids))
-        Hp = np.asarray(p_H[device])[:len(ids)]
-        if wall_credited_parallel_mass.shape != (len(ids),) or MB_V.shape != wall_credited_parallel_mass.shape or not np.array_equal(
-                wall_credited_parallel_mass, np.asarray(q_H[device])[:len(ids)]):
-            raise ValueError('Q owner mass inputs differ from the stored Q mass')
-        mass_ratio[owner] = wall_credited_parallel_mass/Hp
-        dirichlet_ratio[owner] = (wall_credited_parallel_mass-MB_V)/wall_credited_parallel_mass
-
-    if not rank_mode:
-        graph = load_owner_limiter_graph(wall_cache, mesh, nodes, K)
-    def rep(a):
-        return replicate(mesh,a) if rank_mode else jax.device_put(np.asarray(a), replica)
-    par = NodalPerpendicularParams(rep(.00045), rep(options.tau), rep(np.asarray([1,1.2,1.4,0,0,.8])*1e-5))
-    plan = Plan(_put_plans(plans,mesh), par, q.p, q.B, q.BT, q.LN, q.LD, None,
-                rep([.01,400.,11.,5.6,180.,.06]), nodes.put(mass_ratio,mesh,1),
-                nodes.put(dirichlet_ratio,mesh,1), rep(.0027), rep(19.29), opts, q.params,
-                wall_ops=wall, afc=graph, runtime_options=options)
-    def active(rows):
-        return rows.put({i:v>=0 for i,v in rows.ids_by_owner.items()},mesh)
-    return OwnerResolution(plan, q, slabs, p_walls, grid, active(nodes), active(hits))
+    width = layout.blocks[boundary.block_idx].sides[boundary.side].N
+    pw = _plane_layout(slabs,width,owners=owners)
+    wall = dict(H=H,Om=replicate(mesh,md["boundary_measure"]),gi=replicate(mesh,1.),F=None)
+    for key in ("Js","curvature_flux","hw","bn","trace_gram","mass_trace_gram","A0plus"):
+        wall[key] = pw.put(rows("wall/"+key),mesh,1 if key in ("Js","trace_gram","mass_trace_gram") else 0)
+    wall["wall_foot_to_hit_area_ratio"] = hits.put(rows("parallel/wall_hits/area_ratio"),mesh,1)
+    neg,pos = (replicate(mesh,admittance(s,0.)[0]) for s in (-1,1))
+    wall["Y"] = jax.numpy.where((q.p["sg"]>0)[:,None,None],pos,neg)
+    for key,adjoint in (("T","TT"),("Tc","TcT")):
+        wall[key],wall[adjoint] = load_matrix(
+            reader,mesh,"wall/"+key,nodes,pw,local_transpose=True)
+    wall["K"] = load_matrix(reader,mesh,"wall/K",nodes,nodes)
+    if mms:
+        from ..mms.wall_flux import wall_flux
+        wall["F"] = wall_flux(mesh,layout,slabs,nodes,pw,data)
+    graph = _load_limiter(reader,q,stiffness)
+    par = NodalPerpendicularParams(replicate(mesh,.00045),replicate(mesh,options.tau),replicate(mesh,D))
+    plan = Plan(_put_plans(list(plans.values()),mesh),par,q.p,
+        replicate(mesh,CHI),q.p["H"]/H,replicate(mesh,.0027),replicate(mesh,19.29),opts,q.params,
+        wall_ops=WallOps(**wall),afc=graph,runtime_options=options)
+    def active(layout):
+        return layout.put({p:v>=0 for p,v in layout.ids_by_owner.items()},mesh)
+    return OwnerResolution(plan,q,slabs,pw,OwnerWallGrid(slabs.counts,width,layout.deta),active(nodes),active(hits))

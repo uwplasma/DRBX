@@ -44,19 +44,6 @@ def filtered_map_cutoff(payload: Any, prefix: str = "") -> int | None:
     return cutoff
 
 
-def require_metric_construction(payload, options, prefix="metric_evaluator_"):
-    """Bind a metric archive to the construction requested by its case."""
-    wanted = options.filtered_map_identity()
-    if filtered_map_cutoff(payload, prefix) != wanted.get("metric_toroidal_modes"):
-        raise ValueError("metric construction or cutoff differs from options")
-    if wanted:
-        if np.asarray(payload.get(f"{prefix}nfp", -1)).item() != wanted["map_filter_nfp"]:
-            raise ValueError("eta-filtered metric periods differ from options")
-    else:
-        from .exact_plane_metric import require_exact_metric_payload
-        require_exact_metric_payload(payload, prefix)
-
-
 @dataclass(frozen=True)
 class MetricEvaluation:
     """Metric quantities evaluated at logical points."""

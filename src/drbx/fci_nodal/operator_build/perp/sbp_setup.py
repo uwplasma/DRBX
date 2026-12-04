@@ -32,10 +32,6 @@ def _layout(identity):
     return build_noncubic_zernike_core_ring_layout(N, shape.n_theta, E, **options)
 
 
-def _map(directory, name, mode="r"):
-    return np.load(directory / f"{name}.npy", allow_pickle=False, mmap_mode=mode)
-
-
 def _column_blocks(core, ring):
     for start in range(0, core.n_nodes, NODE_BLOCK):
         yield slice(start, min(start + NODE_BLOCK, core.n_nodes)), 0
@@ -48,23 +44,12 @@ def _column_blocks(core, ring):
         yield tile.ravel(), tile.shape[1]
 
 
-def _write_columns(directory, name, columns, data):
-    target = _map(directory, name, mode="r+")
-    target[:, columns] = data
-    target.flush()
-
-
-def _rings_per_block(identity, directory, layout, tau, tau_w, halo):
-    info = identity.get("preconditioner", {}).get("info") or {}
-    chosen = info.get("rings_per_block", info.get("params", {}).get("rings_per_block"))
-    if chosen is not None:
-        return chosen
-    # Old identities may lack the Core-Schur layout choice. Its default rule
-    # reads only the first plane's assembled matrix.
-    metric = LaplacianMetric(*(_map(directory, name)[:1] for name in ("A", "jac", "ginv_u")))
+def _rings_per_block(first, layout, tau, tau_w):
+    """Select the Core-Schur block size from the first plane's assembled matrix."""
+    metric = LaplacianMetric(*(first[name][:1] for name in ("A", "jac", "ginv_u")))
     plan = build_laplacian_plan(replace(layout, n_eta=1), metric)
-    aee = _map(directory, "aee_h")[halo:halo + 1]
-    ge = _map(directory, "ge_diag")[:1]
+    aee = first["aee_h"][:1]
+    ge = first["ge_diag"][:1]
     plan = replace(plan, aee_h=aee, tau=np.asarray(tau), tau_w=np.asarray(tau_w))
     shared = dict(A=plan.A, auu=plan.auu_f, att=plan.att_h, aee=aee, Ge_diag=ge,
                   c_core=1., c_wall=1., s_in=1., s_wall=1.)
@@ -72,19 +57,11 @@ def _rings_per_block(identity, directory, layout, tau, tau_w, halo):
     return _choose_rings_per_block(matrix, plan.structure.Nc, plan.structure.m, plan.structure.N)
 
 
-def _write_sbp_setup(identity, directories, edges):
-    """Stream the full-eta contractions into owner slabs and reduce penalties."""
-    layout = _layout(identity)
+def fill_sbp_setup(layout, owners, edges, *, rings_per_block=None):
+    """Fill preallocated eta-face and diagonal leaves, reducing across plane slabs."""
     E, P = layout.n_eta, layout.P
-    if P != identity["P"]:
-        raise ValueError("Owner SBP layout differs from the saved node count")
     core, ring = _check_layout(layout)
-    halo = 0
-    slabs = [(directory, begin, end, np.arange(begin - halo, end + halo) % E)
-             for directory, begin, end in zip(directories, edges[:-1], edges[1:], strict=True)]
-    for directory, begin, end, _ in slabs:
-        for name, shape in (("aee_h", (end - begin + 2 * halo, P)), ("ge_diag", (end - begin, P))):
-            np.lib.format.open_memmap(directory / f"{name}.npy", mode="w+", dtype=np.float64, shape=shape)
+    slabs = tuple(zip(owners, edges[:-1], edges[1:], strict=True))
     Ie = fourier_half_interp(E, 0.)
     Ge2T = (stag_eta(E, layout.deta) ** 2).T
     W = np.asarray(layout.wxy) * layout.deta
@@ -94,31 +71,24 @@ def _write_sbp_setup(identity, directories, edges):
     for cols, ring_width in _column_blocks(core, ring):
         width = len(cols) if ring_width else cols.stop - cols.start
         Aee = np.empty((E, width), dtype=np.float64)
-        for directory, begin, end, _ in slabs:
-            A = _map(directory, "A")[:, cols]
+        for owner, begin, end in slabs:
+            A = owner["A"][:, cols]
             if ring_width:
                 faces = _radial_face_values(A[..., 0, 0].reshape(end-begin, ring.m, ring_width), Iu)
                 radial_peaks = np.maximum(radial_peaks, np.abs(faces).max(axis=(0, 2)))
             else:
-                J = _map(directory, "jac")[:, cols]
+                J = owner["jac"][:, cols]
                 A, _ = core_frame_A(A, J, core.u[cols], core.theta[cols])
                 core_peak = np.maximum(core_peak, _core_penalty_peak(A))
             Aee[begin:end] = A[..., 2, 2]
         aee_h = _eta_face_values(Aee, Ie)
         ge_diag = _staggered_eta_diagonal(Ge2T, W[cols], aee_h)
-        for directory, begin, end, halo_ids in slabs:
-            _write_columns(directory, "aee_h", cols, aee_h[halo_ids])
-            _write_columns(directory, "ge_diag", cols, ge_diag[begin:end])
+        for owner, begin, end in slabs:
+            owner["aee_h"][:, cols] = aee_h[begin:end]
+            owner["ge_diag"][:, cols] = ge_diag[begin:end]
     ar, aw = radial_peaks
     wf0 = float(staggered_pair(ring.m).wf[0])
     tau, tau_w, _ = _penalty_from_peaks(ar, aw, core_peak, wf0, layout.du, core.p, core.R_c)
-    rings = _rings_per_block(identity, directories[0], layout, tau, tau_w, halo)
-    for directory in directories:
-        for name, value, dtype in (("tau", tau, np.float64), ("tau_w", tau_w, np.float64),
-                                   ("rings_per_block", rings, np.int64)):
-            with (directory / f"{name}.npy").open("xb") as stream:
-                np.save(stream, np.asarray(value, dtype=dtype), allow_pickle=False)
-    return {"aee_h": ((E, P), np.dtype(np.float64), halo),
-            "ge_diag": ((E, P), np.dtype(np.float64), 0),
-            "tau": ((), np.dtype(np.float64), 0), "tau_w": ((), np.dtype(np.float64), 0),
-            "rings_per_block": ((), np.dtype(np.int64), 0)}
+    if rings_per_block is None:
+        rings_per_block = _rings_per_block(owners[0], layout, tau, tau_w)
+    return float(tau), float(tau_w), int(rings_per_block)

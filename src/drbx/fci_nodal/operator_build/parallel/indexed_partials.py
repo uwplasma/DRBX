@@ -3,6 +3,13 @@ from scipy import sparse
 
 class Indexed:
  def __init__(self,rows,cols,value):self.rows=np.asarray(rows,np.int64);self.cols=None if cols is None else np.asarray(cols,np.int64);self.value=value
+ @property
+ def nbytes(self):
+  if self.cols is None:
+   return self.rows.nbytes + self.value.nbytes
+  matrix = self.value
+  return (self.rows.nbytes + self.cols.nbytes + matrix.data.nbytes
+          + matrix.indices.nbytes + matrix.indptr.nbytes)
  def __add__(self,other):
   if other is None:return self
   rows=np.union1d(self.rows,other.rows)
@@ -18,25 +25,29 @@ class Indexed:
   ix=np.flatnonzero((self.rows>=lo)&(self.rows<hi));v=self.value[ix]
   if self.cols is None:return Indexed(self.rows[ix],None,v)
   used=np.unique(v.indices);return Indexed(self.rows[ix],self.cols[used],v[:,used].tocsr())
- def put(self,z,prefix):
-  z[prefix+'rows']=self.rows
-  if self.cols is None:z[prefix+'value']=self.value
-  else:
-   z[prefix+'cols']=self.cols;z[prefix+'data']=self.value.data;z[prefix+'indices']=self.value.indices;z[prefix+'indptr']=self.value.indptr
- @classmethod
- def get(cls,z,prefix):
-  rows=z[prefix+'rows']
-  if prefix+'cols' not in z:return cls(rows,None,z[prefix+'value'])
-  cols=z[prefix+'cols'];return cls(rows,cols,sparse.csr_matrix((z[prefix+'data'],z[prefix+'indices'],z[prefix+'indptr']),shape=(len(rows),len(cols))))
 
 class Tree:
- def __init__(self):self.levels=[]
- def push(self,m):
-  level=0
-  while self.levels and self.levels[-1][0]==level:
-   _,q=self.levels.pop();m=q if m is None else m if q is None else q+m;level+=1
-  self.levels.append((level,m))
- def total(self):
-  m=None
-  for _,q in reversed(self.levels):m=q if m is None else m if q is None else q+m
-  return m
+    """Balanced sums in arrival order, with the size of retained partial results."""
+
+    def __init__(self):
+        self.levels = []
+        self.nbytes = 0
+
+    def push(self, value):
+        level = 0
+        while self.levels and self.levels[-1][0] == level:
+            _, left = self.levels.pop()
+            if left is not None:
+                self.nbytes -= left.nbytes
+                value = left if value is None else left + value
+            level += 1
+        self.levels.append((level, value))
+        if value is not None:
+            self.nbytes += value.nbytes
+
+    def total(self):
+        result = None
+        for _, left in reversed(self.levels):
+            if left is not None:
+                result = left if result is None else left + result
+        return result

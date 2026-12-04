@@ -27,14 +27,8 @@ class Plan:
     ctx: object
     params: object
     q: dict
-    B: object
-    BT: object
-    LN: object
-    LD: object
-    maps: dict
     chi: object
     mass_ratio: object
-    dirichlet_mass_correction: object
     nu: object
     beta_hat: object
     opts: object
@@ -45,8 +39,8 @@ class Plan:
 
 
 jax.tree_util.register_dataclass(Plan, data_fields=[
-    'ctx', 'params', 'q', 'B', 'BT', 'LN', 'LD', 'maps', 'chi', 'mass_ratio',
-    'dirichlet_mass_correction', 'nu', 'beta_hat', 'wall_ops', 'afc'],
+    'ctx', 'params', 'q', 'chi', 'mass_ratio',
+    'nu', 'beta_hat', 'wall_ops', 'afc'],
     meta_fields=['opts', 'qparams', 'runtime_options'])
 
 

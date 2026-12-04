@@ -260,14 +260,11 @@ During the first structural phase:
 That sequencing preserves scientific trust while the software architecture is
 improved.
 
-Set `DRBX_FCI_NODAL_REFERENCE_CASE` to a complete one-owner resolution 16
-case with current source receipts. Build the reference on the same machine
-and with the same JAX version as the tests. It must stay where it was built
-because stage receipts store absolute product paths. Run
-`pytest -q -m pinned_case tests/fci_nodal` to replay from the saved products,
-or use `-m rebuild_case` to build from the original inputs. Both profiles
-compare arrays from the same owner layout byte for byte. See
-`tests/fci_nodal/README.md` for the test profiles.
+Set `DRBX_FCI_NODAL_REFERENCE_DECK` to a deck selecting a built N16 case,
+with its original device inputs and tracing checkpoints. Run
+`pytest -q -m pinned_case tests/fci_nodal` for wall-law and distributed replay
+checks. Use `-m rebuild_case` to build anew and check the content ID and every
+array checksum. See `tests/fci_nodal/README.md` for the profiles.
 
 ## FCI Unification Gate
 

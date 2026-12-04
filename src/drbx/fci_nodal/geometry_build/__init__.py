@@ -1,7 +1,5 @@
-"""Local cubic partitioned geometry and the indexed Q reader."""
+"""Cubic disk quadrature and the in-memory canonical face index."""
+from .in_memory import build_indexed_geometry
+from .options import GeometryOptions
 
-from .build import GeometryOptions, build_geometry
-from .parallel_geometry_reader import install_parallel_geometry_reader
-from .reader import GeometryReader
-
-__all__ = ['GeometryOptions', 'GeometryReader', 'build_geometry', 'install_parallel_geometry_reader']
+__all__ = ["GeometryOptions", "build_indexed_geometry"]

@@ -1,5 +1,6 @@
 # Supply the MAKEGRID file at the path below or override geometry.makegrid_path.
 #   drbx build examples/inputs/fci_nodal_mms.toml
+#   drbx build examples/inputs/fci_nodal_mms.toml --verify-only
 #   drbx run examples/inputs/fci_nodal_mms.toml
 [model]
 backend = "fci_nodal"

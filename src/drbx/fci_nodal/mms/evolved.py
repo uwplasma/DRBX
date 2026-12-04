@@ -188,16 +188,3 @@ def owner_stage(resolution, data, *, wall_law):
         from ..drb.owner_route_store import replicate
         return lambda t: execute(replicate(mesh,t),plan,data,resolution.hit_active,p_active,resolution.node_active)
     return lambda t: execute(jnp.asarray(t),plan,data,resolution.hit_active,p_active,resolution.node_active)
-
-
-_owner_stage_kernel=jax.jit(manufactured_inputs,static_argnames=('wall_shape','psi_mode'))
-
-
-def load_owner_stage(prepared,owner,t,params,*,wall_law,psi_mode,device=None):
-    """Return per-owner stage inputs before the coupled discrete wall closure."""
-    data=prepared.read_manufactured_field_data(owner,wall_law,device=device)
-    planes=prepared.edges[owner+1]-prepared.edges[owner]
-    if device is not None:
-        t,params=jax.device_put((t,params),device)
-    return _owner_stage_kernel(t,params,data,
-                    wall_shape=(planes,prepared.manifest['wall_per_plane']),psi_mode=psi_mode)

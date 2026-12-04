@@ -1,9 +1,8 @@
 """base polygon and wall classification/repaired polygon and merged wall rows bundle numerics bound to explicit local inputs.
 
 """
-from ._case import REACH_CLASSES, REACH_OUTPUT_STEMS
+from ._classes import REACH_CLASSES, REACH_OUTPUT_STEMS
 import numpy as np
-import json
 
 
 def bind(context):
@@ -34,17 +33,10 @@ def bind(context):
     BITS = context.BITS
     FIELDS = context.FIELDS
 
-    def inputs(k,projection=False):
-     p=load(ROOT/(f'base_polygon/checkpoints/midpoint_trace_vertices_{k}.npz'))
-     gap_centroid_trace_audit=load(OUT/f'arrays/gap_centroid_trace_audit_N{N}_{k}.npz');mp=OUT/f'arrays/midpoints_N{N}_{k}.npz'
-     if mp.exists():m=load(mp)
-     else:
-      assert projection;tt=p['tri'][gap_centroid_trace_audit['parent'][gap_centroid_trace_audit['subdivide']]];ee=edges(tt);xy=p['xy'][ee].mean(1);cache=Lookup('hit','wall');wh=p['wallhit'];vt=np.where(np.isfinite(wh[:,:,2]),abs((wh[:,:,2]-(k+1)*HOP+np.pi)%TAU-np.pi)/HOP,1.);tau=vt[ee].mean(1)
-      for i,x in enumerate(xy):
-       _,_,observed=cache.observation(x,k)
-       for s in range(2):
-        if observed[s] is not None:tau[i,s]=observed[s]
-      m=dict(edges=ee,xy=xy,classes=classify(tau>=.5),**{f:np.zeros((len(ee),)+p[f].shape[1:]) for f in FIELDS})
+    def inputs(k):
+     p=load(ROOT/(f'base_polygon/plane_data/midpoint_trace_vertices_{k}'))
+     gap_centroid_trace_audit=load(OUT/f'arrays/gap_centroid_trace_audit_N{N}_{k}');mp=OUT/f'arrays/midpoints_N{N}_{k}'
+     m=load(mp)
      nv=len(p['xy']);mid={tuple(e):nv+i for i,e in enumerate(m['edges'])}
      v={f:np.concatenate([p[f],m[f]]) for f in ['xy','classes']+FIELDS};tri=[];parents=[]
      for par,sub in zip(gap_centroid_trace_audit['parent'],gap_centroid_trace_audit['subdivide']):
@@ -62,10 +54,10 @@ def bind(context):
 
 
     def project():
-     rows=[];missing_first=set();tails=0;midpoint_missing=set();conditional=False
+     rows=[];missing_first=set();tails=0;midpoint_missing=set()
      for k in range(NP):
       cache=Lookup('hit','wall')
-      p,gap_centroid_trace_audit,v,tri,parents,jobs=inputs(k,True);known=0;tail=0;first=set();conditional|=not (OUT/f'arrays/midpoints_N{N}_{k}.npz').exists()
+      p,gap_centroid_trace_audit,v,tri,parents,jobs=inputs(k);known=0;tail=0;first=set()
       for x in v['xy'][len(p['xy']):]:
        q,z,_=cache.observation(x,k)
        for sg,zz in zip([-1,1],z):
@@ -86,34 +78,28 @@ def bind(context):
       rows.append(dict(plane=k,parents=len(gap_centroid_trace_audit['parent']),children=len(tri),mixed_indicator_edges=len(jobs),cached_iterations=known,first_missing_rays=len(first),remaining_tail_upper_bound=tail))
      ledger=book();extra=len(missing_first|midpoint_missing)+tails;total=ledger['new_rays']+extra
      r=dict(complete=True,N=N,decision='polygon_gap_decisions.md',ledger_before=ledger['new_rays'],cap=ledger['cap'],new_ray_upper_bound=extra,projected_cumulative=total,continue_authorized=total<=ledger['cap'],units=rows,method='Two shared reaching-indicator cut segments per child. Cache-exact known binary-bisection prefix, unique first misses, two rays per remaining iteration per mixed indicator edge (conservative duplicate allowance). Shared junction coordinates and geometry use class-side affine limits of traced vertices/bisection endpoints; no junction rays. No further parent refinement.')
-     r.update(midpoints_projected=conditional,midpoint_cache_misses=len(midpoint_missing),limitation='Before midpoint measurement, missing midpoint classes are predicted from parent reaching times and the bound is conditional on those labels. Re-project with measured midpoint classes before any bisections.' if conditional else 'Bound on remaining bisection rays for the measured child-vertex labels; includes conservative duplicate tails.')
-     dump(OUT/f'joint_projection_N{N}.json',r)
-     if not r['continue_authorized']:dump(OUT/f'budget_stop_N{N}.json',dict(reason='joint partition projected cumulative exceeds cap',projection=r))
+     r.update(midpoint_cache_misses=len(midpoint_missing))
+     dump(OUT/f'joint_projection_N{N}',r)
+     if not r['continue_authorized']:dump(OUT/f'budget_stop_N{N}',dict(reason='joint partition projected cumulative exceeds cap',projection=r))
      log(f'N{N} joint projection {total}/{ledger["cap"]}; new ray upper bound {extra}; no rays')
 
 
     def bisect(k):
-     dest=OUT/f'checkpoints/joint_bisection_N{N}_{k}.json'
-     if dest.exists():return
-     projection=json.loads((OUT/f'joint_projection_N{N}.json').read_text());assert projection['continue_authorized']
+     dest=OUT/f'plane_data/joint_bisection_N{N}_{k}'
+     projection=context.report(OUT/f'joint_projection_N{N}');assert projection['continue_authorized']
      p,gap_centroid_trace_audit,v,tri,parents,jobs=inputs(k);ev=EVALUATOR;a,b,s=jobs.T;left=v['xy'][a].copy();right=v['xy'][b].copy();lv={f:v[f][a].copy() for f in ['classes']+FIELDS};rv={f:v[f][b].copy() for f in ['classes']+FIELDS};bit=BITS[v['classes'][a],s];start=book()['new_rays']
      for it in range(BISECT):
-      cp=OUT/f'checkpoints/joint_iteration_N{N}_{k}_{it}.npz'
-      if cp.exists():
-       z=load(cp);left=z['left'];right=z['right'];lv={f:z['left_'+f] for f in lv};rv={f:z['right_'+f] for f in rv};continue
       if len(jobs):
        mid=(left+right)/2;obs=observe(ev,mid,k,f'repaired polygon and merged wall rows joint plane{k} iteration{it}');same=BITS[obs['classes'],s]==bit
        left[same]=mid[same];right[~same]=mid[~same]
        for f in lv:lv[f][same]=obs[f][same];rv[f][~same]=obs[f][~same]
-      save(cp,left=left,right=right,**{'left_'+f:v for f,v in lv.items()},**{'right_'+f:v for f,v in rv.items()})
-     save(OUT/f'arrays/joint_edges_N{N}_{k}.npz',jobs=jobs,left=left,right=right,**{'left_'+f:v for f,v in lv.items()},**{'right_'+f:v for f,v in rv.items()})
+     save(OUT/f'arrays/joint_edges_N{N}_{k}',jobs=jobs,left=left,right=right,**{'left_'+f:v for f,v in lv.items()},**{'right_'+f:v for f,v in rv.items()})
      dump(dest,dict(complete=True,N=N,plane=k,jobs=len(jobs),iterations=BISECT,new_rays=plane_charged(k,'repaired polygon and merged wall rows joint')));log(f'N{N} joint plane{k} bisections complete')
 
 
     def partition(k):
-     dest=OUT/f'checkpoints/joint_partition_N{N}_{k}.json'
-     if dest.exists():return
-     p,gap_centroid_trace_audit,v,tri,parents,jobs=inputs(k);e=load(OUT/f'arrays/joint_edges_N{N}_{k}.npz');assert np.array_equal(jobs,e['jobs']);index={tuple(j):i for i,j in enumerate(jobs)};out=[{f:[] for f in ['xy']+FIELDS+['parent','child']} for c in range(4)];checks=[];junctions=[]
+     dest=OUT/f'plane_data/joint_partition_N{N}_{k}'
+     p,gap_centroid_trace_audit,v,tri,parents,jobs=inputs(k);e=load(OUT/f'arrays/joint_edges_N{N}_{k}');assert np.array_equal(jobs,e['jobs']);index={tuple(j):i for i,j in enumerate(jobs)};out=[{f:[] for f in ['xy']+FIELDS+['parent','child']} for c in range(4)];checks=[];junctions=[]
      for ti,(ids,parent) in enumerate(zip(tri,parents)):
       xx=v['xy'][ids];local=np.array([[0.,0.],[1.,0.],[0.,1.]]);local_id={int(a):j for j,a in enumerate(ids)};bits=BITS[v['classes'][ids]];lines={};direction={}
       port=make_port(jobs,v,e,local,local_id)
@@ -161,8 +147,8 @@ def bind(context):
      identity=[]
      shapes={'xy':(3,2),'maps':(3,2,2),'arcs':(3,2),'wallhit':(3,2,3),'hitell':(3,2),'parent':(),'child':()}
      for c,name in enumerate(REACH_CLASSES):
-      old=load(ROOT/(f'base_polygon/arrays/{REACH_OUTPUT_STEMS[name][0]}_{k}.npz'));keep=~np.isin(old['parent'],gap_centroid_trace_audit['parent']);new={f:np.asarray(a).reshape((-1,)+shapes[f]) for f,a in out[c].items()};result={f:np.concatenate([old[f][keep],new[f]]) for f in ['xy']+FIELDS+['parent']};result['child']=np.r_[np.full(keep.sum(),-1),new['child']].astype(int);result['parent']=result['parent'].astype(int)
-      assert all(np.array_equal(result[f][:keep.sum()],old[f][keep],equal_nan=True) for f in ['xy']+FIELDS+['parent']);save(OUT/f'arrays/{REACH_OUTPUT_STEMS[name][1]}_N{N}_{k}.npz',**result)
+      old=load(ROOT/(f'base_polygon/arrays/{REACH_OUTPUT_STEMS[name][0]}_{k}'));keep=~np.isin(old['parent'],gap_centroid_trace_audit['parent']);new={f:np.asarray(a).reshape((-1,)+shapes[f]) for f,a in out[c].items()};result={f:np.concatenate([old[f][keep],new[f]]) for f in ['xy']+FIELDS+['parent']};result['child']=np.r_[np.full(keep.sum(),-1),new['child']].astype(int);result['parent']=result['parent'].astype(int)
+      assert all(np.array_equal(result[f][:keep.sum()],old[f][keep],equal_nan=True) for f in ['xy']+FIELDS+['parent']);save(OUT/f'arrays/{REACH_OUTPUT_STEMS[name][1]}_N{N}_{k}',**result)
       identity.append(dict(cls=name,untouched_triangles=int(keep.sum()),removed_triangles=int((~keep).sum()),new_triangles=len(new['xy']),untouched_bitwise=True))
      parentchecks=[]
      for par in gap_centroid_trace_audit['parent']:

@@ -17,6 +17,7 @@ class NodalConfig:
     initial_state: Path | None = None
     owners: int = 1
     threads: int = 2
+    memory_budget_bytes: int | None = None
 
     def __post_init__(self):
         if self.initial_state is not None:
@@ -122,26 +123,17 @@ def resolve_case_options(config):
     layout = dict(resolution=run.resolution, symmetry=run.symmetry, field_periods=run.field_periods)
     polygon = PolygonBuildOptions(**layout, rings=geometry.rings, field_filter=spec,
                                   workers=geometry.workers)
-    case_dir = run.case_dir.resolve()
-    # The case driver replaces these output/input slots with receipt-bound products.
-    cache, table = case_dir / "metric", case_dir / "field_table"
-    partitioned = GeometryOptions.for_polygon(
-        polygon, output=case_dir / "geometry", metric_cache=cache, field_table=table,
-        polygon_geometry=case_dir / "polygon",
-        polygon_merged=case_dir / "polygon",
-        workers=geometry.workers,
-    )
-    q = ParallelBuildOptions(case_dir / "geometry", cache, table, case_dir / "parallel_operators",
-                      **layout, eta_planes=run.resolution, filter_spec=spec,
-                      workers=q_config.workers, owners=run.owners)
-    p = PerpendicularBuildOptions(cache, metric.makegrid_path, case_dir / "perpendicular_operators", **layout,
-                     n_eta=run.resolution, makegrid_currents=metric.makegrid_currents,
-                     bfield_toroidal=metric.bfield_toroidal, eta_filter=spec, table_grid=field.table_grid,
+    partitioned = GeometryOptions.for_polygon(polygon, workers=geometry.workers)
+    q = ParallelBuildOptions(**layout, eta_planes=run.resolution, filter_spec=spec,
+                             workers=q_config.workers, owners=run.owners)
+    p = PerpendicularBuildOptions(**layout, n_eta=run.resolution,
+                     makegrid_currents=metric.makegrid_currents, bfield_toroidal=metric.bfield_toroidal,
+                     eta_filter=spec, table_grid=field.table_grid,
                      map_periods=run.field_periods, covered_periods=run.field_periods)
     runtime = RuntimeOptions(**layout, owner_count=run.owners, cpu_device_count=run.owners)
     options = CaseOptions(metric=metric, polygon=polygon, geometry=partitioned,
                           parallel=q, perpendicular=p, runtime=runtime, owners=run.owners,
-                          stage_threads=run.threads)
+                          stage_threads=run.threads, memory_budget_bytes=run.memory_budget_bytes)
     runtime.check_cpu_device_capacity(runtime.cpu_device_count)
     runtime.check_mms_owner_count(run.resolution, runtime.owner_count)
     if mms.stop_after_first:
@@ -149,46 +141,19 @@ def resolve_case_options(config):
     return options
 
 
-def _check_case_options(case_dir, options, stages=None):
-    from .case._receipts import binding, stage_receipt
-
-    # The indexed geometry and Q receipts also bind their build settings.
-    for name, requested_options in (
-        ("metric", options.metric),
-        ("polygon", options.polygon),
-        ("geometry", options.geometry),
-        ("parallel_operators", options.parallel),
-    ):
-        receipt, _ = stage_receipt(case_dir, name) if stages is None else stages[name]
-        recorded = binding(receipt)["options"]
-        requested = (requested_options.numerical_options() if name in ("metric", "polygon")
-                     else asdict(requested_options))
-        requested = json.loads(json.dumps(requested, default=str))
-        differing = sorted(key for key in requested if requested[key] != recorded.get(key))
-        if differing:
-            raise ValueError(f"Built case {name} options differ from the deck: {', '.join(differing)}")
-
-
 def _check_publication(case_dir, options, *, verify_only=False):
-    from .case._receipts import PREDECESSORS, binding, stage_receipt, verify_chain
+    from .case.pipeline import settings
+    from .case.storage import CaseReader
 
-    if verify_only:
-        receipt, stamp = verify_chain(case_dir, "owner_inputs")["owner_inputs"]
-        stages = verify_chain(case_dir, "perpendicular_operators")
-    else:
-        # Read current receipt stamps here. The driver verifies the owner products before running.
-        receipt, stamp = stage_receipt(case_dir, "owner_inputs")
-        names = tuple(PREDECESSORS)
-        stages = {name: stage_receipt(case_dir, name) for name in names[:names.index("perpendicular_operators") + 1]}
-    _check_case_options(case_dir, options, stages)
-    recorded = binding(receipt)["options"]
-    geometry = options.geometry
-    layout = [geometry.resolution, geometry.planes, geometry.symmetry, geometry.field_periods]
-    if recorded.get("owner_count") != options.owner_parts or recorded.get("layout") != layout:
-        raise ValueError("Built owner input layout differs from the deck")
-    if recorded.get("build_receipts") != [current for _, current in stages.values()]:
-        raise ValueError("Owner input receipt differs from the current build receipts")
-    return Path(stamp["receipt"])
+    path = case_dir / "case.nc"
+    if not path.is_file():
+        raise ValueError(f"No published case at {case_dir}. Run drbx build with this deck first.")
+    with CaseReader(path) as reader:
+        if reader.metadata["scientific_settings"] != settings(options):
+            raise ValueError("Built case scientific settings differ from the deck")
+        if verify_only:
+            reader.verify_all()
+    return path
 
 
 def build(config, say, *, verify_only=False):
@@ -215,8 +180,6 @@ def run(config, say):
 
     case_dir = config["fci_nodal"].case_dir.resolve()
     options = resolve_case_options(config)
-    if not (case_dir / "owner_inputs" / "receipt.json").is_file():
-        raise ValueError(f"No published case at {case_dir}. Run drbx build with this deck first.")
     _check_publication(case_dir, options)
     mms = config["mms"]
     run_options = dict(runtime=options.runtime, field_profile=mms.field_profile, wall_law=mms.wall_law,
@@ -232,7 +195,7 @@ def run(config, say):
         run_options["face_record_chunk"] = mms.face_record_chunk
     if mms.device == "gpu":
         run_options["device"] = mms.device
-    result = run_mms(case_dir, run_options, stage_threads=options.stage_threads)
+    result = run_mms(case_dir, run_options, stage_threads=options.stage_threads, build_options=options)
     if result.get("paused"):
         say(f"paused after {result['steps']} steps at t={result['time']:.6g}; run again to resume")
         raise SystemExit(3)

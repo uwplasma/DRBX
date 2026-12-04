@@ -12,7 +12,7 @@ from drbx.fci_nodal.evaluators.jax_metric_evaluator import JaxMetricEvaluator
 from drbx.fci_nodal.evaluators.spline_scalar_potential import SplineScalarPotentialEvaluator
 from drbx.fci_nodal.operator_build.parallel import ParallelBuildOptions
 from drbx.fci_nodal.operator_build.parallel.face_operators import csr_rows
-from drbx.fci_nodal.operator_build.parallel.build_by_owner import Evaluator
+from drbx.fci_nodal.evaluators.magnetic_field import Evaluator
 from drbx.fci_nodal.operators.parallel.geometry_io import Layout
 from drbx.fci_nodal.operator_build.parallel.indexed_partials import Indexed, Tree
 from drbx.fci_nodal.operator_build.parallel.pair_cubature import moments, reduce_pair
@@ -20,15 +20,7 @@ from drbx.fci_nodal.operator_build.parallel.weights import WallExpandedBlockFit
 from drbx.fci_nodal.operators.parallel.weights import FitTable
 
 
-def options_for(data, out):
-    return ParallelBuildOptions(
-        geometry=data/'geometry.npz',
-        metric_cache=data/'metric_cache.npz', field_table=data/'eta_table.npz',
-        out=out,
-    )
-
-
-def write_torus_cache(options):
+def torus_metric(options):
     u = np.linspace(0., 1., 4)
     theta = np.arange(8) * (2*np.pi/8)
     eta = np.arange(4) * (2*np.pi/(4*options.field_periods))
@@ -46,11 +38,11 @@ def write_torus_cache(options):
         np.zeros((9, 90, 9)), G=1., R_lo=.5, h_R=.5, Z_lo=-1., h_Z=.5, nfp=options.field_periods,
     )
     exact = ExactPlaneMetricEvaluator(metric, spline)
-    np.savez(options.metric_cache, **exact.to_cache_payload(prefix='metric_evaluator_'))
+    return exact
 
 
 def test_options_and_filter_table(tmp_path):
-    opts = options_for(tmp_path, tmp_path/'runtime')
+    opts = ParallelBuildOptions()
     assert (opts.resolution, opts.eta_planes, opts.symmetry, opts.field_periods) == (16, 16, 'nfp', 4)
     assert opts.symmetry_period_planes == 4
     assert replace(opts, symmetry='none').symmetry_period_planes == opts.eta_planes
@@ -63,17 +55,13 @@ def test_options_and_filter_table(tmp_path):
         with pytest.raises(ValueError, match=message):
             _ = replace(opts, **change).symmetry_period_planes
 
-    write_torus_cache(opts)
+    metric = torus_metric(opts)
     spec = EtaFilterSpec()
     u = np.linspace(0., 1., 5)
     flux = np.zeros((len(u), 8, spec.n_coefficients, 3))
     flux[..., 0, 2] = np.maximum(u, 1e-6)[:, None]
-    EtaFilterTable(flux, spec, u_max=1.).save(opts.field_table)
-    Evaluator(replace(opts, filter_spec=spec))
-    with pytest.raises(ValueError, match='Saved field table spec differs from options'):
-        Evaluator(replace(opts, filter_spec=replace(spec, max_harmonic_per_period=1)))
-    with pytest.raises(ValueError, match='Saved field table nfp differs'):
-        Evaluator(replace(opts, field_periods=2))
+    evaluator = Evaluator.from_objects(metric, EtaFilterTable(flux, spec, u_max=1.))
+    assert evaluator.filter_spec == spec
 
 
 def replicated_table(opts):
@@ -96,7 +84,7 @@ def replicated_table(opts):
 
 
 def test_owner_fit_reproduces_cubic(tmp_path):
-    opts = replace(options_for(tmp_path, tmp_path/'runtime'), resolution=8, eta_planes=4, field_periods=2)
+    opts = replace(ParallelBuildOptions(), resolution=8, eta_planes=4, field_periods=2)
     fits, xy = replicated_table(opts)
     owners = np.array([0, 14, 32, fits.P+5, 3*fits.P+25])
     feet = xy[owners % fits.P] + np.array([[.02, -.04], [-.03, .01], [-.05, .02],
@@ -153,6 +141,8 @@ def test_carry_tree_matches_ordered_sum_across_windows():
             for leaf, sub_mass in zip(leaves, masses):
                 tree.push(leaf.subset(lo, hi) if leaf is not None else None)
                 mass_tree.push(sub_mass.subset(lo, hi) if sub_mass is not None else None)
+                for partial in (tree, mass_tree):
+                    assert partial.nbytes == sum(x.nbytes for _, x in partial.levels if x is not None)
             rows.append(csr_rows(tree.total(), lo, hi, size))
             result = mass_tree.total()
             mass[result.rows] = result.value
@@ -168,7 +158,7 @@ def test_carry_tree_matches_ordered_sum_across_windows():
 
 
 def test_none_fit_bank_equals_unfolded_nfp(tmp_path):
-    opts = replace(options_for(tmp_path, tmp_path/'runtime'), resolution=8, eta_planes=6, field_periods=3)
+    opts = replace(ParallelBuildOptions(), resolution=8, eta_planes=6, field_periods=3)
     folded, _ = replicated_table(opts)
     full, _ = replicated_table(replace(opts, symmetry='none'))
     small, large = folded.bank(), full.bank()
@@ -193,3 +183,31 @@ def test_none_fit_bank_equals_unfolded_nfp(tmp_path):
         actual = getattr(full, name)[large['index'][index]]
         assert actual.dtype == expected.dtype and actual.shape == expected.shape, name
         assert actual.tobytes() == expected.tobytes(), name
+
+def test_q_router_budgets_the_full_canonical_index_before_allocating():
+    from types import SimpleNamespace
+    from drbx.fci_nodal.operator_build.parallel.memory import build_parallel
+
+    geometry = SimpleNamespace(shape=lambda _: (1_000_000, 11), wall=np.empty((0, 10)))
+    with pytest.raises(MemoryError, match="Face routing"):
+        build_parallel(ParallelBuildOptions(resolution=16, eta_planes=16),
+                       geometry, None, (0, 16), memory_budget_bytes=4 << 20)
+
+
+def test_quadrature_budget_keeps_interleaved_pairs_together():
+    from types import SimpleNamespace
+    from drbx.fci_nodal.operator_build.parallel.memory import _pair_batches
+
+    pairs = np.tile(np.arange(10), 5)
+    faces = np.zeros((len(pairs), 11))
+    faces[:, 0] = pairs
+    geometry = {"faces": faces, "face_splice_provenance": np.zeros(len(pairs), np.uint8)}
+    reader = SimpleNamespace(take=lambda name, ids: geometry[name][ids])
+    budget = SimpleNamespace(limit=8192, remaining=lambda stage:8192,
+                             require=lambda size, stage, retained: None)
+    batches = list(_pair_batches(reader, SimpleNamespace(N=16), np.arange(len(faces)), budget, 0))
+    assert len(batches) > 1
+    np.testing.assert_array_equal(np.sort(np.concatenate(batches)), np.arange(len(faces)))
+    for pair in np.unique(pairs):
+        group, = [batch for batch in batches if pair in pairs[batch]]
+        np.testing.assert_array_equal(group[pairs[group] == pair], np.flatnonzero(pairs == pair))

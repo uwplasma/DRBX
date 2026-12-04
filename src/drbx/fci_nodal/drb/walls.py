@@ -20,7 +20,7 @@ class WallOps:
     T:object; TT:object; Tc:object; TcT:object; F:object; K:object
     H:object; Om:object; Js:object; curvature_flux:object
     hw:object; bn:object; trace_gram:object; mass_trace_gram:object
-    Y:object; Khit:object; Bdiv:object; Wm:object; A0plus:object; gi:object; wall_foot_to_hit_area_ratio:object
+    Y:object; A0plus:object; gi:object; wall_foot_to_hit_area_ratio:object
 jax.tree_util.register_dataclass(WallOps,data_fields=list(WallOps.__dataclass_fields__),meta_fields=[])
 
 class Residual(NamedTuple):
@@ -194,6 +194,6 @@ def owner_wall_rows(U,psi,plan,closure,p_wall,q_wall,bracket,curvature,B,*,hit_a
     p=bracket+curv-(w.K@U)*plan.params.D/w.H[:,None]
     p=p.at[:,:3].add(w.Om*(w.TT@(w.Js[:,None]*pd['flux']))/w.H[:,None])
     g=qd['g'];p0=plan.q;ell=jnp.where(hit_active,jnp.abs(p0['leg']),1.)
-    bd=(p0['RT']@((p0['mu']*read_wall_foot_to_hit_area_ratio(plan)/ell)[:,None]*g))/p0['H'][:,None]/plan.dirichlet_mass_correction[:,None]
+    bd=(p0['RT']@((p0['mu']*read_wall_foot_to_hit_area_ratio(plan)/ell)[:,None]*g))
     bn=jnp.zeros_like(U).at[:,:3].set((p0['RT']@((p0['mu']*p0['sg'])[:,None]*jax.lax.stop_gradient(closure.residual.q_flux)/plan.chi[None,:3]))/p0['H'][:,None])
     return p,bn,bd

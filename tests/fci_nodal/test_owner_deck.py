@@ -1,6 +1,5 @@
-"""Exercise the deck entry points with receipt-only case stages."""
+"""Exercise the deck entry points with a small case file."""
 
-from dataclasses import asdict
 
 import pytest
 
@@ -8,7 +7,8 @@ from drbx.cli import main
 from drbx.deck import load_deck
 from drbx.fci_nodal import case
 from drbx.fci_nodal import deck as nodal_deck
-from drbx.fci_nodal.case._receipts import PREDECESSORS, code_files, stage
+from drbx.fci_nodal.case.storage import CaseWriter
+from drbx.fci_nodal.case.pipeline import settings
 from drbx.fci_nodal.case.case import _settings
 
 
@@ -75,31 +75,12 @@ def test_owner_count_reaches_case_driver(tmp_path, monkeypatch, owner_setting, t
     def build_case(options, directory):
         calls["build"] = options
         assert directory == tmp_path / "case"
-        stage_threads = options.stage_threads
-        receipts = {}
-        stage_options = {
-            name: asdict(getattr(options, attr))
-            for name, attr in (("metric", "metric"), ("polygon", "polygon"), ("geometry", "geometry"),
-                               ("parallel_operators", "parallel"))
-        }
+        path = directory / "case.nc"
+        with CaseWriter(path, {"scientific_settings": settings(options)}) as writer:
+            writer.write("grid/nfp", options.geometry.field_periods)
+        return path
 
-        def record(name, options, products=None):
-            products = {} if products is None else products
-            receipts[name] = stage(
-                directory, name, settings=_settings(name, stage_threads=stage_threads),
-                options=options, inputs=(), expected=products,
-                dependencies=[receipts[item] for item in PREDECESSORS[name]],
-                action=lambda out: (products, 0, 0, code_files(name)),
-            )
-
-        for name in PREDECESSORS:
-            record(name, stage_options.get(name, {}))
-            if name == "perpendicular_operators":
-                record("owner_inputs", {"owner_count": parts, "layout": [16, 16, "nfp", 4],
-                                        "build_receipts": [stamp for _, stamp in receipts.values()]})
-                return directory / "owner_inputs/receipt.json"
-
-    def run_mms(directory, options, *, stage_threads):
+    def run_mms(directory, options, *, stage_threads, build_options):
         calls["run"] = options
         calls["run_threads"] = stage_threads
         assert directory == tmp_path / "case"
@@ -108,7 +89,7 @@ def test_owner_count_reaches_case_driver(tmp_path, monkeypatch, owner_setting, t
     monkeypatch.setattr(case, "build_case", build_case)
     monkeypatch.setattr(case, "run_mms", run_mms)
     assert main(["build", str(deck)]) == 0
-    publication = tmp_path / "case/owner_inputs/receipt.json"
+    publication = tmp_path / "case/case.nc"
     built_receipt = publication.read_bytes()
     build_threads = 4 if owner_setting == "threads = 4" else 2
     if build_threads == 4:
@@ -183,12 +164,12 @@ def test_owner_deck_rejects_conflicting_settings(tmp_path, owner_setting, tables
 def test_deck_forwards_only_configured_run_settings(tmp_path, monkeypatch, settings, expected):
     deck = write_deck(tmp_path, tables=f"[mms]\n{settings}")
     _, config = load_deck(deck)
-    publication = tmp_path / "case/owner_inputs/receipt.json"
+    publication = tmp_path / "case/case.nc"
     publication.parent.mkdir(parents=True)
     publication.touch()
     monkeypatch.setattr(nodal_deck, "_check_publication", lambda *_: None)
 
-    def run_mms(directory, options, *, stage_threads):
+    def run_mms(directory, options, *, stage_threads, build_options):
         assert {key: options[key] for key in ("face_record_chunk", "device") if key in options} == expected
         return {"steps": 1, "time": .001}
 

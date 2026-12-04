@@ -1,17 +1,23 @@
-"""bounded indexed parallel assembly mass windows and per-plane pair assembly."""
+"""Wall observation rows and the ratio of foot and hit areas."""
 import numpy as np
 from scipy import sparse
 
 
-def wall_batch(ev,T,layout,wall,a,nodes):
- mu=wall[:,6];ell=wall[:,8]
- wp=wall[:,1:4];ft=layout.landing(wall[:,0].astype(int),wall[:,4:6]);d=ft-wp;d[:,1:]=(d[:,1:]+np.pi)%(2*np.pi)-np.pi
- _,Mw,_,_=ev(wp)
- _,Ms,_,_=ev(wp+.5*d)
- value=ev.volume_derivatives(wp+.25*d)
- Bh,_,div=value['B'],value['M'],value['divB']
- As=mu*Mw*np.exp(div/Bh[:,2]*.5*d[:,2])/Ms;rr=As/mu;Vwall=ell*(mu+As)/4
- _,value,col,valid=T.evaluate(wall[:,0].astype(int),wall[:,4:6]);valid&=value!=0;rows=np.broadcast_to(np.arange(len(wall))[:,None],value.shape);R=sparse.csr_matrix((value[valid],(rows[valid],col[valid]-a)),shape=(len(wall),nodes))
- return R,rr,Vwall
-
-
+def wall_batch(evaluator, table, layout, wall, begin, count):
+    flux = wall[:, 6]
+    hits = wall[:, 1:4]
+    owners = wall[:, 0].astype(np.int64)
+    feet = layout.landing(owners, wall[:, 4:6])
+    delta = feet - hits
+    delta[:, 1:] = (delta[:, 1:] + np.pi) % (2 * np.pi) - np.pi
+    _, magnitude_at_hit, _, _ = evaluator(hits)
+    _, magnitude_midway, _, _ = evaluator(hits + 0.5 * delta)
+    derivative = evaluator.volume_derivatives(hits + 0.25 * delta)
+    exponent = derivative["divB"] / derivative["B"][:, 2] * 0.5 * delta[:, 2]
+    foot_area = flux * magnitude_at_hit * np.exp(exponent) / magnitude_midway
+    _, weights, columns, active = table.evaluate(owners, wall[:, 4:6])
+    active &= weights != 0
+    rows = np.broadcast_to(np.arange(len(wall))[:, None], weights.shape)
+    observation = sparse.csr_matrix((weights[active], (rows[active], columns[active] - begin)),
+                                    shape=(len(wall), count))
+    return observation, foot_area / flux

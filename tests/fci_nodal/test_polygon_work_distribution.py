@@ -59,7 +59,7 @@ def test_wall_fan_cache_preserves_order_extrema_and_input_identity(tmp_path):
     import pytest
 
     from drbx.fci_nodal.geometry_build.clipping_primitives import cross
-    from drbx.fci_nodal.operator_build.parallel import _io
+    from drbx.fci_nodal.operator_build.parallel.driver import PolygonState
     from drbx.fci_nodal.operator_build.parallel._rays import merge_extrema
     from drbx.fci_nodal.operator_build.parallel._repair import seeds
     from drbx.fci_nodal.operator_build.parallel.geometry_plane import _wall_fan_fluxes
@@ -75,7 +75,9 @@ def test_wall_fan_cache_preserves_order_extrema_and_input_identity(tmp_path):
         merge_extrema(ev, (beta.min(), beta.max(), points[:, 0].max()))
         return {'B': np.column_stack((beta, beta, beta)), 'J': np.ones(len(beta))}
 
-    context = SimpleNamespace(fan_chunks=None, evaluator=evaluator(), load=_io.load, save=_io.save,
+    state = PolygonState()
+    context = SimpleNamespace(fan_chunks=None, evaluator=evaluator(), load=state.load, save=state.save,
+                              has=state.__contains__,
                               transform=lambda x, kind: (x, np.ones(x.shape[:-1])),
                               seeds=seeds, metric_chunks=metric, gu=SimpleNamespace(cross=cross),
                               BQ=np.eye(3), WQ=np.full(3, 1./3),
@@ -84,7 +86,7 @@ def test_wall_fan_cache_preserves_order_extrema_and_input_identity(tmp_path):
     fans = np.array([[[.5, .1], [.52, .12], [.47, .16]],
                      [[.7, .2], [.74, .22], [.66, .25]]])
     # An existing two-rule cache carries mixed extrema from both point sets.
-    _io.save(path, signature='previous-two-rule-cache', fluxes=np.ones((2, 2)),
+    state.save(path, signature='previous-two-rule-cache', fluxes=np.ones((2, 2)),
              extrema=[-4., -2., 1.])
     original = _wall_fan_fluxes(context, path, fans, .25)
     extrema = vars(context.evaluator).copy()

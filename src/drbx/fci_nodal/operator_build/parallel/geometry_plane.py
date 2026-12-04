@@ -6,7 +6,7 @@ from hashlib import sha256
 from ...geometry_build.clipping_primitives import cross
 from ._repair import seeds
 from ._rays import merge_extrema
-from ._case import MIDPOINT_WALL_CLASSES, PLANE_WALL_STEM, REACH_CLASSES, REACH_OUTPUT_STEMS
+from ._classes import MIDPOINT_WALL_CLASSES, PLANE_WALL_STEM, REACH_CLASSES, REACH_OUTPUT_STEMS
 import numpy as np
 import time
 
@@ -23,7 +23,7 @@ def _wall_fan_fluxes(context, path, fans, eta):
         signature.update(np.ascontiguousarray(array).reshape(-1).view(np.uint8))
     identity = signature.hexdigest()
 
-    if path.is_file():
+    if context.has(path):
         cached = context.load(path)
         if cached['signature'].item() == identity:
             merge_extrema(context.evaluator, cached['extrema'])
@@ -82,9 +82,7 @@ def bind(context):
     metric_chunks = context.metric_chunks
 
     def main(k):
-     path=OUT/f'checkpoints/geometry_{k}.json'
-     if path.exists():return
-     assert (OUT/f'checkpoints/traced_{k}.json').exists()
+     path=OUT/f'plane_data/geometry_{k}'
      start=time.time();ev=EVALUATOR;cells=gu.build()[1];cache=Lookup();walls=[];wp=[];kinds=[];sides=[];validation=[];classes={};faces=[];fpsi=[]
      if triangle_chunks is None:
       tiles = arc_tiles()
@@ -99,7 +97,7 @@ def bind(context):
       # Store flux temporarily; convert to mu in one vectorized field evaluation.
       walls.append(np.r_[plane*gu.P+owner,wi,foot,flux,0.,ell,0.]);wp.append(flux);sides.append(sg);kinds.append(2 if cls==PLANE_WALL_STEM else 1);validation.append(rec)
      for c,name in enumerate(REACH_CLASSES):
-      p=load(OUT/f'arrays/{REACH_OUTPUT_STEMS[name][0]}_{k}.npz');records=[];areas=[];points=[];barys=[]
+      p=load(OUT/f'arrays/{REACH_OUTPUT_STEMS[name][0]}_{k}');records=[];areas=[];points=[];barys=[]
       if triangle_chunks is not None:
        for moments,rows in triangle_chunks(c,range(len(p['xy'])),p,(k+1)*HOP):
         for a,b,pt in moments:areas.append(a);points.append(pt);barys.append(b)
@@ -122,8 +120,8 @@ def bind(context):
         else:
          sg=1 if c==1 else -1;reach=0 if c==1 else 1;hit=1-reach;ra=float(bary@p['arcs'][i,:,reach]);wallgeom(MIDPOINT_WALL_CLASSES[name],sg,int(owners[0]),float(flux[j]),bary@p['maps'][i,:,reach],ra+float(bary@p['hitell'][i,:,hit]),p['wallhit'][i,:,hit],bary,poly,q,ra)
      for sg in [-1,1]:
-      p=load(OUT/f'arrays/{PLANE_WALL_STEM}_{k}_{sg}.npz')
-      fluxes = _wall_fan_fluxes(context, OUT/f'checkpoints/wall_flux_integrals_{k}_{sg}.npz',
+      p=load(OUT/f'arrays/{PLANE_WALL_STEM}_{k}_{sg}')
+      fluxes = _wall_fan_fluxes(context, OUT/f'plane_data/wall_flux_integrals_{k}_{sg}',
                                 p['fans'], (k+.5)*HOP)
       det=gu.cross(p['fans'][:,1]-p['fans'][:,0],p['fans'][:,2]-p['fans'][:,0])
       for row,owner in enumerate(p['owner']):
@@ -135,8 +133,8 @@ def bind(context):
        wallgeom(PLANE_WALL_STEM,sg,int(owner),flux,foot,ell,hits,coeff,np.eye(len(coeff)),q)
      wall=np.array(walls).reshape(-1,10);met=metric_chunks(ev,wall[:,1:4]);wall[:,6]/=met['M'];wall[:,7]=np.sign(met['B'][:,0])
      for r,w in zip(validation,wall):r['sg_side_mismatch']=bool(w[7]!=r['side'])
-     save(OUT/f'arrays/geometry_{k}.npz',faces=np.asarray(faces).reshape(-1,11),face_flux=np.asarray(fpsi),wall=wall,wall_flux=np.asarray(wp),wall_kind=np.asarray(kinds),wall_side=np.asarray(sides),grazing_flag=np.array([r['grazing_flag'] for r in validation]),used_traced_barycentre=np.array([r['used_traced_barycentre'] for r in validation]))
-     dump(OUT/f'checkpoints/interpolation_{k}.json',validation);rec=dict(complete=True,plane=k,seconds=time.time()-start,classes=classes,faces=len(faces),wall_rows=len(wall),plane_seeded_wall_flux_order=8);dump(path,rec);log(f'plane {k} geometry checkpoint complete; {rec["seconds"]:.1f}s')
+     save(OUT/f'arrays/geometry_{k}',faces=np.asarray(faces).reshape(-1,11),face_flux=np.asarray(fpsi),wall=wall,wall_flux=np.asarray(wp),wall_kind=np.asarray(kinds),wall_side=np.asarray(sides),grazing_flag=np.array([r['grazing_flag'] for r in validation]),used_traced_barycentre=np.array([r['used_traced_barycentre'] for r in validation]))
+     dump(OUT/f'plane_data/interpolation_{k}',validation);rec=dict(complete=True,plane=k,seconds=time.time()-start,classes=classes,faces=len(faces),wall_rows=len(wall),plane_seeded_wall_flux_order=8);dump(path,rec);log(f'plane {k} geometry complete; {rec["seconds"]:.1f}s')
 
 
     return main

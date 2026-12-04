@@ -1,14 +1,10 @@
-from dataclasses import asdict
 import json
 from pathlib import Path
 
 import numpy as np
 import pytest
 
-from drbx.fci_nodal.case import case as driver
-from drbx.fci_nodal.case._receipts import code_files, stage
-from drbx.fci_nodal.mms.restart import Checkpoint, Paused, SEGMENT_KEYS
-from drbx.fci_nodal.options import RuntimeOptions
+from drbx.fci_nodal.mms.restart import Checkpoint
 
 
 @pytest.fixture
@@ -64,65 +60,19 @@ def test_checkpoint_mismatch_and_corruption(tmp_path, snapshot, capsys):
         Checkpoint(tmp_path, dict(threads="3")).load()
 
 
-@pytest.mark.parametrize("settings", [{}, {"face_record_chunk": 65536}, {"device": "cpu"}, {"device": "gpu"}])
-def test_segment_controls_stay_out_of_stage_identity(tmp_path, monkeypatch, settings):
-    initial = (dict(identity=dict(options=dict(owner_count=1)), products={}, output_files={}),
-               dict(stage="owner_inputs", sha256="inputs"))
-    monkeypatch.setattr(driver, "verify_chain", lambda *_: {"owner_inputs": initial})
-    controls = dict(segment_steps=6, segment_wall_seconds=120., checkpoint_interval_seconds=30.)
-    runtime = asdict(RuntimeOptions())
-    expected = dict(runtime=runtime, field_profile="wall_flat_temperature")
-    run_options = dict(expected, **settings)
-    if run_options.get("device") == "cpu":
-        run_options.pop("device")
+def test_segment_controls_do_not_change_run_identity(tmp_path, monkeypatch):
+    from drbx.fci_nodal.case import case as driver
+    from drbx.fci_nodal.case.storage import CaseWriter
+    from drbx.fci_nodal.options import RuntimeOptions
 
-    def fake_stage(case, name, *, options, settings, action, **kwargs):
-        assert set(SEGMENT_KEYS).isdisjoint(options)
-        if name == "mms_run":
-            assert options == run_options
-            worker_settings = driver._settings(name)
-            if options.get("device") == "gpu":
-                worker_settings.update(JAX_PLATFORMS="cuda,cpu", XLA_PYTHON_CLIENT_PREALLOCATE="false")
-                worker_settings.pop("CUDA_VISIBLE_DEVICES")
-            assert settings == worker_settings
-            return action(case)
-        assert settings == driver._settings(name)
-        assert options == (expected if name == "mms_prepare" else dict(runtime=runtime))
-        return dict(products={}, output_files={}), dict(stage=name, sha256=name)
-
-    def execute(name, payload, *args):
-        assert name == "mms_run"
-        invocation = payload["checkpoint"]
-        assert invocation["controls"] == controls
-        assert invocation["options"] == run_options
-        assert [stamp["stage"] for stamp in invocation["input_receipts"]] == [
-            "owner_inputs", "wall_data", "mms_prepare"]
-        return Paused(.001, 6), None
-
-    monkeypatch.setattr(driver, "stage", fake_stage)
-    monkeypatch.setattr(driver, "_execute", execute)
-    options = dict(runtime=RuntimeOptions(), field_profile="wall_flat_temperature", **controls, **settings)
-    assert driver.run_mms(tmp_path, options) == dict(paused=True, steps=6, time=.001)
-    with pytest.raises(ValueError, match="require local launch mode"):
-        driver.run_mms(tmp_path, dict(options, launch_mode="per_owner"))
-
-
-def test_pause_leaves_previous_completed_receipt(tmp_path):
-    settings = dict(NPROC="2")
-    options = dict(runtime=asdict(RuntimeOptions()), max_steps=8)
-
-    def publish(attempt):
-        product = attempt/"result.json"
-        product.write_text("{}\n")
-        return {"summary": product}, 0, 0, code_files("mms_run")
-
-    stage(tmp_path, "mms_run", settings=settings, options=options,
-          inputs=(), expected=("summary",), action=publish)
-    receipt = tmp_path/"mms_run/receipt.json"
-    before = receipt.read_bytes()
-
-    paused, stamp = stage(tmp_path, "mms_run", settings=settings,
-                          options=dict(options, max_steps=9), inputs=(), expected=("summary",),
-                          action=lambda _: (Paused(.005, 6), 0, 0, code_files("mms_run")))
-    assert paused == Paused(.005, 6) and stamp is None
-    assert receipt.read_bytes() == before
+    with CaseWriter(tmp_path/"case.nc", {"owners":1}):
+        pass
+    invocations = []
+    monkeypatch.setattr(driver, "_execute", lambda name, options, out, inputs, settings:
+                        invocations.append((options["checkpoint"],out)))
+    settings = dict(runtime=RuntimeOptions(), wall_law="floating_wall", field_profile="wall_flat_temperature")
+    for limit in (2, 4):
+        driver.run_mms(tmp_path, dict(settings,segment_steps=limit), reference=object())
+    assert invocations[0][0]["options"] == invocations[1][0]["options"]
+    assert invocations[0][0]["case_id"] == invocations[1][0]["case_id"]
+    assert invocations[0][1] == invocations[1][1]

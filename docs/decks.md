@@ -41,7 +41,7 @@ Most example decks run in under a minute. Reduced-model decks use `drbx run` and
 | [`detachment_sd1d.toml`](../examples/inputs/detachment_sd1d.toml) | SD1D detachment, density scan | 30 s | target temperature 15.5 eV at 2e19 m^-3, 7.2 eV at 3e19 m^-3 |
 | [`fci_differentiable.toml`](../examples/inputs/fci_differentiable.toml) | Autodiff versus finite difference through an FCI rollout | 12 s | gradient and finite difference agree to about 1e-10 |
 | [`restartable_diffusion.toml`](../examples/inputs/restartable_diffusion.toml) | Restart (BOUT-style deck) | 5 s | summary, arrays and a restart file; `--restart-in` continues it |
-| [`fci_nodal_mms.toml`](../examples/inputs/fci_nodal_mms.toml) | N16 HSX manufactured solution | Separate case build | Receipts, final nodal state and optional static RHS |
+| [`fci_nodal_mms.toml`](../examples/inputs/fci_nodal_mms.toml) | N16 HSX manufactured solution | Separate case build | `case.nc`, final nodal state and optional static RHS |
 
 The Hasegawa-Wakatani deck in full:
 
@@ -380,23 +380,24 @@ Two-field shifted-torus rollout: reverse-mode gradient in the initial amplitude 
 
 `[model] backend = "fci_nodal"`
 
-Build a receipt-bound case and run a manufactured solution from the publication.
+Build one NetCDF case and run the selected manufactured solution.
 The example is `examples/inputs/fci_nodal_mms.toml`. See [FCI nodal manufactured solutions](fci_nodal.md).
 
 | Key | Type | Default | Meaning |
 | --- | --- | --- | --- |
-| `fci_nodal.case_dir` | `Path` | `required` | Build products, receipts and MMS artifacts. |
+| `fci_nodal.case_dir` | `Path` | `required` | Directory for case.nc, tracing checkpoints and MMS run outputs. |
 | `fci_nodal.resolution` | `int` | `required` | Nodal resolution and total number of eta planes. |
 | `fci_nodal.symmetry` | `str` | `required` | `nfp` replicates the source period. `none` builds the full turn. |
 | `fci_nodal.field_periods` | `int` | `required` | Number of physical field periods, shared by the filter and map. |
 | `fci_nodal.initial_state` | `Path | None` | `None` | A supplied path is refused with a missing physical-state loader and layout validation error. |
 | `fci_nodal.owners` | `int` | `1` | Number of owner slabs for the build and MMS. Each slab requires at least four eta planes. |
-| `fci_nodal.threads` | `int` | `2` | Positive library thread limit per process for build and MMS stages other than polygon and geometry, which use one thread. |
+| `fci_nodal.threads` | `int` | `2` | Positive numerical library thread limit per process. |
+| `fci_nodal.memory_budget_bytes` | `int | None` | `None` | Total build memory budget in bytes. With the default, the build uses 80% of the available host or job allocation. |
 | `geometry.makegrid_path` | `Path` | `required` | MAKEGRID magnetic field archive. |
 | `geometry.vessel_path` | `Path` | `required` | Material vessel data. |
 | `geometry.makegrid_currents` | `tuple[float, ...]` | `required` | Currents in the archive's coil-group order. |
 | `geometry.rings` | `int` | `required` | Number of rings in the polygon band. |
-| `geometry.resolution` | `tuple[int, int, int]` | `required` | Dense metric output grid. |
+| `geometry.resolution` | `tuple[int, int, int]` | `required` | Cell-centre grid for the reference magnetic field normalization. |
 | `geometry.workers` | `int` | `1` | Local geometry build workers. |
 | `field_filter.max_harmonic_per_period` | `int` | `required` | Retained field-table harmonic cutoff. |
 | `field_filter.samples_per_period` | `int` | `required` | Samples of each column per field period. |

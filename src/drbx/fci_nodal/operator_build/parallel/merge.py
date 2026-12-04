@@ -26,10 +26,9 @@ def bind(context):
 
 
     def main():
-     dest=OUT/f'merge_N{N}.json'
-     if dest.exists():return
+     dest=OUT/f'merge_N{N}'
      start=time.time();ev=EVALUATOR;cells=gu.build()[1];P=gu.P
-     geo=load(OUT/f'arrays/polygon_geometry_N{N}.npz');a=load(OUT/f'arrays/wall_rows_N{N}.npz');w=a['wall'];psi=a['psi'];side=a['side'];flags=a['grazing_flag'];faces=geo['faces']
+     geo=load(OUT/f'arrays/polygon_geometry_N{N}');a=load(OUT/f'arrays/wall_rows_N{N}');w=a['wall'];psi=a['psi'];side=a['side'];flags=a['grazing_flag'];faces=geo['faces']
      ring=np.rint(cells[w[:,0].astype(int)%P,0]*N).astype(int);physical=w[:,9]==0;hops={}
      fr=np.rint(cells[faces[:,:2].astype(int)%P,0]*N).astype(int)
      for r in np.unique(ring[physical]):
@@ -60,7 +59,7 @@ def bind(context):
       ix=changed[lo:lo+1024];q=mw[ix,1:4];met=metric_chunks(ev,q);mw[ix,6]=mp[ix]/met['M'];mw[ix,7]=np.sign(met['B'][:,0])
      after=aggregate(mw,mp,ms,P);absolute=float(abs(after-base).max());norm=float(np.max(abs(after-base)/np.maximum(abs(base),1e-12)));assert norm<=1e-12 and absolute<=1e-12
      rr=np.rint(cells[mw[:,0].astype(int)%P,0]*N).astype(int);phys=mw[:,9]==0
-     save(OUT/f'arrays/merged_N{N}_c{c:g}.npz',wall=mw,psi=mp,side=ms,grazing_flag=mf,old_to_new=inv,source_count=counts,hop=hop)
+     save(OUT/f'arrays/merged_N{N}_c{c:g}',wall=mw,psi=mp,side=ms,grazing_flag=mf,old_to_new=inv,source_count=counts,hop=hop)
      results.append(dict(c=c,physical_before=int(physical.sum()),physical_after=int(phys.sum()),merged_targets=len(changed),all_short_owner_sides=fallback,balance_absolute_max=absolute,balance_relative_max_floor1e12=norm,coverage_relative=abs(mp.sum()-psi.sum())/psi.sum(),short_leg={name:stats(mw,rr,hop,phys&mask) for name,mask in [('all',np.ones(len(mw),bool)),('wall_ring',rr==N-1)]},sign_changed_targets=int(np.sum(mw[changed,7]!=w[roots[changed],7]))))
      dump(dest,dict(complete=True,N=N,eta_planes=N,measurement='geometry, no PDE BC',h_hop_by_ring=hops,h_hop_definition='Median full face ell among faces incident to each ring, each face counted once per ring; full torus.',before=before,variants=results,unchanged_row_flux_identity_relative=identerr,new_rays=0,seconds=time.time()-start));log(f'N{N} merge complete; flux balance preserved; new rays 0')
 

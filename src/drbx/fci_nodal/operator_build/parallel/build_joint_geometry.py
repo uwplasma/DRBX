@@ -1,9 +1,8 @@
 """base polygon and wall classification/repaired polygon and merged wall rows bundle numerics bound to explicit local inputs.
 
 """
-from ._case import MIDPOINT_WALL_CLASSES, REACH_CLASSES, REACH_OUTPUT_STEMS
+from ._classes import MIDPOINT_WALL_CLASSES, REACH_CLASSES, REACH_OUTPUT_STEMS
 import numpy as np
-import json
 
 
 def bind(context):
@@ -27,20 +26,19 @@ def bind(context):
         ids = range(len(p['xy'])) if selected is None else np.flatnonzero(selected)
         return [row for _, rows in context.triangle_chunks(c,ids,p,None) for row in rows]
 
-    def classpath(name,k):return ROOT/(f'base_polygon/arrays/{REACH_OUTPUT_STEMS[name][0]}_{k}.npz')
+    def classpath(name,k):return ROOT/(f'base_polygon/arrays/{REACH_OUTPUT_STEMS[name][0]}_{k}')
 
 
     def main(k):
-     dest=OUT/f'checkpoints/geometry_N{N}_{k}.json'
-     if dest.exists():return
-     ev=EVALUATOR;cache=Lookup();cells=gu.build()[1];gap_centroid_trace_audit=load(OUT/f'arrays/gap_centroid_trace_audit_N{N}_{k}.npz');ids=gap_centroid_trace_audit['parent'];validation=[];faceout=[];faceflux=[];walls=[];wp=[];ws=[];flags=[];overrides=[];changed=[]
+     dest=OUT/f'plane_data/geometry_N{N}_{k}'
+     ev=EVALUATOR;cache=Lookup();cells=gu.build()[1];gap_centroid_trace_audit=load(OUT/f'arrays/gap_centroid_trace_audit_N{N}_{k}');ids=gap_centroid_trace_audit['parent'];validation=[];faceout=[];faceflux=[];walls=[];wp=[];ws=[];flags=[];overrides=[];changed=[]
      tiles = arc_tiles() if context.triangle_chunks is None else None
-     old=load(ROOT/f'base_polygon/arrays/geometry_{k}.npz');oldface=old['faces'];oldw=old;oldvr=json.loads((ROOT/f'base_polygon/checkpoints/interpolation_{k}.json').read_text());oldkind=old['wall_kind'];oldside=old['wall_side'];oldwp=old['wall_flux']
+     old=load(ROOT/f'base_polygon/arrays/geometry_{k}');oldface=old['faces'];oldw=old;oldvr=context.report(ROOT/f'base_polygon/plane_data/interpolation_{k}');oldkind=old['wall_kind'];oldside=old['wall_side'];oldwp=old['wall_flux']
      facekeep=np.ones(len(oldface),bool);wallkeep=np.ones(len(oldw['wall']),bool);maxold=0.
      for c,name in enumerate(REACH_CLASSES[:3]):
       changed_ids=ids
-      extra=OUT/f'supplemental_tiny_gaps_N{N}.json'
-      if c>0 and extra.exists():changed_ids=np.r_[ids,[r['parent'] for r in json.loads(extra.read_text())['parents'] if r['plane']==k]]
+      extra=OUT/f'supplemental_tiny_gaps_N{N}'
+      if c>0 and context.has(extra):changed_ids=np.r_[ids,[r['parent'] for r in context.report(extra)['parents'] if r['plane']==k]]
       oldp=load(classpath(name,k));records=overlaps(oldp,c,tiles);parent=np.array([oldp['parent'][r[0]] for r in records]);remove=np.isin(parent,changed_ids)
       if c==0:
        # The legacy polygon repair emits its repaired outer-ring rows last; base polygon and wall classification emits all both_planes_reached rows in order.
@@ -54,7 +52,7 @@ def bind(context):
         assert int(oldw['wall'][where[jj],0])==(k+(c==2))*gu.P+owners[0]
         assert np.max(abs(oldw['wall'][where[jj],4:6]-bary@oldp['maps'][i,:,0 if c==1 else 1]))<1e-12
        wallkeep[where[remove]]=False
-      new=load(OUT/f'arrays/{REACH_OUTPUT_STEMS[name][1]}_N{N}_{k}.npz');rr=overlaps(new,c,tiles,np.isin(new['parent'],changed_ids))
+      new=load(OUT/f'arrays/{REACH_OUTPUT_STEMS[name][1]}_N{N}_{k}');rr=overlaps(new,c,tiles,np.isin(new['parent'],changed_ids))
       if not rr:continue
       q=np.array([r[4] for r in rr]);q[:,2]=(k+1)*HOP;met=metric_chunks(ev,q);flux=np.array([r[2] for r in rr])*abs(met['J']*met['B'][:,2])/q[:,0]
       for j,(i,owners,area,bary,_,poly) in enumerate(rr):
@@ -71,8 +69,8 @@ def bind(context):
      if len(nw):m=metric_chunks(ev,nw[:,1:4]);nw[:,6]/=m['M'];nw[:,7]=np.sign(m['B'][:,0])
      nf=np.asarray(faceout).reshape(-1,11);fullf=np.vstack([oldface[facekeep],nf]);fullw=np.vstack([oldw['wall'][wallkeep],nw]);allpsi=np.r_[oldwp[wallkeep],wp];alls=np.r_[oldside[wallkeep],ws].astype(int);allk=np.r_[oldkind[wallkeep],np.ones(len(nw),int)];allflags=np.r_[oldw['grazing_flag'][wallkeep],flags];allover=np.r_[oldw['used_traced_barycentre'][wallkeep],overrides]
      oldmet=metric_chunks(ev,oldface[:,2:5]);oldfp=oldface[:,10]*oldmet['M'];fullfp=np.r_[oldfp[facekeep],faceflux]
-     save(OUT/f'arrays/geometry_N{N}_{k}.npz',faces=fullf,face_flux=fullfp,wall=fullw,wall_flux=allpsi,wall_side=alls,wall_kind=allk,grazing_flag=allflags,used_traced_barycentre=allover,old_face_index=np.r_[np.flatnonzero(facekeep),np.full(len(nf),-1)].astype(int),old_wall_index=np.r_[np.flatnonzero(wallkeep),np.full(len(nw),-1)].astype(int))
-     save(OUT/f'arrays/changed_faces_N{N}_{k}.npz',old=oldface[~facekeep],new=nf,old_flux=oldfp[~facekeep],new_flux=np.array(faceflux),new_parent=np.array(changed))
+     save(OUT/f'arrays/geometry_N{N}_{k}',faces=fullf,face_flux=fullfp,wall=fullw,wall_flux=allpsi,wall_side=alls,wall_kind=allk,grazing_flag=allflags,used_traced_barycentre=allover,old_face_index=np.r_[np.flatnonzero(facekeep),np.full(len(nf),-1)].astype(int),old_wall_index=np.r_[np.flatnonzero(wallkeep),np.full(len(nw),-1)].astype(int))
+     save(OUT/f'arrays/changed_faces_N{N}_{k}',old=oldface[~facekeep],new=nf,old_flux=oldfp[~facekeep],new_flux=np.array(faceflux),new_parent=np.array(changed))
      rings=np.rint(cells[:,0]*N).astype(int);byring=[]
      for side in [0,1]:
       for ring in np.unique(rings):

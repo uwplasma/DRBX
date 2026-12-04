@@ -1,25 +1,33 @@
-"""Read the addressable owners of a bounded indexed parallel assembly version-3 application export."""
-import json
-from pathlib import Path
+"""Construct parallel operators from the addressable owner groups of a built case."""
 
 import jax
 import numpy as np
 from jax.sharding import Mesh, NamedSharding, PartitionSpec as P
-from scipy import sparse
 
-from ..._hashing import sha256_file as digest
-from . import MOMENT_REDUCED_FACE_QUADRATURE_DEGREE
+from .case_sparse import MatrixAction, load_matrix, padded, path, read_csr, read_ids, read_stencils
+from .owner_routes import owner_array
 from .owner_runtime import OwnedRuntime
-from .owner_sparse import HaloCSR, OwnedSolve
-
-
-VERSION = 3
+from .owner_sparse import OwnedSolve
 
 
 class LocalLayout:
     """Accept already owner-ordered rows, with or without neutral padding."""
     def __init__(self,n,cap,parts,ids):
         self.n,self.cap,self.parts,self.ids_by_owner=n,cap,parts,ids
+
+    @classmethod
+    def contiguous(cls, cuts, owners=None):
+        counts = np.diff(cuts)
+        cap = int(max(counts))
+        rows = {i:padded(np.arange(a,b,dtype=np.int32),cap,-1)
+                for i,(a,b) in enumerate(zip(cuts[:-1],cuts[1:])) if owners is None or i in owners}
+        return cls(int(cuts[-1]),cap,len(counts),rows)
+
+    @classmethod
+    def from_rows(cls, rows, counts=None):
+        counts = list(map(len,rows.values())) if counts is None else counts
+        cap = max(1,max(counts))
+        return cls(sum(counts),cap,len(counts),{i:padded(v,cap,-1) for i,v in rows.items()})
 
     def put(self,x,mesh,neutral=0):
         if not isinstance(x,dict):
@@ -40,128 +48,82 @@ class LocalLayout:
                    NamedSharding(mesh,P('records')),arrays)
 
 
-def load_owner_parallel(path,options,*,devices=None):
-    path=Path(path).resolve()
-    md=json.loads((path/'metadata.json').read_text())
-    if md['version']!=VERSION or not md['complete']:
-        raise ValueError('Incomplete or incompatible owner products')
-    if md['owner_count']!=options.owner_count:
-        raise ValueError('Owner count differs from the requested owner_count')
-    expected = dict(resolution=md['N'],symmetry=md['symmetry'],field_periods=md['field_periods'])
-    if any(getattr(options,k) not in (None,v) for k,v in expected.items()):
-        raise ValueError('Owner product layout differs from runtime options')
-    if tuple(md['params'])!=(options.tau,options.mu) or md['face_quadrature_degree']!=MOMENT_REDUCED_FACE_QUADRATURE_DEGREE:
-        raise ValueError('Owner product parameters differ from supported operator settings')
-    devices=jax.devices('cpu') if devices is None else devices
+def _solve(reader,mesh,nodes):
+    sizes = reader.metadata["wall_solve_sizes"]
+    width = max(1,max((n for owner in sizes for n in owner),default=0))
+    count = max(1,max(map(len,sizes)))
+    pieces = {}
+    for owner in nodes.ids_by_owner:
+        ids = np.zeros((count,width),np.int32)
+        valid = np.zeros_like(ids,dtype=bool)
+        piv = np.broadcast_to(np.arange(width,dtype=np.int32),(count,width)).copy()
+        lu = np.broadcast_to(np.eye(width),(count,width,width)).copy()
+        support = np.zeros(nodes.cap,bool)
+        for i,n in enumerate(sizes[owner]):
+            prefix = path(owner,f"parallel/mass_solve/{i}/")
+            indices = reader.read(prefix+"rows")
+            ids[i,:n] = indices
+            valid[i,:n] = True
+            support[indices] = True
+            lu[i,:n,:n] = reader.read(prefix+"lu")
+            piv[i,:n] = reader.read(prefix+"pivots")
+        pieces[owner] = (ids,lu,piv,valid,support)
+    arrays = tuple(owner_array(mesh,{p:v[k] for p,v in pieces.items()},packed=k!=4) for k in range(5))
+    return OwnedSolve(arrays,mesh,nodes.cap)
+
+
+def load_owner_parallel(reader, options, *, devices=None):
+    md = reader.metadata
+    for name,key in (("owner_count","owners"),("resolution","resolution"),("symmetry","symmetry"),
+                     ("field_periods","nfp"),("tau","tau"),("mu","mu")):
+        if getattr(options,name) not in (None,md[key]):
+            raise ValueError(f"Case {key} differs from runtime options")
+    devices = jax.devices("cpu") if devices is None else devices
     options.check_cpu_device_capacity(len(devices))
-    selected=tuple(devices[:md['owner_count']])
-    platforms = {d.platform for d in selected}
-    if len(set(selected))!=len(selected) or platforms not in ({'cpu'}, {'gpu'}):
-        raise ValueError('One distinct device from the same CPU or GPU platform is required per owner')
-    mesh=Mesh(np.asarray(selected),('records',))
-    sh=NamedSharding(mesh,P('records'))
-    local=[(p,d) for p,d in enumerate(mesh.devices.flat) if d.process_index==jax.process_index()]
-    if not local:
-        raise ValueError('The owner mesh has no addressable device on this process')
-
-    def read(file):
-        dest=(path/file['path']).resolve()
-        if not dest.is_relative_to(path) or digest(dest)!=file['sha256']:
-            raise ValueError(f'Changed or out-of-root owner product {dest}')
-        return np.load(dest,mmap_mode='r',allow_pickle=False)
-
-    def arr(desc):
-        if desc['kind']=='scalar':
-            return jax.make_array_from_process_local_data(NamedSharding(mesh,P()),
-                       np.asarray(desc['value'],dtype=desc['dtype']))
-        d=md['arrays'][desc['name']]
-        shape=tuple(d['shape'])
-        expected=(shape[0]//mesh.size,*shape[1:])
-        values=[]
-        for p,device in local:
-            data=read(d['files'][str(p)])
-            if data.shape!=expected or data.dtype!=np.dtype(d['dtype']):
-                raise ValueError(f'Owner array schema differs for {desc["name"]}')
-            values.append(jax.device_put(data,device))
-        return jax.make_array_from_single_device_arrays(shape,sh,values)
-
-    def from_parts(parts):
-        return [jax.make_array_from_single_device_arrays((mesh.size,)+values[0].shape[1:],sh,values)
-                for values in parts]
-
-    def devices_for(arrays):
-        return [{v.device:v.data for v in a.addressable_shards} for a in arrays]
-
-    def transpose(data,index,ptr,shape,nnz):
-        A=sparse.csr_matrix((data,index,ptr),shape=shape)
-        T=A.T.tocsr();T.sort_indices()
-        td=np.zeros(nnz);ti=np.zeros(nnz,np.int32)
-        td[:T.nnz]=T.data;ti[:T.nnz]=T.indices
-        return td,ti,T.indptr.astype(np.int32)
-
-    def wall_transpose(R):
-        if R.delta:
-            raise ValueError('Wall transpose requires plane-local observations')
-        bydev=devices_for(R.arrays)
-        parts=[[] for _ in range(10)]
-        nnz=R.arrays[0].shape[1]
-        for _,device in local:
-            data,index,ptr=[np.asarray(v[device])[0] for v in bydev[:3]]
-            order=np.asarray(bydev[8][device])[0]
-            td,ti,tp=transpose(data,order[index],ptr,(R.rows,R.cols),nnz)
-            arrays=[td,ti,tp,np.zeros(1),np.zeros(1,np.int32),np.zeros(1,np.int32),
-                    np.zeros((0,0),np.int32),np.zeros((0,0),bool),
-                    np.arange(R.rows,dtype=np.int32),np.arange(R.rows,dtype=np.int32)]
-            for values,value in zip(parts,arrays):
-                values.append(jax.device_put(value[None],device))
-        return HaloCSR(tuple(from_parts(parts)),mesh,R.cols,R.rows,(),0)
-
-    def decode(z):
-        kind=z['kind']
-        if kind in ('array','scalar'):
-            return arr(z)
-        if kind=='dict':
-            result={}
-            for k,v in z['items'].items():
-                if v['kind']!='wall_transpose':
-                    result[k]=decode(v)
-            for k,v in z['items'].items():
-                if v['kind']=='wall_transpose':
-                    result[k]=wall_transpose(result[v['source']])
-            return result
-        if kind=='solve':
-            return OwnedSolve(tuple(arr(v) for v in z['arrays']),mesh,z['n'])
-        if kind=='csr':
-            aa=[arr(v) for v in z['arrays']]
-            ext=z['cols']+len(z['delta'])*z['width']
-            nnz=aa[0].shape[1]
-            bydev=devices_for(aa[:3])
-            back=[[],[],[]]
-            for _,device in local:
-                if z['transpose']:
-                    data,index,ptr=[np.asarray(v[device])[0] for v in bydev]
-                    values=transpose(data,index,ptr,(z['rows'],ext),nnz)
-                else:
-                    values=(np.zeros(1),np.zeros(1,np.int32),np.zeros(1,np.int32))
-                for dest,value in zip(back,values):
-                    dest.append(jax.device_put(value[None],device))
-            return HaloCSR(tuple(aa[:3]+from_parts(back)+aa[3:]),mesh,z['rows'],z['cols'],
-                           tuple(z['delta']),z['width'])
-        raise ValueError(f'Unknown owner product kind {kind}')
-
-    rt=OwnedRuntime()
-    rt.mesh=mesh
-    rt.params=tuple(md['params'])
-    rt.rhs_chunk=md['rhs_chunk']
-    rt.cache_chunk=md['cache_chunk']
-    rt.structure=md['structure']
-    rt.__dict__.update(decode(md['tree']))
-    for key,desc in md['layouts'].items():
-        ids={p:np.asarray(read(desc['files'][str(p)])) for p,_ in local}
-        for rows in ids.values():
-            if rows.shape!=(desc['cap'],) or rows.dtype!=np.int32:
-                raise ValueError(f'Invalid {key} owner layout')
-        setattr(rt,key,LocalLayout(desc['n'],desc['cap'],mesh.size,ids))
+    selected = tuple(devices[:md["owners"]])
+    if len(set(selected))!=len(selected) or {d.platform for d in selected} not in ({"cpu"},{"gpu"}):
+        raise ValueError("One distinct CPU or GPU device per owner is required")
+    mesh = Mesh(np.asarray(selected),("records",))
+    owners = [p for p,d in enumerate(selected) if d.process_index==jax.process_index()]
+    rt = OwnedRuntime()
+    rt.mesh = mesh
+    rt.nodes = LocalLayout.contiguous(np.asarray(md["owner_plane_offsets"])*md["nodes_per_plane"],owners)
+    def rows(name):
+        return {p:reader.read(path(p,name)) for p in owners}
+    def ids(name):
+        return {p:read_ids(reader,path(p,name)) for p in owners}
+    rt.walls = LocalLayout.from_rows(ids("layout/hit_ids"),md["hit_counts"])
+    rt.records = LocalLayout.from_rows(ids("layout/face_ordinals"),md["face_counts"])
+    n,w,f = rt.nodes,rt.walls,rt.records
+    h = n.put(rows("mass/parallel"),mesh,1)
+    leg = w.put(rows("parallel/wall_hits/leg"),mesh)
+    rt.p = dict(H=h,leg=leg,sg=jax.numpy.sign(leg),mu=w.put(rows("parallel/wall_hits/flux"),mesh))
+    rt.params = (md["tau"],md["mu"])
+    for name,value in zip(("tau","mu_model"),rt.params):
+        rt.p[name] = jax.make_array_from_process_local_data(NamedSharding(mesh,P()),np.asarray(value))
+    rt.p["blocks"] = _solve(reader,mesh,n)
+    c = load_matrix(reader,mesh,"parallel/nodal/C",n,n)
+    ct = load_matrix(reader,mesh,"parallel/nodal/CT",n,n)
+    rt.p.update(C=c,CT=ct,G=MatrixAction(c,left=1/h),
+                D=MatrixAction(ct,left=-1/h))
+    rt.p["R"],rt.p["RT"] = load_matrix(reader,mesh,"parallel/wall_hits/trace",n,w,local_transpose=True)
+    stiffness = {p:read_csr(reader,"parallel/nodal/stiffness",p,n.n) for p in owners}
+    rt.KN = load_matrix(reader,mesh,"parallel/nodal/stiffness",n,n,matrices=stiffness)
+    rt.B = MatrixAction(rt.KN,left=1/h)
+    rt.BT = load_matrix(reader,mesh,"parallel/nodal/BT",n,n)
+    rt.LN = MatrixAction(rt.KN,left=-1/h)
+    rt.KD = load_matrix(reader,mesh,"parallel/nodal/dirichlet_stiffness",n,n)
+    rt.wall_ids = w.put(w.ids_by_owner,mesh,-1)
+    stencils = {p:read_stencils(reader,p) for p in owners}
+    for name in ("L","R"):
+        key = "parallel/faces/"+name
+        obs = {p:read_csr(reader,key,p,n.n,stencils=stencils[p]) for p in owners}
+        setattr(rt,name,load_matrix(reader,mesh,key,n,f,matrices=obs,transpose=True))
+    rt.meta = {key:f.put(rows("parallel/faces/"+key),mesh,neutral) for key,neutral in (("ell",1),("mu",0))}
+    rt.meta["ids"] = f.put(ids("parallel/faces/ids"),mesh,-1)
+    rt.meta["valid"] = f.put({p:v>=0 for p,v in f.ids_by_owner.items()},mesh)
+    rt.structure = dict(owned_node_counts=np.diff(md["owner_plane_offsets"])*md["nodes_per_plane"],
+                        owned_wall_counts=md["hit_counts"],owned_record_counts=md["face_counts"],record_cap=f.cap)
+    rt.rhs_chunk,rt.cache_chunk = 16384,4096
     rt.configure()
-    jax.block_until_ready(rt.arrays())
-    return rt
+    return rt,stiffness

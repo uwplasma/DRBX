@@ -40,7 +40,7 @@ Use a TOML deck with `[model] backend = "fci_nodal"`. The
 
 Set the MAKEGRID and vessel paths in `examples/inputs/fci_nodal_mms.toml`.
 The example uses the shipped vessel and an external MAKEGRID archive.
-Its dense metric output grid is `[16, 16, 16]`. The fit sample grid and
+Its reference-field normalization grid is `[16, 16, 16]`. The fit sample grid and
 metric mesh are fixed at `[8, 9, 8]` and `[64, 64, 64]`. Relative paths
 resolve from the deck file. Override a setting with `--set table.key=value`.
 
@@ -51,17 +51,16 @@ drbx build examples/inputs/fci_nodal_mms.toml --verify-only
 drbx run examples/inputs/fci_nodal_mms.toml
 ```
 
-`inspect` shows the resolved deck and case options. `build` creates or
-resumes the case and publishes it. `build --verify-only` checks the published
-receipt chain and deck build settings without rebuilding. `run` uses
-that publication and starts from the exact manufactured initial state.
-The case can reuse matching MMS receipts. Changing the MMS field profile or step
-controls can reuse the built geometry and operators.
+The build writes one operator file, `case_dir/case.nc`. The previous publication
+stays readable until the replacement has closed successfully. The normal loader
+checks the manifest and the arrays it reads. `build --verify-only` checks the
+deck settings and every array checksum. The case ID binds the scientific
+settings, device-input digests and stored operator contents.
 
-The Python case API is available through `drbx.fci_nodal.case`.
-`build_case(options, case_dir)` takes a `CaseOptions` and returns
-`owner_inputs/receipt.json`. `run_mms(case_dir, mms_options)` uses that
-receipt and returns the owner state directory and summary fields.
+In Python, `build_case(options, case_dir)` returns the published NetCDF path.
+`run_mms(case_dir, mms_options, build_options=options)` uses that file and
+regenerates the requested manufactured profile from the original device inputs
+and tracing checkpoints. It returns the owner state directory and summary fields.
 
 Set `[field_filter].filter_map = true` only for filtered verification
 geometry. It keeps the field filter’s eta harmonics in the solved map’s
@@ -72,31 +71,40 @@ edge. The u = 1 surface followed the vessel to about 2 mm RMS.
 
 ## Build products
 
-| Stage | Products |
-| --- | --- |
-| `metric` | `hsx_metric_*.npz` with the dense metric, evaluator data and reference magnetic field |
-| `field_table` | `field_table_*.npz` shared by geometry and operators |
-| `polygon` | Polygon geometry, merged wall rows, face flux and wall rows bound by `polygon_case.json` |
-| `geometry` | Indexed bulk and polygon faces, wall rows, fits and provenance |
-| `parallel_operators` | Indexed owner construction with per-plane parallel rows and moment-reduced face quadrature recipe |
-| `perpendicular_operators` | Owner perpendicular reference and SBP leaves with a build report |
-| `owner_inputs` | Receipt binding those build inputs and the owner parallel application products |
-| `wall_data` | Wall rows, limiter graph and routing by owner |
-| `mms_prepare` | Prepared parallel geometry and conducting_wall/floating_wall manufactured_field_data rows by owner |
-| `mms_run` | Final state by owner, `result.json`, and `mms_errors.json` |
+One coordinating process retains the fitted field, polygon, indexed geometry and
+operator assembly in memory.
 
-During polygon construction, each plane that traces new rays writes its batches
-to a single indexed `.gds` file for that phase. The ray ledger records each
-batch's file, byte range, checksum and ordered keys. Workers can reopen an
-exact ray by seed and direction and select fields such as wall position.
-The coordinator publishes a completed private file before committing its
-ledger entries. Routes can also reopen older per-batch `.npz` entries.
+| Location | Contents |
+| --- | --- |
+| `tracing/` | Committed dense ray batches and their ordered ledger |
+| `case.nc:/case` | Scientific settings, input digests and operator descriptors |
+| `case.nc:/grid` | Resolution, symmetry, period count `nfp` and owner plane boundaries |
+| `case.nc:/shared` | Model parameters, reference magnetic field and perpendicular penalties |
+| `owners/<id>/layout` | Record and wall-hit ownership |
+| `owners/<id>/parallel/{nodal,faces,wall_hits,mass_solve}` | Sparse weak forms, face quadrature, interpolation, wall observations and local mass factors |
+| `owners/<id>/{perpendicular,mass,wall,limiter}` | Metric and SBP coefficients, parallel mass, boundary maps and flux-correction connectivity |
+
+The runtime reconstructs coordinates and quadrature weights from the layout.
+It uses the same stored stiffness for parallel diffusion and the limiter.
+Each owner also stores its rows of the nodal transposes `CT` and `BT`.
+The Dirichlet stiffness includes the wall contribution. The velocity update
+combines the prescribed wall load and stiffness action before dividing by
+the perpendicular mass.
+MMS also fits the continuous field and replays the ray checkpoints to recover
+physical wall hit points before advancing the selected wall law.
+
+Polygon construction keeps its meshes, quadrature, wall rows and repaired
+geometry in the build process. Dense ray checkpoints live in the case's
+`tracing/` directory. Each source plane appends its batches to one indexed
+`.gds` file per tracing phase. After flushing a complete call, the coordinator
+updates `ledger.json` with its seed keys, byte ranges and checksums. A restart
+recomputes the polygons and replays the committed rays in their original
+order. A read-only replay requires matching metric, field and tracing inputs.
 
 Before wall refinement, the builder selects in-scope cell sides with more than
-1% unresolved flux and no positive plane-seeded wall flux. It saves the selection
-before any plane changes so an interrupted build uses the original requests.
-It writes the full base polygon diagnostics once, after any refined planes have
-been rebuilt.
+1% unresolved flux and no positive plane-seeded wall flux. It keeps that
+selection in memory and rebuilds each affected plane before evaluating the
+full base polygon diagnostics once.
 
 For plane-seeded wall flux, each plane integrates contiguous blocks of up to
 24 triangles with order-8 quadrature. Available trace workers evaluate the
@@ -123,18 +131,17 @@ metric differentiation in geometry and parallel construction. MMS preparation
 evaluates its divergence.
 
 Set `geometry.workers` for polygon ray tracing and indexed geometry construction.
-Polygon ray batches keep their original sizes and order. One worker runs the
-planes serially in the stage process. Higher counts use up to one spawned
-process per source plane in each phase and publish in plane order. When each
-plane process can be assigned at least two tracer children, it reuses that pool
-across phases. Plane processes and their tracer children share the
-`geometry.workers` limit. Global balance, projection, tiling, assembly and
-merge run in the stage process. Set `parallel.workers` for indexed parallel
-construction. Both settings default to one. `fci_nodal.threads` sets the library thread limit per process in
-the other build stages and in MMS preparation and execution. Polygon and geometry
-keep one thread per process. A run can select a different thread count using the
-existing build. Each producer receipt records that stage's settings.
-MMS execution uses the owner count independently.
+The build process advances through the source planes in order. With one
+worker it traces locally. When the polygon memory budget allows multiple
+workers, it starts a persistent process pool, delivers the metric and field
+table to each worker, and assigns ray batches, wall quadrature and triangle
+intersections to that pool. The coordinator assembles the returned batches
+in input order and performs refinement, projection, tiling and wall merging.
+`parallel.workers` bounds face assembly concurrency. Both worker counts default
+to one. `fci_nodal.threads` controls numerical library threads. The build
+defaults to 80% of the available host or job memory. Set
+`fci_nodal.memory_budget_bytes` for an explicit cap. MMS execution uses the
+owner count independently.
 
 ## Owner-sharded builds and MMS
 
@@ -147,23 +154,12 @@ Omit `owners` for one slab, or set it in `[fci_nodal]` to split the full
 layout into several slabs. Use a separate case directory when changing the
 owner count.
 
-The build publishes `owner_inputs/receipt.json` with the indexed geometry,
-shared metric and field table, direct perpendicular slabs, and owner parallel construction and
-application products. Per-owner inputs include perpendicular metric and setup leaves,
-parallel operator rows and face records, wall and AFC data, and prepared manufactured
-data. Some slab files include periodic halo planes. The run writes
-`node_ids.npy` and the final state `nodal_state.npy` under each owner's directory in
-`mms_run/attempt-*/owners/`. With `mms.capture_static_rhs = true`,
-each owner also writes `static_rhs.npz` with the raw and manufactured initial
-right-hand sides. The attempt has a shared `result.json` with scalar summaries.
-
-Indexed geometry schema `drbx.geometry.partitioned.v4` stores builder frame
-locations and checksums in `index.sqlite`. Sharded builds publish one immutable
-`geometry.gds` container per nonempty builder part. Reads verify the checksums
-of the selected frames. Case receipts bind the index and container files by
-content. New geometry omits the physical cell volume, its moments and its centroid.
-The parallel operator computes its nodal mass from face weights and wall contributions.
-New cases can also read and adopt version 2 and 3 geometry.
+Each rank reads its addressable operator sections and shared layout metadata.
+The run writes `node_ids.npy` and `nodal_state.npy` under its owner directories
+in `mms_run/`. With `mms.capture_static_rhs` enabled, each owner also writes
+`static_rhs.npz`. Each run has a shared `result.json` with scalar summaries.
+Single-owner checkpoints bind the state to the case ID, run settings,
+precision and JAX version.
 
 `mms/evolved.py` assembles manufactured stages in `owner_stage` and
 constructs the conducting_wall and floating_wall wall data. `mms/cache.py` validates and places
@@ -172,8 +168,7 @@ created from the residual and exterior state for each stage.
 
 Set `mms.face_record_chunk` to a positive integer to control the number of face
 records evaluated in each scan step of the advance. When omitted, the run uses
-the value stored in the built operators. The override is part of the run receipt
-and checkpoint identity. Set `mms.device = "gpu"` to advance on the first
+the value stored in the built operators. The override is part of the run and checkpoint identity. Set `mms.device = "gpu"` to advance on the first
 visible GPU with local launch and one owner. CPU is the default, and build,
 wall data and preparation run on CPU. GPU results agree with CPU results to
 round-off, with last-bit differences expected. Supply a GPU-enabled JAX
@@ -200,7 +195,7 @@ to let the collectives library choose.
 Run the driver in the batch script body, outside a scheduler step and on
 the host where rank 0 will run. All ranks need to reach that hostname and use
 the same case path and Python environment. The parent verifies all rank
-outputs before writing the run receipt.
+outputs before publishing the run summary.
 In either ranked mode, optionally set
 `mms.rank_rss_limit_bytes` and `mms.run_timeout_seconds` for the
 per-rank RSS cap and the launch wall-clock timeout. Omitting them leaves both

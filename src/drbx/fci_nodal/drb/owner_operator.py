@@ -99,7 +99,7 @@ def owner_actions(resolution, *, switches, face_record_chunk=None, optimistic_re
         p,bn,bd = walls.owner_wall_rows(physical,psi,plan,cl,pd,qd,br,curv,B,hit_active=hit_active)
         recovery_args = {"hit_active": hit_active} if optimistic_recovery else {}
         q_result = q_action(*q_arrays,physical,psi,qd['g'],bn,bd,plan.chi,
-                            plan.mass_ratio,plan.dirichlet_mass_correction,**recovery_args)
+                            plan.mass_ratio,w.H,**recovery_args)
         parallel,status,_ = q_result[:3]
         if optimistic_recovery:
             aux['needs_root_recovery'] = q_result[3]

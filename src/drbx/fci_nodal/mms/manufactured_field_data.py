@@ -9,7 +9,6 @@ from .evolved import ExactJet, REST
 C_E = C_I = 0.05  # manufactured check amplitudes; final values remain the user's choice.
 C_J = 0.1  # Sole normal-field current coefficient; zero is only the named resolution 16 control.
 
-FIELD_PROFILES=('wall_flat_temperature','prescribed_wall_heat_flux')
 
 def flow_inputs(path):
     flow=json.loads(path.read_text())
@@ -59,12 +58,4 @@ def _manufactured_field_rows(ref,hits,parallel,divb,coeff,modes,chi,D,*,wall_law
     result=dict(current_coefficient=jnp.asarray(c_j),nodal=jets,pwall=pjets,A=A,g=g,ds=ds,lap=lap,parallel_wall_flux_base=flux,perpendicular_wall_flux_base=pflux,uses_nonlinear_manufactured_potential=jnp.asarray(True),
         divb=jnp.asarray(divb),h=ref.h.reshape(nn,3),jac=ref.jac.reshape(nn),K=ref.K.reshape(nn,3),B=ref.B.reshape(nn),metric=ref.A.reshape(nn,3,3),divA=ref.divA.reshape(nn,3),wall_ginv=ref.wall_ginv_u)
     if field_profile==PRESCRIBED_WALL_HEAT_FLUX and wall_law==CONDUCTING_WALL:result['uses_grounded_wall_potential']=jnp.asarray(True)
-    return result,hjets
-
-
-def _hit_parallel_jets(jets,parallel,*,wall_law,field_profile):
-    from .evolved import scaled
-    full=scaled(jets,jnp.asarray(1.),jnp.asarray(.2*2*jnp.pi/.02),nonlinear_phi=True,grounded_phi=field_profile==PRESCRIBED_WALL_HEAT_FLUX and wall_law==CONDUCTING_WALL)
-    g=np.asarray(full.gradient);hh=np.asarray(full.hessian);b=parallel['hit_b'];c=parallel['hit_c']
-    return (np.einsum('pi,pfi->pf',b,g),
-            np.einsum('pi,pj,pfij->pf',b,b,hh)+np.einsum('pi,pfi->pf',c,g))
+    return result

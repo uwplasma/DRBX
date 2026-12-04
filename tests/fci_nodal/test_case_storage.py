@@ -1,0 +1,43 @@
+from netCDF4 import Dataset
+import numpy as np
+import pytest
+
+from drbx.fci_nodal.case.storage import CaseReader, CaseWriter
+
+
+def test_publication_and_verification(tmp_path):
+    path = tmp_path / "case.nc"
+    with CaseWriter(path, {"nfp":4}) as writer:
+        writer.write_chunks("owners/0/mass", (4,), "f8", ([1, 2], [3, 4]))
+        writer.alias("shared/mass", "owners/0/mass")
+        writer.write("owners/1/mass", np.empty((0, 3)))
+        writer.write("shared/enabled", True)
+    assert list(tmp_path.iterdir()) == [path]
+    with CaseReader(path) as reader:
+        assert reader.verify_all() == writer.case_id
+        assert reader.metadata == {"nfp":4}
+        assert reader.group("owners") == ["0", "1"]
+        np.testing.assert_array_equal(reader.read("shared/mass"), [1, 2, 3, 4])
+        assert reader.read("shared/enabled").dtype == np.bool_
+        assert reader.read("owners/1/mass").shape == (0, 3)
+    with Dataset(path, "a") as nc:
+        nc["owners/0/mass"][1] = 8
+    with CaseReader(path) as reader:
+        assert reader.read("shared/enabled")
+        with pytest.raises(ValueError, match="checksum"):
+            reader.read("shared/mass")
+        with pytest.raises(ValueError, match="checksum"):
+            reader.verify_all()
+
+
+def test_interrupted_replacement_preserves_published_case(tmp_path):
+    path = tmp_path / "case.nc"
+    with CaseWriter(path) as writer:
+        writer.write("value", 1)
+    with pytest.raises(ValueError, match="Incomplete"):
+        with CaseWriter(path) as replacement:
+            replacement.write_chunks("values", (2,), "i4", ([4],))
+    assert list(tmp_path.iterdir()) == [path]
+    with CaseReader(path) as reader:
+        assert reader.read("value") == 1
+        assert reader.case_id == writer.case_id
