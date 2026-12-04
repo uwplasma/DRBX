@@ -122,6 +122,28 @@ def test_wall_laws_conductor_limit(runtime_module):
     assert np.isfinite(measured).all()
 
 
+def test_owner_pcg_honours_maxit(runtime_module):
+    import jax.numpy as jnp
+
+    sbp = runtime_module('operators.perp.sbp_owner')
+    slabs = sbp.SlabLayout(4, 1)
+    size = 12
+    A = 2*jnp.eye(size) - jnp.eye(size, k=1) - jnp.eye(size, k=-1)
+
+    def matvec(x):
+        return (A @ x.reshape(-1)).reshape(x.shape)
+
+    def norm(r):
+        return jnp.sqrt(jnp.sum(r*r))
+
+    rhs = jnp.ones((4, 3))
+    _, info = sbp._solve(matvec, rhs, lambda r: r, norm, 1e-14, slabs, 2)
+    assert int(info['iterations']) == 2 and not bool(info['converged'])
+    x, info = sbp._solve(matvec, rhs, lambda r: r, norm, 1e-5, slabs, 50)
+    assert bool(info['converged']) and int(info['iterations']) <= size
+    assert float(norm(matvec(x) - rhs)) <= 1e-5*float(norm(rhs))
+
+
 def test_afc_action_has_a_jvp(runtime_module):
     import jax
     import jax.numpy as jnp

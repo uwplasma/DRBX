@@ -104,8 +104,9 @@ class PlanePool:
         try:
             self.shutdown()
         except RuntimeError as cleanup:
-            # The phase failure remains the primary error.
-            error.add_note(str(cleanup))
+            # The phase failure remains the primary error; add_note is Python 3.11+.
+            if hasattr(error, 'add_note'):
+                error.add_note(str(cleanup))
 
     def map(self, work, *iterables):
         """Keep one active unit per lane and return results in submission order."""
