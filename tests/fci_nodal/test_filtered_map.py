@@ -148,3 +148,35 @@ def test_adoption_matches_construction_both_ways(tmp_path, tagged_map):
         validate(exact_markers, filtered, recorded=filtered)
     with pytest.raises(ValueError, match="exact level-set planes"):
         validate({}, exact, recorded=exact)
+
+
+def test_sparse_fourier_zernike_position_and_analytic_jacobian():
+    import jax
+    import jax.numpy as jnp
+
+    modes, toroidal = (2, 0, -1, 1), (1, 0)
+    coefficients = np.zeros((3, len(modes), len(toroidal), 5), dtype=complex)
+    # Inadmissible dense slots have no basis function, even if nonzero.
+    for i, mode in enumerate(modes):
+        for degree in range(5):
+            if degree < abs(mode) or (degree - abs(mode)) % 2:
+                coefficients[:, i, :, degree] = 7 + 3j
+    coefficients[0, 1, 1, 0] = 2.
+    coefficients[0, 0, 0, 4] = .3
+    coefficients[1, 2, 1, 3] = -.4j
+    coefficients[2, 3, 1, 1] = .07j
+    period, theta0, eta0 = np.pi/2, .1, .17
+    chart = JaxMetricEvaluator(coefficients, modes, toroidal, period, theta0, eta0, 4, modes, toroidal)
+
+    def expected(q):
+        u, theta, eta = q
+        t = theta - theta0
+        radius = 2. + .3*(4*u**4 - 3*u**2)*jnp.cos(2*t + 4*(eta - eta0))
+        height = -.4*(3*u**3 - 2*u)*jnp.sin(t)
+        phi = eta - .07*u*jnp.sin(t)
+        return jnp.array([radius*jnp.cos(phi), radius*jnp.sin(phi), height])
+
+    points = jnp.array([[0., .3, .2], [.45, -.2, 1.1], [1., 2.1, .6]])
+    position, jacobian = jax.jit(JaxMetricEvaluator.position_and_jacobian)(chart, points)
+    np.testing.assert_allclose(position, jax.vmap(expected)(points), rtol=5e-14, atol=5e-14)
+    np.testing.assert_allclose(jacobian, jax.vmap(jax.jacfwd(expected))(points), rtol=5e-14, atol=5e-14)

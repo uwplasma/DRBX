@@ -161,7 +161,8 @@ def open_route(root, *, metric_cache, field_table, layout_builder, shared_polygo
 
     The layout builder is the package Zernike core-ring layout function. The shared
     polygon module is the staged polywall numerical module. A supplied
-    archive must match the continuous inputs, exact key and dense kernel.
+    archive must match the continuous inputs, exact key and dense kernel,
+    including the metric evaluator recorded in the polygon case.
     Prior ledgers carry the archived ray charges into the supplied budget.
     Spawned workers load the field table from field_table_path.
     """
@@ -172,18 +173,20 @@ def open_route(root, *, metric_cache, field_table, layout_builder, shared_polygo
     if options.workers > 1 and (field_table_path is None or sha256_file(field_table_path) != table_sha256):
         raise ValueError('Polygon trace workers need the same saved field table as the route')
     from ...evaluators.metric_evaluator import MetricEvaluator
-    from ...evaluators.jax_metric_evaluator import JaxMetricEvaluator
+    from ...evaluators import jax_metric_evaluator
 
     settings = options.numerical_options()
     settings['field_filter'] = field_table.spec.as_dict()
     with Path(metric_cache).open('rb') as stream:
         inputs = case_inputs(settings, table_sha256, sha256_stream(stream))
         inputs['plane_seeded_wall_flux_order'] = 8
+        inputs['metric_evaluator_sha256'] = sha256_file(jax_metric_evaluator.__file__)
         receipt = open_case_record(root, inputs)
         stream.seek(0)
         with np.load(stream, allow_pickle=False) as payload:
             metric = MetricEvaluator.from_cache_payload(payload, prefix='metric_evaluator_')
-    ev = Evaluator.from_objects(JaxMetricEvaluator.from_metric_evaluator(metric), field_table, options)
+    ev = Evaluator.from_objects(jax_metric_evaluator.JaxMetricEvaluator.from_metric_evaluator(metric),
+                                field_table, options)
     prior_ledgers = tuple(prior_ledgers)
     rays = RayCache(root, options, shared_polygon.trace, archive, prior_ledgers)
     context = _context(root, ev, options, layout_builder, shared_polygon, rays, prior_ledgers, log)

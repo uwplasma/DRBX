@@ -481,6 +481,26 @@ def test_polygon_root_matches_original_inputs_before_reuse(tmp_path, runtime_mod
         record.open_case_record(tmp_path, inputs)
 
 
+@pytest.mark.parametrize('old_digest', [None, 'old-evaluator'])
+def test_live_polygon_refuses_partial_checkpoints_from_other_evaluators(tmp_path, runtime_module, old_digest):
+    driver = runtime_module('operator_build.parallel.driver')
+    record = runtime_module('operator_build.parallel._case')
+    table = SimpleNamespace(archive_sha256='table', spec=SimpleNamespace(as_dict=lambda: {}))
+    options = runtime_module().PolygonBuildOptions()
+    metric = tmp_path/'metric'
+    metric.write_bytes(b'old-map-cache')
+    root = tmp_path/'route'
+    settings = dict(options.numerical_options(), field_filter={})
+    inputs = record.case_inputs(settings, table.archive_sha256, hashlib.sha256(metric.read_bytes()).hexdigest())
+    inputs['plane_seeded_wall_flux_order'] = 8
+    if old_digest is not None:
+        inputs['metric_evaluator_sha256'] = old_digest
+    record.open_case_record(root, inputs)
+    with pytest.raises(ValueError, match='root inputs differ for metric_evaluator_sha256'):
+        driver.open_route(root, metric_cache=metric, field_table=table, layout_builder=None,
+                          shared_polygon=None, options=options)
+
+
 def test_polygon_bisection_option_reaches_geometry(tmp_path, runtime_module):
     opts = runtime_module('options')
     geometry = runtime_module('geometry_build')

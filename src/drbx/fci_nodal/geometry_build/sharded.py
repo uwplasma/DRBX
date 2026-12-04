@@ -80,7 +80,7 @@ def build_identity(options,m):
             paths.append(path)
     code = Path(__file__).resolve().parent
     paths.extend(sorted(code.glob('*.py')))
-    for name in ('_hashing.py', 'evaluators/magnetic_field.py',
+    for name in ('_hashing.py', 'evaluators/magnetic_field.py', 'evaluators/jax_metric_evaluator.py',
                  'operators/parallel/geometry_io.py', 'operators/parallel/weights.py'):
         paths.append(code.parent / name)
     fields = asdict(options)
