@@ -67,6 +67,10 @@ def configure_jax_runtime(
 
     import jax
     jax.config.update("jax_enable_x64", resolved_precision == "float64")
+    # jax 0.5.0-0.6.0: with the persistent cache on, 10 fast-suite tests (neutral fluid,
+    # electromagnetic) get wrong numbers on CPU, even from an empty cache; with it off they pass.
+    if (0, 5) <= tuple(int(v) for v in jax.__version__.split(".")[:3]) < (0, 6, 1):
+        cache_dir = None
     if cache_dir is not None:
         from jax.experimental.compilation_cache import compilation_cache as compilation_cache
 
