@@ -16,6 +16,8 @@ Public pieces, each reusable on its own:
   inverter used by the phi inversion;
 - :func:`four_field_rk4_step` -- one classic RK4 step of the four-field blob
   RHS (``compute_4field_blob_rhs``), carrying the phi guess between stages;
+- :func:`jit_with_array_arguments` -- ``jax.jit`` that passes the arrays a
+  step closes over (geometry, stencils, solver data) as runtime arguments;
 - :func:`multi_mode_state` -- the seeded multi-mode initial state;
 - :func:`run_stellarator_turbulence` -- the full loop, returning a
   :class:`TurbulenceRun` with frames and particle/sheath-flux traces.
@@ -28,6 +30,7 @@ Used by ``tests/test_stellarator_turbulence.py`` and
 from __future__ import annotations
 
 import time
+from functools import partial
 from typing import Callable, NamedTuple
 
 import jax
@@ -76,6 +79,7 @@ __all__ = [
     "build_four_field_phi_solver",
     "four_field_rk4_step",
     "four_field_step_limit",
+    "jit_with_array_arguments",
     "multi_mode_state",
     "radial_dirichlet_face_bc",
     "radial_neumann_face_bc",
@@ -295,6 +299,32 @@ def four_field_step_limit(
     )
 
 
+def jit_with_array_arguments(fn, *example_args, min_size: int = 1024):
+    """``jax.jit(fn)`` with the floating-point arrays ``fn`` closes over passed as runtime arguments.
+
+    Plain ``jax.jit`` compiles the arrays a closure captures (geometry, metric
+    and solver data) into the program as constants: 19 M characters of HLO
+    for the four-field step at 24x32x16. Tracing once with ``example_args``
+    and evaluating that jaxpr under ``jax.jit`` makes the floating-point ones
+    with at least ``min_size`` entries arguments instead. Returns a
+    ``functools.partial`` of the jitted function over those arrays.
+    """
+
+    closed, out_shape = jax.make_jaxpr(fn, return_shape=True)(*example_args)
+    out_tree = jax.tree.structure(out_shape)
+    # Integer and boolean tables (stencil indices, masks) stay constants:
+    # passing them as arguments made the CPU step 1.6x slower at 24x32x16.
+    hoist = [jnp.issubdtype(jnp.result_type(c), jnp.floating) and jnp.size(c) >= min_size for c in closed.consts]
+    hoisted = [c for c, h in zip(closed.consts, hoist) if h]
+
+    def evaluate(values, *args):
+        values = iter(values)
+        consts = [next(values) if h else c for c, h in zip(closed.consts, hoist)]
+        return jax.tree.unflatten(out_tree, jax.core.eval_jaxpr(closed.jaxpr, consts, *jax.tree.leaves(args)))
+
+    return partial(jax.jit(evaluate), hoisted)
+
+
 def apply_sheath_sink(
     state: Fci4FieldState,
     geometry: FciGeometry3D,
@@ -453,9 +483,11 @@ def run_stellarator_turbulence(geometry: FciGeometry3D, *, steps: int, dt: float
 
     # One compiled chunk of up to frame_stride steps at a traced dt; between
     # chunks the host checks the step count, caps dt at the explicit limit,
-    # records a frame and prints progress.
-    chunk = jax.jit(lambda current, guess, count, step_dt: advance_checked(
-        lambda s, p: step(s, p, step_dt), current, guess, count))
+    # records a frame and prints progress. The arrays the step closes over are
+    # passed as arguments, not compiled in as constants.
+    chunk = jit_with_array_arguments(
+        lambda current, guess, count, step_dt: advance_checked(lambda s, p: step(s, p, step_dt), current, guess, count),
+        state, phi_guess, jnp.asarray(frame_stride), jnp.asarray(dt, dtype=jnp.float64))
     step_limit = jax.jit(lambda current, guess: four_field_step_limit(
         current, guess, geometry=geometry, parameters=parameters, stencil_builder=stencil_builder,
         boundary_conditions=boundary_conditions))

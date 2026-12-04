@@ -83,3 +83,21 @@ def test_driver_caps_dt_at_the_explicit_limit(capsys) -> None:
     run = run_stellarator_turbulence(build_rotating_ellipse_geometry((6, 8, 4)), steps=3, dt=0.5, seed=1)
     assert "RK4 limits: parallel electron wave" in capsys.readouterr().out
     assert 0.0 < run.times[-1] < 0.5 and np.all(np.isfinite(run.density_frames))
+
+
+def test_jit_with_array_arguments_matches_jit_without_constants() -> None:
+    """Closed-over arrays become arguments of the compiled step; results match jax.jit."""
+
+    from drbx.native.stellarator_turbulence import jit_with_array_arguments
+
+    table = jax.numpy.asarray(np.linspace(0.0, 1.0, 4096))
+    fn = lambda x, y: (jax.numpy.sin(table) * x + table * y, table * y)  # noqa: E731
+    x, y = jax.numpy.ones(4096), jax.numpy.full(4096, 2.0)
+    hoisted = jit_with_array_arguments(fn, x, y)
+    for got, want in zip(hoisted(x, y), jax.jit(fn)(x, y)):
+        np.testing.assert_array_equal(np.asarray(got), np.asarray(want))
+    # The table is a runtime argument. jax 0.12 also lifts closure constants out
+    # of the HLO itself, so check the argument list rather than the HLO size.
+    (hoisted_arrays,) = hoisted.args
+    assert len(hoisted_arrays) == 1
+    np.testing.assert_array_equal(np.asarray(hoisted_arrays[0]), np.asarray(table))
