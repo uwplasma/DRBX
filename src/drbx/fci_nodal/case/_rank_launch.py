@@ -285,16 +285,12 @@ def launch_rank_run(options, out, inputs, settings, *, checksums):
     (out/'ranks').mkdir()
     payloads = []
     for owner in range(parts):
-        directory_q = q.root.parent/construction['owners'][owner]['directory']
-        mass = {}
-        for plane in q.planes(owner):
-            for name in ('wall_credited_parallel_mass.npy','MB_V.npy'):
-                path = str((directory_q/f'plane_{plane:05d}'/name).resolve())
-                if path not in checksums:
-                    raise ValueError(f'Missing verified mass leaf: {path}')
-                mass[path] = checksums[path]
+        # A rank reads mass, stiffness and wall-hit leaves from its owner store;
+        # hand it every receipt checksum there, so a leaf outside the receipt fails.
+        store = f"{(q.root.parent/construction['owners'][owner]['directory']).resolve()}{os.sep}"
+        leaves = {path:sha for path,sha in checksums.items() if path.startswith(store)}
         context = dict(owner=owner,owner_count=parts,edges=p.edges[owner:owner+2], indexed=indexed,
-                       catalogs=catalogs,mass=mass,routes=routes)
+                       catalogs=catalogs,leaves=leaves,routes=routes)
         payloads.append((options,out,inputs,context))
     if scheduler is None:
         seconds = _team(directory,payloads,env,timeout)

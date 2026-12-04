@@ -128,7 +128,7 @@ def run(options, out, inputs, *, rank=None):
     if max_steps is not None and max_steps < 0:
         raise ValueError("max_steps must be nonnegative")
     q = OwnerParallelInputs(inputs["owner_parallel_construction"], meta, construction, p,
-                     checksums=None if rank is None else rank["mass"])
+                     checksums=None if rank is None else rank["leaves"])
     wall = inputs["wall_data"]
     if tuple(read_json(wall/"manifest.json")["edges"]) != p.edges:
         raise ValueError("Wall and P owner edges differ")

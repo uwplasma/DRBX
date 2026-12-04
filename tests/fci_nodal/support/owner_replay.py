@@ -25,10 +25,10 @@ def observe_case_worker():
     nodes = None
     step_number = 0
 
-    def observe_actions(resolution, *, switches):
+    def observe_actions(resolution, *, switches, **options):
         nonlocal nodes
         nodes = resolution.q.nodes
-        raw,force,project = actions(resolution,switches=switches)
+        raw,force,project = actions(resolution,switches=switches,**options)
         def observed_raw(state,wall):
             result,aux = raw(state,wall)
             for key in ('psi','A','current'):

@@ -100,10 +100,10 @@ def observe_owner_worker():
     resolution = None
     step_number = 0
 
-    def bind(owner_resolution, *, switches):
+    def bind(owner_resolution, *, switches, **options):
         nonlocal resolution
         resolution = owner_resolution
-        return actions(resolution,switches=switches)
+        return actions(resolution,switches=switches,**options)
 
     def observe(*args, **kwargs):
         nonlocal step_number
