@@ -1,4 +1,4 @@
-# FCI nodal manufactured solutions
+# FCI nodal manufactured solutions and physical runs
 
 `drbx.fci_nodal` builds and evolves electromagnetic drift-reduced Braginskii
 manufactured solutions (MMS) on an HSX vessel. The perpendicular operators
@@ -210,14 +210,52 @@ Scheduler argument dispatch, rank identity and deck routing have data-free
 coverage. The opt-in resolution 16 scheduler comparison uses a local task command.
 Live scheduler-mode runs and cross-host comparisons are pending.
 
+## Physical runs
+
+A `[physical]` table replaces the manufactured run with an initial-value run
+from a seeded state, `examples/inputs/fci_nodal_blob.toml`. `drbx run`
+advances it with the manufactured run's SSPRK3 owner step, AFC limiter,
+polarization and Ampère solves and wall laws, without sources. The time step is
+0.9 of the AFC positivity bound. Give `steps` or `end_time`.
+
+The seed for (n, Te, Ti) is `background + amplitude * exp(-r**2 / width**2)`,
+where r is the distance to `center = [u, theta]` on the logical disk
+x = u cos(theta), y = u sin(theta), and u = 1 is the wall. Flows, the canonical
+electron momentum and the vorticity start at zero. The seed is uniform in
+eta, so it is a filament along the toroidal planes, not along the field: it
+starts with parallel gradients that sound waves and parallel conduction
+remove. The background is also the exterior state of the perpendicular wall
+flux. With `floating_wall`, ions leave at the sound speed or faster, the
+wall carries no current and the wall potential is the floating value.
+
+`[physics]` sets tau, mu, rho_star, beta_hat (Ampère's law), nu (parallel
+resistivity) and the parallel (`chi`) and perpendicular (`D`) diffusion
+coefficients of (n, Te, Ti, Vi, Ve, vorticity). The defaults are the
+manufactured-case values, and the manufactured run requires them.
+`conducting_wall` is linearized about n = Te = Ti = 1 with tau = 1 and
+mu = 1836, so a physical run with it requires those values. A built case
+serves any coefficients: tau and mu replace the values recorded in the parallel
+products, which enter no stored row. A change reruns only the wall data stage.
+
+The run writes the final state to `physical_run/attempt-*/owners/` and
+`result.json` with the time, step count, time step, wall time per step,
+the particle content (the Hp-weighted sum of n) after each step and the
+iterations of each polarization and Ampère solve. Runs use the local launch,
+on CPU with any owner count or on one GPU with one owner.
+
+The physical model still lacks sheath heat transmission (the floating wall
+removes no gamma n T c_s heat flux), Spitzer–Härm conduction (chi is
+constant), implicit parallel conduction (the explicit bound sets the step),
+neutrals and recycling, sources, and magnetic flutter.
+
 ## Not supported
 
-This backend runs manufactured solutions only. The following workflows are
-outside its interface.
+The following workflows are outside this backend's interface.
 
-- Physical initial states and physical time evolution, including restart,
-  checkpoints and snapshots. Setting `fci_nodal.initial_state` reports
-  the missing physical-state loader and layout validation.
+- Loading an initial state from a file. Setting `fci_nodal.initial_state`
+  reports the missing physical-state loader and layout validation.
+- Restart, checkpoints and snapshots of physical runs.
+- Physical runs with per-owner processes or a scheduler launch.
 - A physical sheath wall model with current closure.
 - Implicit–explicit (IMEX) time stepping.
 - Coupled neutral transport and recycling.

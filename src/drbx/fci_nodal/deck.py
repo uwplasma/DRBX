@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import json
-from .options import FIELD_PROFILE_NAMES, WALL_LAW_NAMES, validate_face_record_chunk, validate_mms_device
-from dataclasses import asdict, dataclass
+from .options import (FIELD_PROFILE_NAMES, FLOATING_WALL, WALL_LAW_NAMES, RuntimeOptions,
+                      validate_face_record_chunk, validate_mms_device)
+from dataclasses import asdict, dataclass, field, fields, make_dataclass
 from math import isfinite
 from pathlib import Path
 
@@ -91,9 +92,37 @@ class MmsConfig:
             raise ValueError("[mms] run_timeout_seconds must be positive and finite")
 
 
+PHYSICS = ("tau", "mu", "rho_star", "beta_hat", "nu", "chi", "D")
+PhysicsConfig = make_dataclass("PhysicsConfig", [(f.name, f.type, field(default=f.default))
+                               for f in fields(RuntimeOptions) if f.name in PHYSICS], frozen=True)
+
+
+@dataclass(frozen=True)
+class PhysicalConfig:
+    center: tuple[float, float]
+    width: float
+    amplitude: tuple[float, float, float] = (.5, 0., 0.)
+    background: tuple[float, float, float] = (1., 1., 1.)
+    steps: int | None = None
+    end_time: float | None = None
+    wall_law: str = FLOATING_WALL
+    device: str = "cpu"
+
+    def __post_init__(self):
+        if (self.steps is None) == (self.end_time is None):
+            raise ValueError("[physical] needs exactly one of steps and end_time")
+        if not (self.steps is None or self.steps > 0) or not (self.end_time is None or self.end_time > 0) or not self.width > 0:
+            raise ValueError("[physical] steps, end_time and width must be positive")
+        if min(b + min(a, 0.) for a, b in zip(self.amplitude, self.background)) <= 0:
+            raise ValueError("[physical] density and temperatures must stay positive")
+        if self.wall_law not in WALL_LAW_NAMES:
+            raise ValueError("[physical] wall_law must be conducting_wall or floating_wall")
+        validate_mms_device(self.device, "local")
+
+
 def tables():
-    return {"fci_nodal": NodalConfig, "geometry": GeometryConfig,
-            "field_filter": FieldFilterConfig, "parallel": ParallelConfig, "mms": MmsConfig}
+    return {"fci_nodal": NodalConfig, "geometry": GeometryConfig, "field_filter": FieldFilterConfig,
+            "parallel": ParallelConfig, "mms": MmsConfig, "physics": PhysicsConfig, "physical": PhysicalConfig}
 
 
 def resolve_case_options(config):
@@ -102,7 +131,7 @@ def resolve_case_options(config):
     from .operator_build.parallel import ParallelBuildOptions
     from .case import CaseOptions
     from .case._rank_launch import scheduler_options
-    from .options import MetricOptions, PolygonBuildOptions, RuntimeOptions
+    from .options import MetricOptions, PolygonBuildOptions
     from .evaluators.eta_filtered_field import EtaFilterSpec
 
     run, geometry = config["fci_nodal"], config["geometry"]
@@ -138,7 +167,8 @@ def resolve_case_options(config):
                      n_eta=run.resolution, makegrid_currents=metric.makegrid_currents,
                      bfield_toroidal=metric.bfield_toroidal, eta_filter=spec, table_grid=field.table_grid,
                      map_periods=run.field_periods, covered_periods=run.field_periods)
-    runtime = RuntimeOptions(**layout, owner_count=run.owners, cpu_device_count=run.owners)
+    runtime = RuntimeOptions(**layout, owner_count=run.owners, cpu_device_count=run.owners,
+                             **asdict(config["physics"]))
     options = CaseOptions(metric=metric, polygon=polygon, geometry=partitioned,
                           parallel=q, perpendicular=p, runtime=runtime, owners=run.owners,
                           stage_threads=run.threads)
@@ -218,6 +248,11 @@ def run(config, say):
     if not (case_dir / "owner_inputs" / "receipt.json").is_file():
         raise ValueError(f"No published case at {case_dir}. Run drbx build with this deck first.")
     _check_publication(case_dir, options)
+    if physical := config.get("physical"):
+        result = run_mms(case_dir, dict(runtime=options.runtime, physical=asdict(physical), device=physical.device),
+                         stage_threads=options.stage_threads)
+        say(f"advanced {result['steps']} steps to t={result['time']:.6g} in {case_dir / 'physical_run'}")
+        return
     mms = config["mms"]
     run_options = dict(runtime=options.runtime, field_profile=mms.field_profile, wall_law=mms.wall_law,
                        max_steps=mms.max_steps, stop_after_first=mms.stop_after_first,

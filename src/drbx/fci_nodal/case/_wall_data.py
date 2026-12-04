@@ -8,11 +8,11 @@ from scipy import sparse
 
 from ._owner_inputs import OwnerParallelInputs, field_manifest, validate_inputs
 from ._receipts import write_json
+from ..options import MMS_CHI, MMS_D
 
 
-# Locked coefficients used by the coupled loader and gathered wall producer.
-CHI = np.array([.01, 400., 11., 5.6, 180., .06])
-D = np.array([1., 1.2, 1.4, 0., 0., .8]) * 1e-5
+# Coefficients of the manufactured preparation and of the (unused at run time) Khit rows.
+CHI, D = np.array(MMS_CHI), np.array(MMS_D)
 
 
 def _canonical_columns(matrix, planes, width, total):

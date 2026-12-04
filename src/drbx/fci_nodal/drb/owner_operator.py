@@ -122,16 +122,17 @@ def owner_actions(resolution, *, switches, face_record_chunk=None, optimistic_re
 
     raw_ex, force_ex = jax.jit(evaluate), jax.jit(forced)
     project_ex = jax.jit(walls.compatible_state)
-    args = (plan,q.arrays()[:-1])
+    q_arrays = q.arrays()[:-1]
     active = (resolution.node_active,resolution.hit_active)
 
-    def raw(U,wall):
-        return raw_ex(U,*args,wall,*active)
+    # A caller may pass a plan with other coefficient leaves, for example to differentiate the step.
+    def raw(U,wall,plan=plan):
+        return raw_ex(U,plan,q_arrays,wall,*active)
 
-    def force(U,stage):
-        return force_ex(U,*args,stage,*active)
+    def force(U,stage,plan=plan):
+        return force_ex(U,plan,q_arrays,stage,*active)
 
-    def project(U,stage):
+    def project(U,stage,plan=plan):
         return project_ex(U,plan,stage.wall)
 
     return raw,force,project
