@@ -179,6 +179,19 @@ def _reduce(summaries,cache_chunk):
     return caps,counts,operators,blocks,width
 
 
+def _owner_column_indices(columns, node_count, sorted_global):
+    """Translate a window of global CSR columns into the owner's sorted layout."""
+    if sorted_global is None:
+        # A single owner stores every node in its original global position.
+        if np.any(columns < 0) or np.any(columns >= node_count):
+            raise ValueError('Missing owner halo column')
+        return columns
+    positions = np.searchsorted(sorted_global, columns).astype(np.int32)
+    if np.any(positions >= len(sorted_global)) or not np.array_equal(sorted_global[positions], columns):
+        raise ValueError('Missing owner halo column')
+    return positions
+
+
 def _write_owner(product,raw,all_raw,owner,edges,reduction,summary,n,params):
     """Padded v3 owner descriptor, using bounded indexed parallel assembly's canonical halo permutations."""
     caps,_,ops,nb,w=reduction
@@ -215,22 +228,26 @@ def _write_owner(product,raw,all_raw,owner,edges,reduction,summary,n,params):
         spec=ops[name];rows=caps[kind];cols=caps['nodes']
         delta,width=spec['delta'],spec['width']
         ext=cols+len(delta)*width
-        global_ids=n+np.arange(ext,dtype=np.int64)
-        global_ids[:stop-start]=np.arange(start,stop)
         send=allocate(name+'_3',(len(delta),width),np.int32,True)
         valid=allocate(name+'_4',(len(delta),width),bool,True)
-        for k,d in enumerate(delta):
-            sender=(owner-d)%parts;src=raw/f'{name}_request_{sender}.npy'
-            if src.is_file():
-                rr=read(src);global_ids[cols+k*width:cols+k*width+len(rr)]=rr
-            receiver=(owner+d)%parts;dest=all_raw[receiver]/f'{name}_request_{owner}.npy'
-            if dest.is_file():
-                rr=read(dest);send[k,:len(rr)]=rr-start;valid[k,:len(rr)]=True
         order=allocate(name+'_5',(ext,),np.int32,True)
         inverse=allocate(name+'_6',(ext,),np.int32,True)
-        order[:]=np.argsort(global_ids,kind='stable')
-        inverse[order]=np.arange(ext,dtype=np.int32)
-        sorted_global=global_ids[order]
+        sorted_global = None
+        if parts == 1:
+            order[:] = inverse[:] = np.arange(ext, dtype=np.int32)
+        else:
+            global_ids=n+np.arange(ext,dtype=np.int64)
+            global_ids[:stop-start]=np.arange(start,stop)
+            for k,d in enumerate(delta):
+                sender=(owner-d)%parts;src=raw/f'{name}_request_{sender}.npy'
+                if src.is_file():
+                    rr=read(src);global_ids[cols+k*width:cols+k*width+len(rr)]=rr
+                receiver=(owner+d)%parts;dest=all_raw[receiver]/f'{name}_request_{owner}.npy'
+                if dest.is_file():
+                    rr=read(dest);send[k,:len(rr)]=rr-start;valid[k,:len(rr)]=True
+            order[:]=np.argsort(global_ids,kind='stable')
+            inverse[order]=np.arange(ext,dtype=np.int32)
+            sorted_global=global_ids[order]
         old_data=mapbin(raw/name/'data.bin',np.float64)
         old_cols=mapbin(raw/name/'indices.bin',np.int32)
         old_ptr=mapbin(raw/name/'indptr.bin')
@@ -243,9 +260,7 @@ def _write_owner(product,raw,all_raw,owner,edges,reduction,summary,n,params):
         for lo in range(0,nnz,SOURCE_WINDOW):
             hi=min(lo+SOURCE_WINDOW,nnz)
             columns=old_cols[lo:hi]
-            ci=np.searchsorted(sorted_global,columns).astype(np.int32)
-            if np.any(ci>=ext) or not np.array_equal(sorted_global[ci],columns):
-                raise ValueError('Missing owner halo column')
+            ci = _owner_column_indices(columns, n, sorted_global)
             data[lo:hi]=old_data[lo:hi];idx[lo:hi]=ci
         ptr[:len(old_ptr)]=old_ptr
         values=[data,idx,ptr,send,valid,order,inverse]

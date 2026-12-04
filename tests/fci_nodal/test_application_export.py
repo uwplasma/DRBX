@@ -9,7 +9,7 @@ from scipy import sparse
 
 from drbx.fci_nodal.geometry_build import parallel_geometry_reader as frames
 from drbx.fci_nodal.geometry_build.storage import FrameWriter
-from drbx.fci_nodal.operator_build.parallel import application_routes as routes
+from drbx.fci_nodal.operator_build.parallel import application, application_routes as routes
 from drbx.fci_nodal.operator_build.parallel import indexed_input
 
 
@@ -41,6 +41,16 @@ def test_transpose_windows_preserve_route_order(tmp_path, monkeypatch, empty):
             monkeypatch.setattr(routes, 'MAX_NNZ', 2)
             with pytest.raises(MemoryError, match='transpose window'):
                 transposed.read(begin, begin+routes.ROW_WINDOW, end)
+
+
+def test_owner_column_indices_preserve_order_duplicates_and_bounds():
+    columns = np.array([4, 2, 4, 0], dtype=np.int32)
+    np.testing.assert_array_equal(application._owner_column_indices(columns, 5, None), columns)
+    halo = np.array([0, 2, 4, 5], dtype=np.int64)
+    np.testing.assert_array_equal(application._owner_column_indices(columns, 6, halo), [2, 1, 2, 0])
+    for invalid, layout in [(-1, None), (6, None), (1, halo), (6, halo)]:
+        with pytest.raises(ValueError, match='Missing owner halo column'):
+            application._owner_column_indices(np.array([invalid], dtype=np.int32), 6, layout)
 
 
 def test_column_requests_exclude_local_columns(tmp_path, monkeypatch):
