@@ -243,6 +243,15 @@ the particle content (the Hp-weighted sum of n) after each step and the
 iterations of each polarization and Ampère solve. Runs use the local launch,
 on CPU with any owner count or on one GPU with one owner.
 
+With `history_every = k`, the run saves each owner's node ids and state, with
+the time and step, to `history/step-<step>/` in the run attempt every k steps.
+Each entry is written under a hidden name and renamed when complete, so a
+listed entry is whole. Set `restart` to such a folder to continue from it;
+`steps` and `end_time` remain totals. The step uses no time-dependent data
+and the saved state is the float64 state itself, so a restarted run ends
+with the same bits as an uninterrupted one. The coefficients and wall law
+of the restarted run are taken from its own deck.
+
 The physical model still lacks sheath heat transmission (the floating wall
 removes no gamma n T c_s heat flux), Spitzer–Härm conduction (chi is
 constant), implicit parallel conduction (the explicit bound sets the step),
@@ -254,7 +263,6 @@ The following workflows are outside this backend's interface.
 
 - Loading an initial state from a file. Setting `fci_nodal.initial_state`
   reports the missing physical-state loader and layout validation.
-- Restart, checkpoints and snapshots of physical runs.
 - Physical runs with per-owner processes or a scheduler launch.
 - A physical sheath wall model with current closure.
 - Implicit–explicit (IMEX) time stepping.
