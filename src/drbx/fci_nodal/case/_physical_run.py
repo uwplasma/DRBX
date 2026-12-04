@@ -76,6 +76,7 @@ def setup(options, inputs):
 
 
 def run(options, out, inputs):
+    """Advance the seeded state; write the final owner state and result.json to out."""
     import jax
     import jax.numpy as jnp
     import numpy as np
