@@ -9,14 +9,11 @@ def test_supported_operator_options(runtime_module):
 
     options = RuntimeOptions()
     assert (options.tau, options.mu) == (1., 1836.)
+    assert (replace(options, tau=2.).tau, replace(options, mu=400.).mu) == (2., 400.)
 
-    for name, alternatives in {
-        'tau': (0.,),
-        'mu': (1.,),
-    }.items():
-        for value in alternatives:
-            with pytest.raises(ValueError, match='Supported model parameters require tau=1 and mu=1836'):
-                replace(options, **{name: value})
+    for name in ('tau', 'mu', 'rho_star', 'beta_hat'):
+        with pytest.raises(ValueError, match='must be positive'):
+            replace(options, **{name: 0.})
 
 
 def test_ssprk3_scalar_third_order(runtime_module):
