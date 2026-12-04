@@ -97,3 +97,27 @@ def test_blob_drifts_towards_weaker_field(blob_case):
 
     steps = 20
     assert field_seen(advance(blob_case, u, steps), advance(blob_case, background, steps)) < field_seen(u, background)
+
+
+def test_restart_continues_bit_for_bit(blob_case, tmp_path):
+    import numpy as np
+
+    from drbx.fci_nodal.case._physical_run import run
+    from drbx.fci_nodal.case._receipts import receipt_products, stage_receipt
+    from drbx.fci_nodal.options import RuntimeOptions
+
+    case = Path(os.environ["DRBX_FCI_NODAL_REFERENCE_CASE"])
+    inputs = {role: path for name in ("owner_inputs", "wall_data")
+              for role, path in receipt_products(stage_receipt(case, name)[0]).items()}
+
+    def advance_run(name, **settings):
+        out = tmp_path/name
+        out.mkdir()
+        run(dict(runtime=RuntimeOptions(), physical=dict(PHYSICAL, **settings)), out, inputs)
+        return out
+
+    whole = advance_run("whole", steps=4)
+    half = advance_run("half", steps=2, history_every=2)
+    resumed = advance_run("resumed", steps=4, restart=half/"history"/"step-00000002")
+    for name in ("node_ids.npy", "nodal_state.npy"):
+        np.testing.assert_array_equal(np.load(whole/"owners/owner0000"/name), np.load(resumed/"owners/owner0000"/name))

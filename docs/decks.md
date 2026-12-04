@@ -435,6 +435,8 @@ The examples are `examples/inputs/fci_nodal_mms.toml` and `examples/inputs/fci_n
 | `physical.end_time` | `float | None` | `None` | Final normalized time; the last step is shortened to reach it. |
 | `physical.wall_law` | `str` | `'floating_wall'` | `floating_wall`, or `conducting_wall` with the default tau, mu and background. |
 | `physical.device` | `str` | `'cpu'` | `cpu`, or `gpu` for one owner on the first visible GPU. |
+| `physical.history_every` | `int | None` | `None` | Save the state, time and step every this many steps under `history/step-<step>/` in the run attempt. |
+| `physical.restart` | `Path | None` | `None` | A saved `history/step-<step>` folder to continue from; `steps` and `end_time` stay totals. |
 
 With scheduler launch, run the driver outside a scheduler step on the host where
 task 0 will run. The command starts exactly one task per owner, forwards the

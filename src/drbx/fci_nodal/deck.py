@@ -107,6 +107,8 @@ class PhysicalConfig:
     end_time: float | None = None
     wall_law: str = FLOATING_WALL
     device: str = "cpu"
+    history_every: int | None = None
+    restart: Path | None = None
 
     def __post_init__(self):
         if (self.steps is None) == (self.end_time is None):
@@ -118,6 +120,10 @@ class PhysicalConfig:
         if self.wall_law not in WALL_LAW_NAMES:
             raise ValueError("[physical] wall_law must be conducting_wall or floating_wall")
         validate_mms_device(self.device, "local")
+        if not (self.history_every is None or self.history_every > 0):
+            raise ValueError("[physical] history_every must be positive")
+        if self.restart is not None and not (self.restart/"step.json").is_file():
+            raise ValueError(f"[physical] restart needs a saved history step, got {self.restart}")
 
 
 def tables():

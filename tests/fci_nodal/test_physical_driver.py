@@ -60,3 +60,33 @@ def test_blob_is_a_gaussian_on_the_logical_disk():
     expected = np.exp(-((x - .5)**2 + y**2)/.01)
     np.testing.assert_allclose(state[:, :3], [1., 2., 3.] + np.outer(expected, [.5, .2, 0.]), rtol=0, atol=1e-6)
     assert state.shape == (len(coords), 6) and not state[:, 3:].any()
+
+
+def test_saved_step_restores_the_owner_state_bit_for_bit(tmp_path):
+    import jax
+    from types import SimpleNamespace
+    from jax.sharding import Mesh
+
+    from drbx.fci_nodal.case._physical_run import load_step, save_step
+    from drbx.fci_nodal.operators.parallel.owner_products import LocalLayout
+
+    nodes = LocalLayout(5, 6, 1, {0: np.array([0, 1, 2, 3, 4, -1], dtype=np.int32)})
+    mesh = Mesh(np.asarray(jax.devices("cpu")[:1]), ("records",))
+    resolution = SimpleNamespace(q=SimpleNamespace(nodes=nodes, mesh=mesh))
+    neutral = np.array([1., 1., 1., 0., 0., 0.])
+    state = nodes.put({0: np.random.default_rng(0).random((5, 6))}, mesh, neutral)
+    folder = tmp_path/"history"/"step-00000007"
+    save_step(folder, resolution, state, step=7, time=.1 + .2)
+    assert sorted(p.name for p in folder.parent.iterdir()) == ["step-00000007"]
+    restored, time, step = load_step(folder, resolution, neutral)
+    assert (time, step) == (.1 + .2, 7)
+    np.testing.assert_array_equal(np.asarray(restored), np.asarray(state))
+
+
+@pytest.mark.parametrize("extra, error", [
+    ("history_every = 0\n", "history_every must be positive"),
+    ('restart = "missing"\n', "restart needs a saved history step"),
+])
+def test_deck_rejects_invalid_history_settings(tmp_path, extra, error):
+    with pytest.raises(ValueError, match=error):
+        load_deck(write_deck(tmp_path, tables=PHYSICAL + extra))
