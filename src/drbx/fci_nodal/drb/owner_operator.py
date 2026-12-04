@@ -46,7 +46,7 @@ def owner_actions(resolution, *, switches, face_record_chunk=None, optimistic_re
         u = U.reshape(*shape,6)
         return sbp.ampere_owner(
             ctx.laplacian,ctx.factors,slabs,u[...,0],u[...,3],u[...,4],beta=beta,mu=mu,
-            rtol=opts.phi_rtol,c_kappa=opts.laplacian_c_kappa,
+            rtol=opts.phi_rtol,maxit=opts.phi_maxit,c_kappa=opts.laplacian_c_kappa,
             source=None if source is None else source.reshape(shape))
 
     def ampere_flat(ctx,U,source,beta):
@@ -68,7 +68,7 @@ def owner_actions(resolution, *, switches, face_record_chunk=None, optimistic_re
             return _sparse_local(maps.K,K,x.reshape(-1,1)).reshape(shape)
         psi,info = sbp.strong_psi_owner(u[...,5],H.reshape(shape),datum,
             None if sigma is None else sigma.reshape(shape),ctx.factors,slabs,
-            rho_star=rho,rtol=opts.phi_rtol,positive=positive,project=project,lift=lift)
+            rho_star=rho,rtol=opts.phi_rtol,maxit=opts.phi_maxit,positive=positive,project=project,lift=lift)
         phi = psi-tau*u[...,0]*u[...,2]
         br = rho*sbp.sbp_bracket_owner(ctx.nodal,phi,u,SatBoundaryData((own.reshape(-1,N,6),)),
                                       1.,slabs,opts.bracket_c_kappa)
