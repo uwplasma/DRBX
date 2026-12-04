@@ -50,7 +50,7 @@ def load_owner_parallel(path,options,*,devices=None):
     expected = dict(resolution=md['N'],symmetry=md['symmetry'],field_periods=md['field_periods'])
     if any(getattr(options,k) not in (None,v) for k,v in expected.items()):
         raise ValueError('Owner product layout differs from runtime options')
-    if tuple(md['params'])!=(options.tau,options.mu) or md['face_quadrature_degree']!=MOMENT_REDUCED_FACE_QUADRATURE_DEGREE:
+    if md['face_quadrature_degree']!=MOMENT_REDUCED_FACE_QUADRATURE_DEGREE:
         raise ValueError('Owner product parameters differ from supported operator settings')
     devices=jax.devices('cpu') if devices is None else devices
     options.check_cpu_device_capacity(len(devices))
@@ -151,10 +151,13 @@ def load_owner_parallel(path,options,*,devices=None):
 
     rt=OwnedRuntime()
     rt.mesh=mesh
-    rt.params=tuple(md['params'])
+    rt.params=(options.tau,options.mu)
     rt.rhs_chunk=md['rhs_chunk']
     rt.cache_chunk=md['cache_chunk']
     rt.structure=md['structure']
+    # tau and mu are carried by the products but enter no stored row; the run's values replace them.
+    scalars=md['tree']['items']['p']['items']
+    scalars['tau']['value'],scalars['mu_model']['value']=options.tau,options.mu
     rt.__dict__.update(decode(md['tree']))
     for key,desc in md['layouts'].items():
         ids={p:np.asarray(read(desc['files'][str(p)])) for p,_ in local}

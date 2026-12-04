@@ -26,12 +26,14 @@ PREDECESSORS = {
     "wall_data": ("owner_inputs",),
     "mms_prepare": ("owner_inputs", "wall_data"),
     "mms_run": ("owner_inputs", "wall_data", "mms_prepare"),
+    "physical_run": ("owner_inputs", "wall_data"),
 }
 OWNER_STAGES = (
     "owner_inputs",
     "wall_data",
     "mms_prepare",
     "mms_run",
+    "physical_run",
 )
 BACKEND_ROOT = Path(__file__).resolve().parents[1]
 # Geometry also imports these sources in its spawned workers.

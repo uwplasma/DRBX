@@ -145,10 +145,10 @@ def load_owner_resolution(*, layout, owner_p, q_products, wall_cache, wall_const
         graph = load_owner_limiter_graph(wall_cache, mesh, nodes, K)
     def rep(a):
         return replicate(mesh,a) if rank_mode else jax.device_put(np.asarray(a), replica)
-    par = NodalPerpendicularParams(rep(.00045), rep(options.tau), rep(np.asarray([1,1.2,1.4,0,0,.8])*1e-5))
+    par = NodalPerpendicularParams(rep(options.rho_star), rep(options.tau), rep(np.asarray(options.D)))
     plan = Plan(_put_plans(plans,mesh), par, q.p, q.B, q.BT, q.LN, q.LD, None,
-                rep([.01,400.,11.,5.6,180.,.06]), nodes.put(mass_ratio,mesh,1),
-                nodes.put(dirichlet_ratio,mesh,1), rep(.0027), rep(19.29), opts, q.params,
+                rep(np.asarray(options.chi)), nodes.put(mass_ratio,mesh,1),
+                nodes.put(dirichlet_ratio,mesh,1), rep(options.nu), rep(options.beta_hat), opts, q.params,
                 wall_ops=wall, afc=graph, runtime_options=options)
     def active(rows):
         return rows.put({i:v>=0 for i,v in rows.ids_by_owner.items()},mesh)

@@ -103,7 +103,7 @@ def _settings(name, *, stage_threads=2, host_cpu_devices=1, device="cpu"):
         "CUDA_VISIBLE_DEVICES": "",
         "XLA_FLAGS": f"--xla_force_host_platform_device_count={host_cpu_devices}",
     }
-    if name == "mms_run" and device == "gpu":
+    if name in ("mms_run", "physical_run") and device == "gpu":
         settings.update(JAX_PLATFORMS="cuda,cpu", XLA_PYTHON_CLIENT_PREALLOCATE="false")
         settings.pop("CUDA_VISIBLE_DEVICES")
     return settings
@@ -236,8 +236,12 @@ def _run_owner_mms(case, mms_options, *, stage_threads, controls):
         raise ValueError("Runtime and published owner counts differ")
     if requested.cpu_device_count not in (1, parts):
         raise ValueError("Runtime cpu_device_count must be 1 or match the published owner count")
+    physical = "physical" in mms_options
+    if not physical:
+        requested.check_manufactured()
     runtime = replace(requested,owner_count=parts,cpu_device_count=parts)
     mms_options = dict(mms_options,runtime=runtime)
+    scientific = dict(mms_options,runtime=asdict(runtime))
     inputs = receipt_products(initial[0])
     checksums = dict(initial[0]["output_files"])
 
@@ -256,13 +260,16 @@ def _run_owner_mms(case, mms_options, *, stage_threads, controls):
     wall = run_stage("wall_data",{"runtime":asdict(runtime)},runtime,("wall_data",),(initial,))
     inputs.update(receipt_products(wall[0]))
     checksums.update(wall[0]["output_files"])
+    if physical:
+        run = run_stage("physical_run",scientific,mms_options,("owner_state","summary"),(initial,wall))
+        products = receipt_products(run[0])
+        return dict(owner_state=products["owner_state"],**read_json(products["summary"]))
     field_profile = mms_options["field_profile"]
     prep = run_stage("mms_prepare",{"runtime":asdict(runtime),"field_profile":field_profile},
                      dict(runtime=runtime,field_profile=field_profile),("prepared",),(initial,wall))
     inputs.update(receipt_products(prep[0]))
     checksums.update(prep[0]["output_files"])
     dependencies = (initial,wall,prep)
-    scientific = dict(mms_options,runtime=asdict(runtime))
     payload = mms_options
     if launch == "local" and parts == 1:
         payload = dict(mms_options,checkpoint=dict(controls=controls, options=scientific,
@@ -297,6 +304,8 @@ def run_mms(case_dir, mms_options, *, stage_threads=2):
     validate_mms_device(device, launch)
     limits = any(mms_options.get(key) is not None
                  for key in ("rank_rss_limit_bytes", "run_timeout_seconds"))
+    if "physical" in mms_options and launch != "local":
+        raise ValueError("Physical runs use launch_mode=local")
     with _case_lock(case):
         if limits and launch == "local":
             raise ValueError("Owner rank RSS and timeout options require launch_mode=per_owner")

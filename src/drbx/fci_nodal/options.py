@@ -30,10 +30,21 @@ def validate_mms_device(device, launch_mode, *, owners=1):
             raise ValueError("[mms] GPU runs require exactly one owner")
 
 
+# Coefficients of the manufactured case. Its prepared sources, its wall data and
+# the conducting_wall admittance (drb/wall_traction.py) were built for these values.
+MMS_CHI = (.01, 400., 11., 5.6, 180., .06)
+MMS_D = tuple(float(x) for x in np.array([1., 1.2, 1.4, 0., 0., .8])*1e-5)
+
+
 @dataclass(frozen=True)
 class RuntimeOptions:
     tau: float = 1.
     mu: float = 1836.
+    rho_star: float = .00045
+    beta_hat: float = 19.29
+    nu: float = .0027
+    chi: tuple[float, ...] = MMS_CHI
+    D: tuple[float, ...] = MMS_D
     owner_count: int = 1
     resolution: int | None = None
     symmetry: str | None = None
@@ -43,8 +54,12 @@ class RuntimeOptions:
     first_milestone_resolution: int | None = 16
 
     def __post_init__(self):
-        if (self.tau, self.mu) != (1., 1836.):
-            raise ValueError('Supported model parameters require tau=1 and mu=1836')
+        object.__setattr__(self, 'chi', tuple(map(float, self.chi)))
+        object.__setattr__(self, 'D', tuple(map(float, self.D)))
+        if min(self.tau, self.mu, self.rho_star, self.beta_hat) <= 0 or self.nu < 0:
+            raise ValueError('tau, mu, rho_star and beta_hat must be positive and nu nonnegative')
+        if len(self.chi) != 6 or len(self.D) != 6 or min(self.chi + self.D) < 0:
+            raise ValueError('chi and D need six nonnegative entries (n, Te, Ti, Vi, Ve, vorticity)')
         if self.owner_count < 1:
             raise ValueError('owner_count must be positive')
         if self.symmetry not in (None, 'nfp', 'none'):
@@ -59,6 +74,11 @@ class RuntimeOptions:
             value = getattr(self, name)
             if value is not None and (type(value) is not int or value < 1):
                 raise ValueError(f'{name} must be a positive integer or None')
+
+    def check_manufactured(self):
+        if (self.tau, self.mu, self.rho_star, self.beta_hat, self.nu, self.chi, self.D) != (
+                1., 1836., .00045, 19.29, .0027, MMS_CHI, MMS_D):
+            raise ValueError('The manufactured solution is prepared for the default [physics] values')
 
     def check_cpu_device_capacity(self, available):
         if self.owner_count > available:

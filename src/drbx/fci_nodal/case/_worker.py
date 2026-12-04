@@ -130,6 +130,12 @@ def mms_run(options, out, inputs):
     return run(options, out, inputs)
 
 
+def physical_run(options, out, inputs):
+    from ._physical_run import run
+
+    return run(options, out, inputs)
+
+
 def execute_local(name, options, out, inputs):
     product, rays = globals()[name](options, out, inputs)
     return product, rays, peak_rss(), worker_code_files(name)
