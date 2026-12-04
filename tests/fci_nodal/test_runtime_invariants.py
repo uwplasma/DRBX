@@ -139,7 +139,7 @@ def test_afc_action_has_a_jvp(runtime_module):
     diag = K.diagonal() + np.array([1., 0., 1., 0.])
     graph = afc.build_owner_limiter_graph(mesh, nodes, {0: sparse.csr_matrix(K)}, {0: edges}, {0: diag})
     mass, chi = nodes.put({0: np.ones(4)}, mesh), jnp.ones(3)
-    u = nodes.put({0: np.array([[1., 2., 1.], [2., 1., 3.], [1.5, 1.5, 1.], [1., 2.5, 2.]])}, mesh)
+    u = nodes.put({0: np.array([[1., 2., 1.], [2., 1., 3.], [1.5, 1.5, 1.2], [1., 2.5, 2.]])}, mesh)
     du = nodes.put({0: np.linspace(-1., 1., 12).reshape(4, 3)}, mesh)
 
     def f(x):
