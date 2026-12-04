@@ -90,10 +90,7 @@ def _download_release_asset(url: str, destination: Path, *, asset_name: str) -> 
 
 
 def _artifact_cache_dir(root: Path) -> Path:
-    configured = (
-        os.environ.get("DRBX_ARTIFACT_CACHE_DIR")
-        or os.environ.get("DRBX_ARTIFACT_CACHE")
-    )
+    configured = os.environ.get("DRBX_ARTIFACT_CACHE_DIR")
     if configured:
         return Path(configured).expanduser()
     return root / ".drbx_artifact_cache"

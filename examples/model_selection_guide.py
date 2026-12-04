@@ -98,12 +98,12 @@ MODEL_FAMILIES = (
         dimensions=("1D open-field line", "2D tokamak/open-field", "3D FCI closures where promoted"),
         boundary_choices=("Bohm/sheath targets", "target recycling", "neutral source/sink", "no-flow guards"),
         starting_points=(
-            "examples/engineering/target_recycling_campaign_demo.py",
-            "examples/engineering/neutral_mixed_boundary_campaign_demo.py",
+            "examples/sol/recycling_sol.py",
+            "examples/sol/open_sol_flux_tube.py",
             "docs/physics_models.md",
         ),
         caution=(
-            "Use the documented curated/campaign examples for validated sheath, "
+            "Use the documented SOL examples for validated sheath, "
             "recycling, and neutral setup rather than inventing ad-hoc deck keys."
         ),
     ),
@@ -122,9 +122,8 @@ MODEL_FAMILIES = (
         dimensions=("2D slab", "2D tokamak cross-section", "selected 3D field surfaces"),
         boundary_choices=("periodic", "zero-gradient", "zero-Dirichlet potential/vorticity guards"),
         starting_points=(
-            "src/drbx/validation/blob2d.py",
-            "src/drbx/validation/alfven_wave.py",
-            "src/drbx/validation/drift_wave.py",
+            "examples/tokamak/drift_wave_turbulence.py",
+            "examples/electromagnetic/alfven_dispersion.py",
         ),
         caution="These are reduced benchmark lanes, not a substitute for full open-field recycling closure.",
     ),
@@ -144,7 +143,7 @@ MODEL_FAMILIES = (
         starting_points=(
             "examples/geometry-3D/stellarator-fci/geometry_plotting.py",
             "examples/geometry-3D/stellarator-fci/nonlinear_turbulence.py",
-            "examples/tokamak-3D/tcv-x21/selected_field_parity_demo.py",
+            "examples/stellarator/island_divertor.py",
         ),
         caution="Expect higher setup cost; start with release-backed examples before regenerating external geometry.",
     ),

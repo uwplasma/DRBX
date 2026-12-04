@@ -161,9 +161,8 @@ fixed-work diffusion scaling audit. Context and caveats:
 Earlier campaign bundles remain on the `validation-artifacts-2026-04-28`
 release for maintainers: the diffusion/vorticity short-window parity figures,
 the restartable-diffusion demo panels, the diverted-tokamak and TCV-X21
-movie packages (their regeneration example scripts have since been removed;
-the builder module `src/drbx/validation/diverted_tokamak_movie.py` is
-still tested), the per-campaign stellarator FCI figure set, and the ESSOS
+movie packages (archived; the code that built them is no longer in the
+repository), the per-campaign stellarator FCI figure set, and the ESSOS
 imported DRB movie QA bundles. Restore locally with:
 
 ```bash

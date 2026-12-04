@@ -16,7 +16,7 @@ from .essos_import import (
     trace_essos_coil_field_lines,
     trace_essos_coil_initial_conditions,
 )
-from .fci_maps import FciMaps, identity_fci_maps, load_fci_maps_netcdf
+from .fci_maps import FciMaps, identity_fci_maps
 from .metric_tensor import MetricTensor3D, build_metric_report, metric_inverse_residual
 from .stellarator import SyntheticStellaratorGeometry, build_synthetic_stellarator_geometry
 from .island_divertor import (
@@ -78,7 +78,6 @@ __all__ = [
     "identity_fci_maps",
     "interpolate_vmec_extender_B_cyl",
     "load_essos_coil_field_axis",
-    "load_fci_maps_netcdf",
     "load_vmec_extender_grid_netcdf",
     "metric_inverse_residual",
     "resolve_essos_landreman_qa_json",
@@ -113,10 +112,8 @@ from .fci_geometry import (
     FciMaps3D,
     LocalFciGeometry3D,
     ConservativeStencilBuilder,
-    ConservativeStencilBuilderContext,
     LocalConservativeStencilBuilder,
     LocalStencilBuilder,
-    LocalStencilBuilderContext,
     StencilBuilderContext,
     Grid1D,
     HaloLayout3D,
@@ -159,7 +156,6 @@ __all__ += [
     "CellCenteredGrid3D",
     "CellVolumeGeometry3D",
     "ConservativeStencilBuilder",
-    "ConservativeStencilBuilderContext",
     "FCI_DEP_CUT_WALL",
     "FCI_DEP_FIELD_INTERIOR",
     "FCI_DEP_INVALID",
@@ -187,7 +183,6 @@ __all__ += [
     "LocalRegularFaceGeometry3D",
     "LocalSpacing3D",
     "LocalStencilBuilder",
-    "LocalStencilBuilderContext",
     "MetricGeometry",
     "NeighborMap3D",
     "RegularFaceGeometry3D",
