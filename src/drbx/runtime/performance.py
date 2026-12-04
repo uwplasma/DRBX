@@ -125,7 +125,9 @@ def _compilation_cache_dir() -> Path:
     override = os.environ.get("DRBX_CACHE_DIR")
     if override:
         return Path(override).expanduser()
-    return _default_user_cache_root() / "drbx" / "jax_compilation_cache"
+    # jax writes zstd entries when zstd is importable (stdlib from Python 3.14) and zlib otherwise,
+    # under the same key, so interpreters sharing a directory cannot read each other's entries.
+    return _default_user_cache_root() / "drbx" / "jax_compilation_cache" / f"py{sys.version_info[0]}{sys.version_info[1]}"
 
 
 def _default_user_cache_root() -> Path:
