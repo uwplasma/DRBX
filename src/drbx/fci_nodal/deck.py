@@ -164,7 +164,8 @@ def _check_case_options(case_dir, options, stages=None):
         requested = (requested_options.numerical_options() if name in ("metric", "polygon")
                      else asdict(requested_options))
         requested = json.loads(json.dumps(requested, default=str))
-        differing = sorted(key for key in requested if requested[key] != recorded.get(key))
+        # Worker counts change how a stage runs, not what it produces.
+        differing = sorted(key for key in requested if key != "workers" and requested[key] != recorded.get(key))
         if differing:
             raise ValueError(f"Built case {name} options differ from the deck: {', '.join(differing)}")
 

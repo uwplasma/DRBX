@@ -113,6 +113,8 @@ def test_owner_count_reaches_case_driver(tmp_path, monkeypatch, owner_setting, t
     build_threads = 4 if owner_setting == "threads = 4" else 2
     if build_threads == 4:
         deck.write_text(deck.read_text().replace("threads = 4", "threads = 8"))
+    # Running needs the built products, not the build's worker count.
+    deck.write_text(deck.read_text().replace("workers = 2", "workers = 4"))
     assert main(["build", str(deck), "--verify-only"]) == 0
     assert main(["run", str(deck)]) == 0
     assert publication.read_bytes() == built_receipt
