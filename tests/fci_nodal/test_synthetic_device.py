@@ -13,6 +13,7 @@ from drbx.deck import load_deck
 from drbx.fci_nodal.case._receipts import receipt_products, stage_receipt
 from drbx.fci_nodal.case.case import _execute, _settings
 from drbx.fci_nodal.deck import resolve_case_options
+from drbx.fci_nodal.operators.parallel.linear_ops import lift
 from tests.fci_nodal.support.synthetic_device import write_device
 
 pytestmark = pytest.mark.synthetic_case
@@ -56,7 +57,7 @@ def device_case(tmp_path_factory):
     deck = root / "deck.toml"
     deck.write_text(DECK)
     assert main(["build", str(deck)]) == 0
-    main(["run", str(deck)])
+    assert main(["run", str(deck)]) == 0
     return root, deck
 
 
@@ -69,47 +70,52 @@ def _csr(folder, n):
 
 @pytest.fixture(scope="module")
 def parallel_operators(device_case):
+    # The one-owner raw export of application.py: CSR rows with global columns, H and wall data.
     case = device_case[0] / "case"
     owner = receipt_products(stage_receipt(case, "owner_inputs")[0])["owner_parallel"].parent / "raw_00000"
     H = np.load(owner / "H.npy")
-    ops = {key: _csr(owner / key, H.size) for key in ("C", "CT", "G", "D")}
-    return H, ops
+    ops = {key: _csr(owner / key, H.size) for key in ("C", "CT", "D", "Rwall")}
+    wall = dict(H=H, RT=ops["Rwall"].T.tocsr(), mu=np.load(owner / "mu_wall.npy"), sg=np.load(owner / "sg.npy"))
+    return wall, ops
 
 
-def test_manufactured_run_advances_with_finite_bounded_error(device_case):
+# Hp RMS errors at the first target, t = 6.9e-4 (37 SSPRK3 steps), per field in mms.error_report.FIELDS order.
+# They agree to 1e-11 between jax 0.6.2 and 0.12.1, so the bounds are 1.1x the measured values; halving,
+# dropping or negating the wall lift raises n by 15-100%.
+MEASURED = {
+    "all": [9.50e-4, 9.93e-5, 5.04e-4, 3.64e-2, 3.28e-1, 2.03e-4, 1.61e-1, 1.30e-1, 6.54e-2, 1.16e-4],
+    "wall_touch": [1.19e-3, 9.57e-5, 6.31e-4, 4.63e-2, 4.08e-1, 2.53e-4, 2.06e-1, 1.66e-1, 7.72e-2, 1.39e-4],
+}
+
+
+def test_manufactured_run_error_stays_at_its_measured_level(device_case):
     products = receipt_products(stage_receipt(device_case[0] / "case", "mms_run")[0])
     errors = json.loads(products["mms_errors"].read_text())
     (target,) = errors["targets"]
     assert target["steps"] == errors["steps"] > 1 and errors["regions"]["wall_touch"] > 0
-    rms = {row["field"]: row["absolute_Hp_RMS"] for row in target["rows"] if row["region"] == "all"}
-    assert all(np.isfinite(value) for value in rms.values())
-    # Regression bound, about ten times the errors measured at t = 6.9e-4 (37 steps): 9.5e-4, 9.9e-5, 5.0e-4.
-    assert max(rms["n"], rms["Te"], rms["Ti"]) < 1e-2
+    rms = {region: [row["absolute_Hp_RMS"] for row in target["rows"] if row["region"] == region] for region in MEASURED}
+    assert all(np.all(np.array(rms[region]) <= 1.1 * np.array(MEASURED[region])) for region in MEASURED), rms
 
 
 def test_parallel_transpose_is_stored_transpose(parallel_operators):
-    # application.py stores C and CT from separate routes; D = -H^-1 C^T relies on CT == C^T.
+    # application.py stores C and CT from separate routes; D = -H^-1 CT, so the adjointness
+    # <G a, b>_H = -<a, D b>_H holds exactly when CT == C^T.
     _, ops = parallel_operators
     difference = abs(ops["CT"] - ops["C"].T)
     assert difference.max() <= 1e-13 * abs(ops["C"]).max()
 
 
-def test_parallel_gradient_and_divergence_are_adjoint(parallel_operators):
-    # G = H^-1 C and D = -H^-1 C^T (application.py), so <G a, b>_H = -<a, D b>_H to round-off.
-    H, ops = parallel_operators
-    a, b = np.random.default_rng(0).standard_normal((2, H.size))
-    left, right = b @ (H * (ops["G"] @ a)), -a @ (H * (ops["D"] @ b))
-    assert abs(left - right) <= 1e-12 * (abs(b) @ (abs(ops["C"]) @ abs(a)))
-
-
-def test_parallel_divergence_conserves_interior_mass(parallel_operators):
-    # linear_ops.gradient: G 1 = H^-1 C 1 = 0, so 1^T H D a = -(C 1)^T a = 0; only the wall lift
-    # (linear_ops.lift) changes the total.
-    H, ops = parallel_operators
-    ones = np.ones(H.size)
-    assert np.all(abs(ops["C"] @ ones) <= 1e-12 * (abs(ops["C"]) @ ones))
-    a = np.random.default_rng(1).standard_normal(H.size)
-    assert abs(H @ (ops["D"] @ a)) <= 1e-12 * (ones @ (abs(ops["CT"]) @ abs(a)))
+def test_parallel_divergence_with_wall_lift_conserves_mass(parallel_operators):
+    # D(a, aw) = D a + lift(aw) (linear_ops.corrected_center_wall_band). With C 1 = 0 and R 1 = 1, the
+    # H-weighted total is the wall flux sum(mu sg aw). Catches row-sum errors in C or R and a wrong lift.
+    wall, ops = parallel_operators
+    rng = np.random.default_rng(1)
+    a, aw = rng.standard_normal(wall["H"].size), rng.standard_normal(wall["mu"].size)
+    total = wall["H"] @ (ops["D"] @ a + lift(wall, aw[:, None])[:, 0])
+    flux = (wall["mu"] * wall["sg"]) @ aw
+    scale = wall["H"] @ (abs(ops["D"]) @ abs(a)) + abs(wall["mu"] * wall["sg"]) @ abs(aw)
+    row_sums = abs(ops["Rwall"] @ np.ones(wall["H"].size) - 1).max()
+    assert abs(total - flux) <= 1e-12 * scale, (total, flux, scale, row_sums)
 
 
 def test_build_stages_are_deterministic(device_case, tmp_path):
