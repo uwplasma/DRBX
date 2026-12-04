@@ -242,9 +242,9 @@ def _dot(a, b, slabs):
     return _owner_sum(jnp.sum(_mask_owned(a * b, slabs)), slabs)
 
 
-def _solve(matvec, rhs, precondition, norm, rtol, slabs):
+def _solve(matvec, rhs, precondition, norm, rtol, slabs, maxit):
     def solve(mv, b):
-        return _pcg(mv, b, precondition, norm, jnp.zeros_like(b), rtol, 1000, zero_rhs_exact=True,
+        return _pcg(mv, b, precondition, norm, jnp.zeros_like(b), rtol, maxit, zero_rhs_exact=True,
                     dot=lambda a, x: _dot(a, x, slabs))
 
     value, info = lax.custom_linear_solve(matvec, rhs, solve=solve, transpose_solve=solve, symmetric=True, has_aux=True)
@@ -252,7 +252,7 @@ def _solve(matvec, rhs, precondition, norm, rtol, slabs):
 
 
 def strong_psi_owner(omega, H, datum, sigma, factors: CoreSchurPreconditioner, slabs: SlabLayout,
-                     *, rho_star, rtol, positive, project, lift):
+                     *, rho_star, rtol, maxit, positive, project, lift):
     """Strong-wall solve with the caller's existing local K, projector and datum lift."""
     lifted = lift(datum)
     forcing = omega if sigma is None else omega - sigma
@@ -266,12 +266,12 @@ def strong_psi_owner(omega, H, datum, sigma, factors: CoreSchurPreconditioner, s
         pr = project(r)
         return project(precondition_owner(factors, pr, slabs)) + (r - pr)
 
-    value, info = _solve(matvec, rhs, prec, lambda r: jnp.sqrt(_dot(r, r, slabs)), rtol, slabs)
+    value, info = _solve(matvec, rhs, prec, lambda r: jnp.sqrt(_dot(r, r, slabs)), rtol, slabs, maxit)
     return _mask_owned(lifted + project(value), slabs), info
 
 
 def ampere_owner(lp: LaplacianPlan, factors: CoreSchurPreconditioner, slabs: SlabLayout, n, vi, w,
-                 *, beta, mu, rtol, c_kappa=1.0, source=None):
+                 *, beta, mu, rtol, maxit, c_kappa=1.0, source=None):
     """Shifted Ampère and current reconstruction, with the Dirichlet Ampère operator."""
     H = lp.Hp[PLAN_HALO:PLAN_HALO + slabs.capacity] * lp.structure.deta
     # Padded entries do not enter the dot products or halo send windows.
@@ -289,7 +289,7 @@ def ampere_owner(lp: LaplacianPlan, factors: CoreSchurPreconditioner, slabs: Sla
     def norm(r):
         return jnp.sqrt(_owner_sum(jnp.sum(_mask_owned(r * r / H, slabs)), slabs))
 
-    A, info = _solve(matvec, rhs, lambda r: precondition_owner(factors, r, slabs), norm, rtol, slabs)
+    A, info = _solve(matvec, rhs, lambda r: precondition_owner(factors, r, slabs), norm, rtol, slabs, maxit)
     MA = positive(A)
     j = MA / (H * beta)
     if source is not None:
