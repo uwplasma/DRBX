@@ -33,9 +33,14 @@ def triangle_chunks(pool, options, workers, c, indices, p, measure):
         maps = p['maps'][ids] if c != 3 else None
         return pool.submit(_triangle_chunk, options, c, ids, p['xy'][ids], maps, measure)
 
+    yield from ordered_chunks(jobs, submit, workers)
+
+
+def ordered_chunks(jobs, submit, workers):
+    """Bound outstanding work and consume results in canonical input order."""
     pending = deque()
-    for ids in jobs:
-        pending.append(submit(ids))
+    for job in jobs:
+        pending.append(submit(job))
         if len(pending) >= 2 * workers:
             yield pending.popleft().result()
     for future in pending:

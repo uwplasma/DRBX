@@ -75,7 +75,7 @@ def test_wall_fan_cache_preserves_order_extrema_and_input_identity(tmp_path):
         merge_extrema(ev, (beta.min(), beta.max(), points[:, 0].max()))
         return {'B': np.column_stack((beta, beta, beta)), 'J': np.ones(len(beta))}
 
-    context = SimpleNamespace(evaluator=evaluator(), load=_io.load, save=_io.save,
+    context = SimpleNamespace(fan_chunks=None, evaluator=evaluator(), load=_io.load, save=_io.save,
                               transform=lambda x, kind: (x, np.ones(x.shape[:-1])),
                               seeds=seeds, metric_chunks=metric, gu=SimpleNamespace(cross=cross),
                               BQ=np.eye(3), WQ=np.full(3, 1./3),
@@ -83,9 +83,12 @@ def test_wall_fan_cache_preserves_order_extrema_and_input_identity(tmp_path):
     path = tmp_path/'flux.npz'
     fans = np.array([[[.5, .1], [.52, .12], [.47, .16]],
                      [[.7, .2], [.74, .22], [.66, .25]]])
+    # An existing two-rule cache carries mixed extrema from both point sets.
+    _io.save(path, signature='previous-two-rule-cache', fluxes=np.ones((2, 2)),
+             extrema=[-4., -2., 1.])
     original = _wall_fan_fluxes(context, path, fans, .25)
     extrema = vars(context.evaluator).copy()
-    assert calls == [6, 2]
+    assert calls == [2]
 
     calls.clear()
     context.evaluator = evaluator()
@@ -100,13 +103,50 @@ def test_wall_fan_cache_preserves_order_extrema_and_input_identity(tmp_path):
 
     context.evaluator = evaluator()
     reordered = _wall_fan_fluxes(context, path, fans[::-1], .25)
-    np.testing.assert_array_equal(reordered, original[:, ::-1])
-    assert calls == [6, 2]
+    np.testing.assert_array_equal(reordered, original[::-1])
+    assert calls == [2]
     calls.clear()
     _wall_fan_fluxes(context, path, fans[::-1], .5)
     context.WQ8 = np.array([.5])
     _wall_fan_fluxes(context, path, fans[::-1], .5)
-    assert calls == [6, 2, 6, 2]
+    assert calls == [2, 2]
     calls.clear()
-    assert _wall_fan_fluxes(context, path, fans[:0], .5).shape == (2, 0)
+    assert _wall_fan_fluxes(context, path, fans[:0], .5).shape == (0,)
     assert not calls
+
+class _WallFanTestField:
+    def __init__(self):
+        self.beta_min, self.beta_max, self.max_u = np.inf, -np.inf, 0.
+
+    def __call__(self, points):
+        radial = points[:, 0]
+        beta = radial * np.exp(radial)
+        field = np.column_stack((np.zeros_like(beta), np.zeros_like(beta), beta))
+        jacobian = np.broadcast_to(np.eye(3), (len(beta), 3, 3))
+        return field, beta, jacobian, points
+
+
+def test_wall_flux_workers_match_serial_and_order16_reference():
+    from scipy.special import roots_legendre
+    from drbx.fci_nodal.operator_build.parallel._rays import fan_chunks
+    from drbx.fci_nodal.operator_build.parallel.geometry_plane import fan_flux_block
+
+    options = PolygonBuildOptions(workers=2)
+    shared = polygon.bind(options, None)
+    x, w = roots_legendre(8)
+    u = (x[:, None] + 1.) / 2.
+    v = u.T
+    bary = np.stack(np.broadcast_arrays(1.-u, u*(1.-v), u*v), axis=-1).reshape(-1, 3)
+    weights = (w[:, None] * w[None, :] * u / 4.).ravel()
+    tri = np.array([[.44,.02], [.51,.04], [.47,.09]])
+    fans = tri + np.linspace(0.,.2,53)[:, None, None]
+    blocks = [fans[i:i+24] for i in range(0,len(fans),24)]
+    with trace_pool(2, None, _WallFanTestField) as pool:
+        results = list(fan_chunks(pool, options, iter(blocks), .75, bary, weights))
+    for block, (actual, extrema) in zip(blocks, results, strict=True):
+        expected, local = fan_flux_block(shared, _WallFanTestField(), block, .75, bary, weights)
+        reference, _ = fan_flux_block(shared, _WallFanTestField(), block, .75, shared.BQ, shared.WQ)
+        np.testing.assert_array_equal(actual, expected)
+        np.testing.assert_array_equal(extrema, local)
+        np.testing.assert_allclose(actual, reference, rtol=5e-14, atol=0.)
+        assert np.all(actual > 0)

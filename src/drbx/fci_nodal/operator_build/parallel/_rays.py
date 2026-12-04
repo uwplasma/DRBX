@@ -49,6 +49,24 @@ def _trace_batch(seeds, delta, size, extrema):
     return result, (_evaluator.beta_min, _evaluator.beta_max, _evaluator.max_u)
 
 
+def _fan_flux_batch(options, triangles, eta, barycentric, weights):
+    from ._polygon_kernels import _triangle_kernels
+    from .geometry_plane import fan_flux_block
+
+    kernels, _ = _triangle_kernels(options)
+    _evaluator.beta_min, _evaluator.beta_max, _evaluator.max_u = np.inf, -np.inf, 0.
+    return fan_flux_block(kernels, _evaluator, triangles, eta, barycentric, weights)
+
+
+def fan_chunks(pool, options, blocks, eta, barycentric, weights):
+    from ._polygon_kernels import ordered_chunks
+
+    def submit(triangles):
+        return pool.submit(_fan_flux_batch, options, triangles, eta, barycentric, weights)
+
+    return ordered_chunks(blocks, submit, options.workers)
+
+
 def merge_extrema(ev, extrema):
     beta_min, beta_max, max_u = extrema
     ev.beta_min = min(ev.beta_min, beta_min)

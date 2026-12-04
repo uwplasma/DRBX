@@ -98,10 +98,12 @@ before any plane changes so an interrupted build uses the original requests.
 It writes the full base polygon diagnostics once, after any refined planes have
 been rebuilt.
 
-During wall refinement, a plane side reuses its saved order-8 and order-16
-flux integrals when the evaluation plane, quadrature rules and ordered wall
-triangles match. The route binds the metric and field table. Reuse restores
-the field extrema from those evaluations. Wall-ray lookups and row assembly
+For plane-seeded wall flux, each plane integrates contiguous blocks of up to
+24 triangles with order-8 quadrature. Available trace workers evaluate the
+blocks, and the plane collects them in triangle order. During refinement a
+plane side reuses its fluxes when the plane, rule and triangles match. The
+route binds the metric and field table. Reuse restores the field extrema
+from those evaluations. Wall-ray lookups and row assembly
 still run against the current ray ledger.
 
 `mms_errors.json` gives common-Hp RMS and maximum node errors against the exact

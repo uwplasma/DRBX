@@ -19,7 +19,7 @@ from . import footprint_repair, prepare_children, project, quadrature_plane, ref
 from ._io import dump, load, save
 from ._case import case_inputs, finish_case_record, open_case_record
 from ._plane_execution import log_plane_completion, plane_pool, run_plane_phase, run_serial_planes
-from ._rays import RayCache, key, sample
+from ._rays import RayCache, fan_chunks, key, sample
 from ...options import PolygonBuildOptions
 from . import _geometry, _polygon_kernels
 from ._classes import point_in_segments, segment_in_cell
@@ -70,8 +70,15 @@ def _context(root, ev, options, layout_builder, shared_polygon, rays, prior_ledg
         triangles = partial(_polygon_kernels.triangle_chunks, rays._pool,
                             options, options.workers)
 
+    def fan_blocks(blocks, eta, barycentric, weights):
+        # The serial-plane route enters its trace pool after binding this context.
+        if shared_polygon is _polygon_kernels and rays._pool is not None:
+            return fan_chunks(rays._pool, options, blocks, eta, barycentric, weights)
+        return (geometry_plane.fan_flux_block(shared, ev, block, eta, barycentric, weights)
+                for block in blocks)
+
     return SimpleNamespace(
-        **vars(shared), triangle_chunks=triangles, N=N, NP=options.source_planes, TAU=TAU, HOP=HOP,
+        **vars(shared), triangle_chunks=triangles, fan_chunks=fan_blocks, N=N, NP=options.source_planes, TAU=TAU, HOP=HOP,
         SUB=options.face_subdivision, RINGS=options.rings, copies=options.copies,
         period_angle=options.period_angle, disk_angles=options.disk_angles,
         BISECT=options.bisections, wall_bisections=options.wall_bisections,
@@ -171,6 +178,7 @@ def open_route(root, *, metric_cache, field_table, layout_builder, shared_polygo
     settings['field_filter'] = field_table.spec.as_dict()
     with Path(metric_cache).open('rb') as stream:
         inputs = case_inputs(settings, table_sha256, sha256_stream(stream))
+        inputs['plane_seeded_wall_flux_order'] = 8
         receipt = open_case_record(root, inputs)
         stream.seek(0)
         with np.load(stream, allow_pickle=False) as payload:
