@@ -120,3 +120,32 @@ def test_wall_laws_conductor_limit(runtime_module):
         print(f'Conductor residual eps={eps:g}, max differences '
               f'P psi/flux/velocity and Q g {numbers.tolist()}')
     assert np.isfinite(measured).all()
+
+
+def test_afc_action_has_a_jvp(runtime_module):
+    import jax
+    import jax.numpy as jnp
+    import numpy as np
+    from jax.sharding import Mesh
+    from scipy import sparse
+
+    afc = runtime_module('drb.afc')
+    LocalLayout = runtime_module('operators.parallel.owner_products').LocalLayout
+    mesh = Mesh(np.asarray(jax.devices('cpu')[:1]), ('records',))
+    nodes = LocalLayout(4, 4, 1, {0: np.arange(4, dtype=np.int32)})
+    # Symmetric stiffness with zero row sums and one wrong-sign pair (0, 2).
+    K = np.array([[1., -2., 1., 0.], [-2., 3., -1., 0.], [1., -1., 1., -1.], [0., 0., -1., 1.]])
+    edges = (np.array([0]), np.array([0]), np.array([2]), np.array([1.]))
+    diag = K.diagonal() + np.array([1., 0., 1., 0.])
+    graph = afc.build_owner_limiter_graph(mesh, nodes, {0: sparse.csr_matrix(K)}, {0: edges}, {0: diag})
+    mass, chi = nodes.put({0: np.ones(4)}, mesh), jnp.ones(3)
+    u = nodes.put({0: np.array([[1., 2., 1.], [2., 1., 3.], [1.5, 1.5, 1.], [1., 2.5, 2.]])}, mesh)
+    du = nodes.put({0: np.linspace(-1., 1., 12).reshape(4, 3)}, mesh)
+
+    def f(x):
+        return afc.owner_action(graph, x, chi, mass)[0]
+
+    _, tangent = jax.jvp(f, (u,), (du,))
+    eps = 1e-3
+    fd = (f(u + eps*du) - f(u - eps*du)) / (2*eps)
+    np.testing.assert_allclose(np.asarray(tangent), np.asarray(fd), rtol=1e-2, atol=1e-2)
