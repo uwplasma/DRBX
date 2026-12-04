@@ -14,8 +14,6 @@ from .fci_maps import FciMaps
 
 
 _REQUIRED_DIMENSIONS = ("nR", "nphi", "nZ")
-_REQUIRED_COORDINATES = ("R", "phi", "Z")
-_REQUIRED_FIELDS = ("BR", "Bphi", "BZ", "absB")
 _ABSB_RTOL = 1.0e-7
 _ABSB_ATOL = 1.0e-10
 

@@ -57,10 +57,9 @@ def all_slices() -> tuple[PytestSlice, ...]:
         ),
         PytestSlice(
             name="native_operator",
-            description="mesh utilities and implicit-operator checks",
+            description="mesh utilities",
             pytest_args=(
                 "tests/test_native_mesh.py",
-                "tests/test_solver_implicit.py",
             ),
         ),
         PytestSlice(

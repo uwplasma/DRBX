@@ -100,9 +100,6 @@ __all__ = [
     "sd1d_recombination_rate",
 ]
 
-_QE = 1.602176634e-19
-_MP = 1.672621923e-27
-_ME = 9.1093837015e-31
 # BOUT++ 099fe819 SI constants used by SD1D for the normalisation.
 _BOUT_QE = 1.602176634e-19
 _BOUT_MP = 1.672621898e-27

@@ -358,14 +358,6 @@ class LocalGrid1D:
         return (self.n_local,)
 
     @property
-    def halo_start_global(self) -> int:
-        return self.owned_start_global - self.layout.halo_width
-
-    @property
-    def halo_stop_global(self) -> int:
-        return self.owned_stop_global + self.layout.halo_width
-
-    @property
     def owned_center_slice(self) -> slice:
         h = self.layout.halo_width
         return slice(h, h + self.n_owned)
@@ -1576,21 +1568,12 @@ class StencilBuilderContext(_DataclassPyTreeMixin):
     cut_wall_geometry: "LocalCutWallGeometry3D | None" = None
     cut_wall_bc: "LocalCutWallBC3D | None" = None
     cut_wall_value_reconstructor: "LocalCutWallValueReconstructor3D | None" = None
-    cut_wall_normal_derivative_constructor: (
-        "LocalCutWallNormalDerivativeConstructor3D | None"
-    ) = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.layout, HaloLayout3D):
             raise TypeError("layout must be a HaloLayout3D instance")
         if self.domain is not None and self.domain.layout != self.layout:
             raise ValueError("StencilBuilderContext.domain must share the same layout")
-
-
-# Backward-compatible aliases. Both historical context names now refer to the
-# same canonical PyTree type.
-LocalStencilBuilderContext = StencilBuilderContext
-ConservativeStencilBuilderContext = StencilBuilderContext
 
 
 @_pytree_base
@@ -1858,53 +1841,6 @@ class LocalMetricGeometry(_DataclassPyTreeMixin):
     def J_owned(self) -> jnp.ndarray:
         return self.J_halo[self.owned_slices_in_halo]
 
-    @property
-    def g11_owned(self) -> jnp.ndarray:
-        return self.g11_halo[self.owned_slices_in_halo]
-
-    @property
-    def g22_owned(self) -> jnp.ndarray:
-        return self.g22_halo[self.owned_slices_in_halo]
-
-    @property
-    def g33_owned(self) -> jnp.ndarray:
-        return self.g33_halo[self.owned_slices_in_halo]
-
-    @property
-    def g12_owned(self) -> jnp.ndarray:
-        return self.g12_halo[self.owned_slices_in_halo]
-
-    @property
-    def g13_owned(self) -> jnp.ndarray:
-        return self.g13_halo[self.owned_slices_in_halo]
-
-    @property
-    def g23_owned(self) -> jnp.ndarray:
-        return self.g23_halo[self.owned_slices_in_halo]
-
-    @property
-    def g_11_owned(self) -> jnp.ndarray:
-        return self.g_11_halo[self.owned_slices_in_halo]
-
-    @property
-    def g_22_owned(self) -> jnp.ndarray:
-        return self.g_22_halo[self.owned_slices_in_halo]
-
-    @property
-    def g_33_owned(self) -> jnp.ndarray:
-        return self.g_33_halo[self.owned_slices_in_halo]
-
-    @property
-    def g_12_owned(self) -> jnp.ndarray:
-        return self.g_12_halo[self.owned_slices_in_halo]
-
-    @property
-    def g_13_owned(self) -> jnp.ndarray:
-        return self.g_13_halo[self.owned_slices_in_halo]
-
-    @property
-    def g_23_owned(self) -> jnp.ndarray:
-        return self.g_23_halo[self.owned_slices_in_halo]
 
 @_pytree_base
 @dataclass(frozen=True)
@@ -2367,14 +2303,6 @@ class LocalCellVolumeGeometry3D(_DataclassPyTreeMixin):
     @property
     def local_halo_shape(self) -> tuple[int, int, int]:
         return self.layout.cell_halo_shape
-
-    @property
-    def volume_owned(self) -> jnp.ndarray:
-        return self.volume
-
-    @property
-    def volume_fraction_owned(self) -> jnp.ndarray:
-        return self.volume_fraction
 
 
 @_pytree_base
@@ -3692,8 +3620,6 @@ def build_curvature_coefficients(
         z_upper_A_X = face_covariant_z[:, :, -1, 0] * cos_theta_xy - face_covariant_z[:, :, -1, 1] * sin_theta_xy / rho_xy_safe
         z_lower_A_Y = face_covariant_z[:, :, 0, 0] * sin_theta_xy + face_covariant_z[:, :, 0, 1] * cos_theta_xy / rho_xy_safe
         z_upper_A_Y = face_covariant_z[:, :, -1, 0] * sin_theta_xy + face_covariant_z[:, :, -1, 1] * cos_theta_xy / rho_xy_safe
-        z_lower_A_Z = face_covariant_z[:, :, 0, 2]
-        z_upper_A_Z = face_covariant_z[:, :, -1, 2]
 
         dA_X_dzeta = _boundary_corrected_derivative(
             A_X,

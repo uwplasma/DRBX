@@ -34,11 +34,10 @@ Benchmark-specific packages should only add:
 
 Current reusable pieces already in tree:
 
-- [src/drbx/validation/diverted_tokamak_movie.py](../src/drbx/validation/diverted_tokamak_movie.py)
 - [src/drbx/runtime/output.py](../src/drbx/runtime/output.py)
 - [src/drbx/cli.py](../src/drbx/cli.py)
 
-These pieces should be treated as the seed of a general 3D diagnostics layer, even if some names still reflect the first benchmark package built on top of them.
+These pieces are the seed of a general 3D diagnostics layer.
 
 The current shared layer now includes:
 

@@ -50,7 +50,7 @@ For non-CLI automation, set `GH_TOKEN` or `GITHUB_TOKEN` to a token with access
 to `uwplasma/drbx`. The downloader uses the GitHub CLI first because private
 release assets need authentication, then falls back to token-authenticated HTTPS.
 Set `DRBX_ARTIFACT_CACHE_DIR=/path/to/cache` to reuse downloaded archives
-across checkouts; the older `DRBX_ARTIFACT_CACHE` name is also accepted.
+across checkouts.
 Set `DRBX_ARTIFACT_DOWNLOAD_TIMEOUT` and
 `DRBX_ARTIFACT_DOWNLOAD_ATTEMPTS` to tune the HTTPS fallback used when the
 GitHub CLI is unavailable. Set `DRBX_OFFLINE_ARTIFACTS=1` to require that
