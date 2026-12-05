@@ -83,3 +83,9 @@ def test_scheduler_rejects_existing_reply(tmp_path, monkeypatch):
     monkeypatch.setenv("INDEX", "1")
     with pytest.raises(ValueError, match="Duplicate rank reply for owner 1"):
         launcher._scheduler_rank("node1:1234", "2", launch, "INDEX")
+
+
+def test_rank_progress_relays_only_mms_status(tmp_path, capsys):
+    with launcher._rank_progress(tmp_path):
+        (tmp_path / "rank0000.log").write_text("internal log\nMMS step 1 ready\n")
+    assert capsys.readouterr().out == "MMS step 1 ready\n"

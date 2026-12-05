@@ -142,3 +142,25 @@ def test_owner_pcg_honours_maxit(runtime_module):
     x, info = sbp._solve(matvec, rhs, lambda r: r, norm, 1e-5, slabs, 50)
     assert bool(info['converged']) and int(info['iterations']) <= size
     assert float(norm(matvec(x) - rhs)) <= 1e-5*float(norm(rhs))
+
+
+def test_shifted_plane_factors_invert_the_shifted_plane_blocks(runtime_module):
+    import numpy as np
+    import scipy.sparse as sp
+
+    sbp = runtime_module('operators.perp.sbp_owner')
+    pc = runtime_module('operators.perp.plane_preconditioner')
+    rng = np.random.default_rng(0)
+    P, planes = 8, 2
+    dense = []
+    for _ in range(planes):
+        B = rng.standard_normal((P, P))
+        dense.append(B @ B.T + np.eye(P))
+    blocks = [(k, k + 1, sp.csr_matrix(M)) for k, M in enumerate(dense)]
+    diagonal = rng.uniform(1., 50., (planes, P))
+    factors = pc.build_core_schur_preconditioner(sbp.shift_blocks(blocks, diagonal), n_planes=planes, n_core=2,
+                                                 n_rings=2, ring_size=3, rings_per_block=1, factor_dtype='float64')
+    r = rng.standard_normal((planes, P))
+    expected = np.stack([np.linalg.solve(M + np.diag(d), x) for M, d, x in zip(dense, diagonal, r)])
+    np.testing.assert_allclose(np.asarray(pc.apply_core_schur_preconditioner(factors, r.reshape(-1))).reshape(r.shape),
+                               expected, rtol=1e-10)

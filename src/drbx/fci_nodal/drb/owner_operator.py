@@ -23,8 +23,13 @@ def _sparse_local(matrix, arrays, value):
     return BCSR((data,index,ptr),shape=shape,indices_sorted=True,unique_indices=True) @ expanded
 
 
-def owner_actions(resolution, *, switches, face_record_chunk=None, optimistic_recovery=False):
-    """Compile raw/forced evaluation and stage projection on the shared owner mesh."""
+def owner_actions(resolution, *, switches, face_record_chunk=None, optimistic_recovery=False,
+                  ampere_rtol=None, ampere_preconditioner="shifted"):
+    """Compile raw/forced evaluation and stage projection on the shared owner mesh.
+
+    ``ampere_rtol`` replaces the perpendicular solve tolerance for the Ampère solve; ``ampere_preconditioner``
+    is ``"shifted"`` (plane factors of the shifted operator) or ``"plane"`` (those of the Laplacian).
+    """
     switches.require_implemented()
     if switches.flutter != 'off':
         raise NotImplementedError('The owner evaluator requires flutter off under the scheme lock')
@@ -45,9 +50,10 @@ def owner_actions(resolution, *, switches, face_record_chunk=None, optimistic_re
         ctx = unpack(ctx)
         u = U.reshape(*shape,6)
         return sbp.ampere_owner(
-            ctx.laplacian,ctx.factors,slabs,u[...,0],u[...,3],u[...,4],beta=beta,mu=mu,
-            rtol=opts.phi_rtol,maxit=opts.phi_maxit,c_kappa=opts.laplacian_c_kappa,
-            source=None if source is None else source.reshape(shape))
+            ctx.laplacian,ctx.shifted if ampere_preconditioner=="shifted" else ctx.factors,slabs,
+            u[...,0],u[...,3],u[...,4],beta=beta,mu=mu,
+            rtol=opts.phi_rtol if ampere_rtol is None else ampere_rtol,maxit=opts.phi_maxit,
+            c_kappa=opts.laplacian_c_kappa,source=None if source is None else source.reshape(shape))
 
     def ampere_flat(ctx,U,source,beta):
         A,j,ve,info = ampere(ctx,U,source,beta)
