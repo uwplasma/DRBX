@@ -11,10 +11,13 @@ comparison isolates the open-field-line channel.
 from __future__ import annotations
 
 import jax
+import jax.numpy as jnp
 import numpy as np
+import pytest
 
 from drbx.geometry import build_rotating_ellipse_geometry
-from drbx.native.stellarator_turbulence import run_stellarator_turbulence
+from drbx.native.fci_4_field_rhs import Fci4FieldState
+from drbx.native.stellarator_turbulence import advance_checked, checked_step, run_stellarator_turbulence
 
 jax.config.update("jax_enable_x64", True)
 
@@ -62,3 +65,63 @@ def test_turbulence_grows_closed_and_drains_open() -> None:
     closed_loss = closed.particle_content[0] - closed.particle_content[-1]
     open_loss = open_run.particle_content[0] - open_run.particle_content[-1]
     assert open_loss > 2.0 * max(closed_loss, 0.0)
+
+
+def test_checked_advance_stops_at_the_first_invalid_step() -> None:
+    ones = jnp.ones((2, 2, 2))
+    state = Fci4FieldState(density=ones, omega=ones, v_ion_parallel=ones, v_electron_parallel=ones)
+
+    def step(current, phi):  # density 1 -> 0.6 -> 0.2 -> -0.2: the third step is invalid
+        return current.replace(density=current.density - 0.4), phi + 1.0
+
+    final, phi, done = advance_checked(jax.jit(checked_step(step)), state, jnp.zeros((2, 2, 2)), 5)
+    assert int(done) == 2
+    assert np.allclose(final.density, 0.2) and np.allclose(phi, 2.0)
+
+
+def test_driver_caps_dt_at_the_explicit_limit(capsys) -> None:
+    run = run_stellarator_turbulence(build_rotating_ellipse_geometry((6, 8, 4)), steps=3, dt=0.5, seed=1)
+    assert "RK4 limits: parallel electron wave" in capsys.readouterr().out
+    assert 0.0 < run.times[-1] < 0.5 and np.all(np.isfinite(run.density_frames))
+
+
+def test_plane_block_preconditioner_cuts_gmres_iterations() -> None:
+    from solvax import gmres
+
+    from drbx.geometry import ConservativeStencilBuilder, build_conservative_stencil_from_field
+    from drbx.native.fci_4_field_rhs import Fci4FieldBlobParameters
+    from drbx.native.fci_operators import build_plane_block_preconditioner
+    from drbx.native.stellarator_turbulence import build_four_field_phi_solver, radial_dirichlet_face_bc
+    from drbx.native.fci_boundaries import CutWallBC3D
+
+    geometry = build_rotating_ellipse_geometry((8, 12, 6))
+    solver = build_four_field_phi_solver(
+        geometry, Fci4FieldBlobParameters(phi_inversion_tol=1e-8),
+        conservative_stencil_builder=ConservativeStencilBuilder(build_conservative_stencil_from_field.build_fn),
+        face_projectors=None)
+    face_bc = radial_dirichlet_face_bc(geometry)
+    apply = lambda v: jnp.ravel(solver._apply_A(jnp.reshape(v, geometry.shape), face_bc, CutWallBC3D.empty(), False))  # noqa: E731
+    rhs = jnp.ravel(jnp.asarray(np.random.default_rng(0).standard_normal(geometry.shape)))
+    plain = gmres(apply, rhs, restart=64, rtol=1e-8, atol=0.0, max_restarts=4)
+    preconditioned = gmres(apply, rhs, precond=solver.plane_preconditioner, restart=64, rtol=1e-8, atol=0.0, max_restarts=4)
+    assert int(preconditioned.iterations) <= 8 < int(plain.iterations)
+    assert np.allclose(preconditioned.x, plain.x, rtol=0.0, atol=1e-6 * float(jnp.max(jnp.abs(plain.x))))
+    assert build_plane_block_preconditioner(lambda v: v, (64, 64, 32)) is None
+
+
+def test_jit_with_array_arguments_matches_jit_without_constants() -> None:
+    """Closed-over arrays become arguments of the compiled step; results match jax.jit."""
+
+    from drbx.native.stellarator_turbulence import jit_with_array_arguments
+
+    table = jax.numpy.asarray(np.linspace(0.0, 1.0, 4096))
+    fn = lambda x, y: (jax.numpy.sin(table) * x + table * y, table * y)  # noqa: E731
+    x, y = jax.numpy.ones(4096), jax.numpy.full(4096, 2.0)
+    hoisted = jit_with_array_arguments(fn, x, y)
+    for got, want in zip(hoisted(x, y), jax.jit(fn)(x, y)):
+        np.testing.assert_array_equal(np.asarray(got), np.asarray(want))
+    # The table is a runtime argument. jax 0.12 also lifts closure constants out
+    # of the HLO itself, so check the argument list rather than the HLO size.
+    (hoisted_arrays,) = hoisted.args
+    assert len(hoisted_arrays) == 1
+    np.testing.assert_array_equal(np.asarray(hoisted_arrays[0]), np.asarray(table))
