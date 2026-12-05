@@ -41,16 +41,19 @@ class Checkpoint:
         committed = [(path, read_json(path)) for path in self.root.glob("*/manifest.json")]
         if not committed:
             return None
-        path, manifest = max(committed, key=lambda item: item[1]["generation"])
+        # Newest first, so a damaged newest slot falls back to the older committed one.
+        for path, manifest in sorted(committed, key=lambda item: -item[1]["generation"]):
+            directory, files = path.parent, manifest["files"]
+            if set(files) == set(_PAYLOADS) and all(
+                (directory/name).is_file() and digest(directory/name) == files[name] for name in _PAYLOADS
+            ):
+                break
+            print(f"MMS checkpoint file hash differs: {directory}", flush=True)
+        else:
+            raise ValueError(f"MMS checkpoint file hash differs in every slot: {self.root}")
         self.generation = manifest["generation"]
         if manifest["schema"] != 1:
             raise ValueError("Unsupported MMS checkpoint schema")
-        directory = path.parent
-        files = manifest["files"]
-        if set(files) != set(_PAYLOADS) or any(
-            not (directory/name).is_file() or digest(directory/name) != files[name] for name in _PAYLOADS
-        ):
-            raise ValueError(f"MMS checkpoint file hash differs: {directory}")
         progress = read_json(directory/"progress.json")
         recorded = progress.pop("identity")
         try:
@@ -76,7 +79,10 @@ class Checkpoint:
         sources = worker_code_files("mms_run")
         progress = dict(progress, identity=self.identity, code_files=sources,
                         code_sha256=code_identity(sources))
-        np.save(directory/"owner0000.npy", np.asarray(state), allow_pickle=False)
+        with open(directory/"owner0000.npy", "wb") as stream:
+            np.save(stream, np.asarray(state), allow_pickle=False)
+            stream.flush()
+            os.fsync(stream.fileno())
         write_json(directory/"progress.json", progress)
         pending = directory/"manifest.pending.json"
         write_json(pending, dict(schema=1, generation=self.generation,

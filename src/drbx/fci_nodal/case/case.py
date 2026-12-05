@@ -113,10 +113,14 @@ def _execute(name, options, out, inputs, settings):
     reply = out / "worker_reply.pkl"
     env = {**os.environ, **settings}
     env.pop("DRBX_HOST_DEVICE_COUNT", None)
-    subprocess.run(
-        [sys.executable, "-B", "-m", f"{__package__}._worker", name, str(out), str(reply)],
-        env=env, input=pickle.dumps((options, inputs)), check=True,
-    )
+    try:
+        subprocess.run(
+            [sys.executable, "-B", "-m", f"{__package__}._worker", name, str(out), str(reply)],
+            env=env, input=pickle.dumps((options, inputs)), check=True,
+        )
+    except subprocess.CalledProcessError as error:
+        # The worker has printed its own error; the parent's traceback adds only the command line.
+        raise ValueError(f"Stage {name} failed with exit status {error.returncode}; its error is above") from None
     with reply.open("rb") as stream:
         return pickle.load(stream)
 
