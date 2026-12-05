@@ -7,16 +7,12 @@ def test_runtime_resolution_limits_and_overrides(runtime_module):
     runtime = runtime_module().RuntimeOptions()
     driver = runtime_module('case.case')
     assert driver._settings('mms_run')['XLA_FLAGS'].endswith('=1')
-    runtime.check_mms_owner_count(16, 2)
-    with pytest.raises(ValueError, match='one owner'):
-        runtime.check_mms_owner_count(32, 2)
     runtime.check_first_milestone(16)
     with pytest.raises(ValueError, match='resolution 16 only'):
         runtime.check_first_milestone(32)
-    varied = replace(runtime, owner_count=2, cpu_device_count=2, single_owner_from_resolution=None,
+    varied = replace(runtime, owner_count=2, cpu_device_count=2,
                      first_milestone_resolution=32)
     assert driver._settings('mms_run', host_cpu_devices=varied.cpu_device_count)['XLA_FLAGS'].endswith('=2')
-    varied.check_mms_owner_count(32, 2)
     varied.check_first_milestone(32)
     varied.check_cpu_device_capacity(2)
     with pytest.raises(ValueError, match='needs that many CPU devices'):

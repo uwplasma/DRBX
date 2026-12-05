@@ -124,8 +124,6 @@ def resolve_case_options(config):
 
     run, geometry = config["fci_nodal"], config["geometry"]
     field, mms = config["field_filter"], config["mms"]
-    if mms.device != "auto":
-        validate_mms_device(mms.device, mms.launch_mode, owners=run.owners)
     limits = mms.rank_rss_limit_bytes is not None or mms.run_timeout_seconds is not None
     if limits and mms.launch_mode == "local":
         raise ValueError("[mms] rank RSS and timeout options require launch_mode = 'per_owner'")
@@ -154,7 +152,6 @@ def resolve_case_options(config):
                           stage_threads=run.threads, memory_budget_bytes=run.memory_budget_bytes,
                           build_devices=run.build_devices)
     runtime.check_cpu_device_capacity(runtime.cpu_device_count)
-    runtime.check_mms_owner_count(run.resolution, runtime.owner_count)
     if mms.stop_after_first:
         runtime.check_first_milestone(run.resolution)
     return options

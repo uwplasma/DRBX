@@ -263,8 +263,9 @@ records evaluated in each scan step of the advance. When omitted, the run uses
 the value stored in the built operators. The override is part of the run and
 checkpoint identity. With local launch and one owner, the advance runs on
 the first GPU that JAX finds (`mms.device = "auto"`, the default) and on CPU
-otherwise; set `mms.device = "cpu"` or `"gpu"` to choose. Build, wall data and
-preparation run on CPU. GPU results agree with CPU results to
+otherwise. Set `mms.device = "gpu"` to advance with local launch on the first
+visible GPUs, one per owner, or set `mms.device = "cpu"` to use CPU. Build,
+wall data and preparation run on CPU. GPU results agree with CPU results to
 round-off, with last-bit differences expected. Supply a GPU-enabled JAX
 installation matching the installed JAX version. DRBX does not install it.
 
