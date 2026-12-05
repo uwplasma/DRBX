@@ -1,4 +1,5 @@
 import json
+import os
 from pathlib import Path
 
 import numpy as np
@@ -76,3 +77,79 @@ def test_segment_controls_do_not_change_run_identity(tmp_path, monkeypatch):
     assert invocations[0][0]["options"] == invocations[1][0]["options"]
     assert invocations[0][0]["case_id"] == invocations[1][0]["case_id"]
     assert invocations[0][1] == invocations[1][1]
+
+
+def test_damaged_newest_slot_falls_back_to_older(tmp_path, snapshot, capsys):
+    state, progress = snapshot
+    checkpoint = Checkpoint(tmp_path, {})
+    checkpoint.save(state, progress)
+    checkpoint.save(state+1, dict(progress, steps=2))
+    (tmp_path/"slot-1/owner0000.npy").write_bytes(b"damaged")
+    resumed = Checkpoint(tmp_path, {})
+    saved, meta = resumed.load()
+    assert saved.tobytes() == state.tobytes() and meta["steps"] == 1
+    assert "file hash differs" in capsys.readouterr().out
+    # The next save overwrites the damaged slot.
+    resumed.save(state+2, dict(progress, steps=3))
+    assert Checkpoint(tmp_path, {}).load()[1]["steps"] == 3
+
+
+def test_checkpoint_files_reach_disk_before_publication(tmp_path, snapshot, monkeypatch):
+    events, fsync, replace = [], os.fsync, Path.replace
+
+    def synced(descriptor):
+        events.append("fsync")
+        fsync(descriptor)
+
+    def renamed(path, target):
+        events.append(path.name)
+        return replace(path, target)
+
+    monkeypatch.setattr(os, "fsync", synced)
+    monkeypatch.setattr(Path, "replace", renamed)
+    Checkpoint(tmp_path, {}).save(*snapshot)
+    assert events == ["fsync", "fsync", "fsync", "manifest.pending.json"]
+
+
+def test_worker_failure_is_one_error(tmp_path):
+    from drbx.fci_nodal.case import case as driver
+
+    with pytest.raises(ValueError, match="Stage missing failed with exit status 1"):
+        driver._execute("missing", {}, tmp_path, {}, {})
+
+
+@pytest.mark.parametrize("corrupted_slot", [0, 1])
+@pytest.mark.parametrize("contents", ['{"generation":', '{"generation": null, "schema": 1, "files": {}}'])
+def test_unreadable_manifest_preserves_other_slot(tmp_path, snapshot, capsys, corrupted_slot, contents):
+    state, progress = snapshot
+    checkpoint = Checkpoint(tmp_path, {})
+    checkpoint.save(state, progress)
+    checkpoint.save(state+1, dict(progress, steps=2))
+    (tmp_path/f"slot-{corrupted_slot}/manifest.json").write_text(contents)
+
+    resumed = Checkpoint(tmp_path, {})
+    saved, meta = resumed.load()
+    good_slot = 1 - corrupted_slot
+    np.testing.assert_array_equal(saved, state + good_slot)
+    assert meta["steps"] == 1 + good_slot
+    assert "manifest is unreadable" in capsys.readouterr().out
+    resumed.save(state+2, dict(progress, steps=3))
+    assert Checkpoint(tmp_path, {}).load()[1]["steps"] == 3
+
+
+def test_newest_valid_incompatible_checkpoint_takes_precedence(tmp_path, snapshot, capsys):
+    state, progress = snapshot
+    checkpoint = Checkpoint(tmp_path, dict(threads=2))
+    checkpoint.save(state, progress)
+    newer = Checkpoint(tmp_path, dict(threads=2))
+    newer.load()
+    newer.identity = {"threads": 3}
+    newer.save(state+1, dict(progress, steps=2))
+    assert Checkpoint(tmp_path, dict(threads=2)).load() is None
+    assert "identity differs: threads" in capsys.readouterr().out
+
+    path = tmp_path/"slot-1/manifest.json"
+    manifest = json.loads(path.read_text())
+    path.write_text(json.dumps(dict(manifest, schema=2)))
+    with pytest.raises(ValueError, match="Unsupported MMS checkpoint schema"):
+        Checkpoint(tmp_path, dict(threads=2)).load()

@@ -160,6 +160,7 @@ def _check_publication(case_dir, options, *, verify_only=False):
 
 def build(config, say, *, verify_only=False):
     from .case import build_case
+    from .evaluators.magnetic_field_evaluator import Dataset, _scalar_int
 
     case_dir = config["fci_nodal"].case_dir.resolve()
     options = resolve_case_options(config)
@@ -170,6 +171,12 @@ def build(config, say, *, verify_only=False):
     for path in (options.metric.makegrid_path, options.metric.vessel_path):
         if not path.is_file():
             raise ValueError(f"Missing device input: {path}")
+    # The metric worker and the perpendicular stage reject these only minutes into the build.
+    with Dataset(str(options.metric.makegrid_path)) as grid:
+        periods, groups = _scalar_int(grid, "nfp"), _scalar_int(grid, "nextcur")
+    if (periods, groups) != (config["fci_nodal"].field_periods, len(options.metric.makegrid_currents)):
+        raise ValueError(f"The MAKEGRID file has nfp = {periods} and {groups} coil groups; the deck needs "
+                         "[fci_nodal] field_periods and [geometry] makegrid_currents to match")
     manifest = build_case(options, case_dir)
     say(f"published {manifest}")
     return manifest

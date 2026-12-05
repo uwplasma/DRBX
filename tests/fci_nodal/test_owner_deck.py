@@ -1,6 +1,7 @@
 """Exercise the deck entry points with a small case file."""
 
 
+from netCDF4 import Dataset
 import pytest
 
 from drbx.cli import main
@@ -10,6 +11,12 @@ from drbx.fci_nodal import deck as nodal_deck
 from drbx.fci_nodal.case.storage import CaseWriter
 from drbx.fci_nodal.case.pipeline import settings
 from drbx.fci_nodal.case.case import _settings
+
+
+def write_grid(path, nfp=4, nextcur=1):
+    with Dataset(path, "w") as grid:
+        grid.createVariable("nfp", "i4")[...] = nfp
+        grid.createVariable("nextcur", "i4")[...] = nextcur
 
 
 def write_deck(tmp_path, owner_setting="", tables=""):
@@ -38,7 +45,7 @@ table_grid = [257, 256, 1.02]
         + tables,
         encoding="utf-8",
     )
-    (tmp_path / "grid.nc").touch()
+    write_grid(tmp_path / "grid.nc")
     (tmp_path / "vessel.txt").touch()
     return deck
 
@@ -232,3 +239,18 @@ def test_owner_deck_rejects_retired_geometry_key(tmp_path, key, value):
     expected = rf"unknown \[geometry\] key\(s\): \['{key}'\]"
     with pytest.raises(SystemExit, match=expected):
         main(["inspect", str(deck)])
+
+
+@pytest.mark.parametrize("periods, groups", [(1, 1), (4, 2)])
+def test_build_rejects_deck_that_disagrees_with_device(tmp_path, monkeypatch, periods, groups):
+    deck = write_deck(tmp_path)
+    deck.write_text(deck.read_text().replace("field_periods = 4", f"field_periods = {periods}"))
+    write_grid(tmp_path / "grid.nc", nextcur=groups)
+    monkeypatch.setattr(case, "build_case", lambda *_: pytest.fail("build started"))
+    with pytest.raises(SystemExit, match="MAKEGRID file has nfp = 4 and"):
+        main(["build", str(deck)])
+
+
+def test_verify_only_without_a_case(tmp_path):
+    with pytest.raises(SystemExit, match="No published case at .*Run drbx build"):
+        main(["build", str(write_deck(tmp_path)), "--verify-only"])
