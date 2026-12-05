@@ -79,7 +79,8 @@ def _rank_environment(settings):
            if not key.lower().endswith('_proxy')}
     for key in ('DRBX_HOST_DEVICE_COUNT','JAX_NUM_CPU_DEVICES','JAX_CPU_COLLECTIVES_IMPLEMENTATION'):
         env.pop(key,None)
-    env.update(XLA_FLAGS='--xla_force_host_platform_device_count=1 --xla_cpu_multi_thread_eigen=false',
+    flags = env.get("XLA_FLAGS", "")
+    env.update(XLA_FLAGS=f'{flags} --xla_force_host_platform_device_count=1 --xla_cpu_multi_thread_eigen=false'.lstrip(),
                GLOO_SOCKET_IFNAME='lo0' if sys.platform=='darwin' else 'lo',
                JAX_PLATFORMS='cpu',CUDA_VISIBLE_DEVICES='')
     return env
