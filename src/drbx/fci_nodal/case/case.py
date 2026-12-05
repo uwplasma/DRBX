@@ -105,7 +105,9 @@ def _settings(name, *, stage_threads=2, host_cpu_devices=1, device="cpu"):
         "XLA_FLAGS": f"--xla_force_host_platform_device_count={host_cpu_devices}",
     }
     if name == "mms_run" and device == "gpu":
-        settings.update(JAX_PLATFORMS="cuda,cpu", XLA_PYTHON_CLIENT_PREALLOCATE="false")
+        # cuSPARSE products replace the scatter-add lowering of the owner CSR products.
+        settings.update(JAX_PLATFORMS="cuda,cpu", XLA_PYTHON_CLIENT_PREALLOCATE="false",
+                        JAX_BCOO_CUSPARSE_LOWERING="true")
         settings.pop("CUDA_VISIBLE_DEVICES")
     if name in OWNER_STAGES[1:]:
         # Run stages keep the caller's XLA flags (the device count comes last and wins) and reuse
