@@ -27,7 +27,8 @@ Used by ``tests/test_stellarator_turbulence.py`` and
 
 from __future__ import annotations
 
-from typing import NamedTuple
+import time
+from typing import Callable, NamedTuple
 
 import jax
 import jax.numpy as jnp
@@ -67,9 +68,11 @@ __all__ = [
     "SHEATH_DENSITY_FLOOR",
     "FourFieldBoundaryConditions",
     "TurbulenceRun",
+    "advance_checked",
     "apply_sheath_sink",
     "build_free_decay_boundary_conditions",
     "build_four_field_phi_solver",
+    "checked_step",
     "four_field_rk4_step",
     "multi_mode_state",
     "radial_dirichlet_face_bc",
@@ -195,37 +198,23 @@ def four_field_rk4_step(
         electromagnetic=electromagnetic,
     )
 
-    rhs_1, _timings, phi_1 = compute_4field_blob_rhs(state, phi_guess=phi_guess, **common_kwargs)
-    k1 = rhs_1.rhs
-    stage_1 = state.axpy(k1, scale=0.5 * timestep)
+    # The four stages run in a fori_loop so the RHS and its GMRES solve are
+    # traced once, and on GPU compiled once. XLA:CPU compiles the rolled loop
+    # 4x slower with 4x the memory at 24x32x16 (272 s, 26 GB), so it is
+    # unrolled there.
+    stage_offset = jnp.array([0.5, 0.5, 1.0, 0.0])
+    stage_weight = jnp.array([1.0, 2.0, 2.0, 1.0]) / 6.0
 
-    rhs_2, _timings, phi_2 = compute_4field_blob_rhs(stage_1, phi_guess=phi_1, **common_kwargs)
-    k2 = rhs_2.rhs
-    stage_2 = state.axpy(k2, scale=0.5 * timestep)
+    def stage(index, carry):
+        stage_state, increment, guess = carry
+        rhs, _timings, phi = compute_4field_blob_rhs(stage_state, phi_guess=guess, **common_kwargs)
+        return (state.axpy(rhs.rhs, scale=stage_offset[index] * timestep),
+                increment.axpy(rhs.rhs, scale=stage_weight[index]), phi)
 
-    rhs_3, _timings, phi_3 = compute_4field_blob_rhs(stage_2, phi_guess=phi_2, **common_kwargs)
-    k3 = rhs_3.rhs
-    stage_3 = state.axpy(k3, scale=timestep)
-
-    rhs_4, _timings, phi_4 = compute_4field_blob_rhs(stage_3, phi_guess=phi_3, **common_kwargs)
-    k4 = rhs_4.rhs
-
-    increment = Fci4FieldState(
-        density=(k1.density + 2.0 * k2.density + 2.0 * k3.density + k4.density) / 6.0,
-        omega=(k1.omega + 2.0 * k2.omega + 2.0 * k3.omega + k4.omega) / 6.0,
-        v_ion_parallel=(
-            k1.v_ion_parallel + 2.0 * k2.v_ion_parallel + 2.0 * k3.v_ion_parallel + k4.v_ion_parallel
-        )
-        / 6.0,
-        v_electron_parallel=(
-            k1.v_electron_parallel
-            + 2.0 * k2.v_electron_parallel
-            + 2.0 * k3.v_electron_parallel
-            + k4.v_electron_parallel
-        )
-        / 6.0,
-    )
-    return state.axpy(increment, scale=timestep), phi_4
+    guess = jnp.zeros_like(state.density) if phi_guess is None else phi_guess
+    unroll = 4 if jax.default_backend() == "cpu" else 1
+    _stage, increment, phi = jax.lax.fori_loop(0, 4, stage, (state, state.zeros_like(), guess), unroll=unroll)
+    return state.axpy(increment, scale=timestep), phi
 
 
 def apply_sheath_sink(
@@ -234,7 +223,7 @@ def apply_sheath_sink(
     dt: float,
     *,
     temperature: float = TEMPERATURE,
-) -> tuple[Fci4FieldState, float]:
+) -> tuple[Fci4FieldState, jnp.ndarray]:
     """Bohm sheath density sink on the open-endpoint cells (explicit Euler).
 
     Returns the drained state and the total ion particle loss rate of the
@@ -249,7 +238,67 @@ def apply_sheath_sink(
         v_ion_parallel=state.v_ion_parallel,
         v_electron_parallel=state.v_electron_parallel,
     )
-    return drained, float(sheath.total_ion_particle_loss)
+    return drained, sheath.total_ion_particle_loss
+
+
+def _state_is_valid(state: Fci4FieldState, phi: jnp.ndarray) -> jnp.ndarray:
+    fields = [value for _name, value in state.field_items()] + [phi]
+    finite = jnp.all(jnp.stack([jnp.all(jnp.isfinite(field)) for field in fields]))
+    return finite & (jnp.min(state.density) > 0.0)
+
+
+def checked_step(step: Callable[..., tuple[Fci4FieldState, jnp.ndarray]]) -> Callable:
+    """Wrap ``step(state, phi, *args) -> (state, phi)`` as a step on the carry ``(count, state, phi, ok)``.
+
+    ``ok`` turns False at the first result with a non-finite field or a
+    non-positive density; from then on the carry keeps the last valid state
+    and its potential and ``count`` stops. Jit it once and advance it with
+    :func:`advance_checked`.
+    """
+
+    def advance(carry, *args):
+        done, current, current_phi, ok = carry
+        candidate, candidate_phi = step(current, current_phi, *args)
+        ok = ok & _state_is_valid(candidate, candidate_phi)
+        keep = lambda new, old: jnp.where(ok, new, old)  # noqa: E731
+        return (done + ok.astype(done.dtype), jax.tree_util.tree_map(keep, candidate, current),
+                keep(candidate_phi, current_phi), ok)
+
+    return advance
+
+
+def advance_checked(checked: Callable, state: Fci4FieldState, phi: jnp.ndarray, steps: int,
+                    *args) -> tuple[Fci4FieldState, jnp.ndarray, jnp.ndarray]:
+    """Take up to ``steps`` steps of ``checked = jax.jit(checked_step(step))`` without a host sync.
+
+    Returns the last valid state, its potential and the number of valid steps;
+    compare the count with ``steps`` on the host to detect a failure (steps
+    after a failure repeat the failed one and are discarded). The loop is on
+    the host because XLA:CPU compiles a ``lax.while_loop`` around the step's
+    GMRES loops badly: over 117 GB on jax 0.6.2 (while-loop simplifier) and
+    15 s longer on jax 0.12.1 at 12x16x8.
+    """
+
+    # A weakly typed 0 would make the second call compile again.
+    carry = (jnp.zeros((), dtype=jnp.int32), state, phi, jnp.asarray(True))
+    for _ in range(steps):
+        carry = checked(carry, *args)
+    done, state, phi, _ok = carry
+    return state, phi, done
+
+
+def _summary(state: Fci4FieldState) -> str:
+    return (f"min n = {float(jnp.min(state.density)):.3e}, max|omega| = {float(jnp.max(jnp.abs(state.omega))):.3e}, "
+            f"max|V_e| = {float(jnp.max(jnp.abs(state.v_electron_parallel))):.3e}")
+
+
+def _invalid_step_message(last_valid: Fci4FieldState, failed: Fci4FieldState, failed_phi: jnp.ndarray,
+                          step_index: int, dt: float) -> str:
+    fields = [*failed.field_items(), ("phi", failed_phi)]
+    bad = [name for name, field in fields if not bool(jnp.all(jnp.isfinite(field)))]
+    reason = f"non-finite {', '.join(bad)}" if bad else f"min density {float(jnp.min(failed.density)):.3e} <= 0"
+    return (f"four-field run stopped at step {step_index} (t = {step_index * dt:.6g}, dt = {dt:.3g}): {reason}. "
+            f"Last valid step: {_summary(last_valid)}. Reduce dt.")
 
 
 def multi_mode_state(
@@ -318,18 +367,21 @@ def run_stellarator_turbulence(geometry: FciGeometry3D, *, steps: int, dt: float
     phi_guess = jnp.zeros(geometry.shape, dtype=jnp.float64)
     density_frames, omega_frames, times, content, flux = [], [], [], [], []
 
-    # The whole RK4 step (four RHS evaluations, each with a GMRES phi
-    # inversion) is sync-free, so compile it once and run it as a single
-    # XLA program.
-    jitted_step = jax.jit(
-        lambda current, guess: four_field_rk4_step(
+    def step(current, guess):
+        # The whole RK4 step (four RHS evaluations, each with a GMRES phi
+        # inversion) and the sheath sink are sync-free.
+        current, guess = four_field_rk4_step(
             current, geometry=geometry, timestep=dt, parameters=parameters,
             curvature_coefficients=curvature, stencil_builder=stencil_builder,
             conservative_stencil_builder=conservative_builder,
             boundary_conditions=boundary_conditions, phi_face_projectors=projectors,
             phi_inverse_solver=phi_solver, phi_guess=guess, electromagnetic=closure,
         )
-    )
+        return (apply_sheath_sink(current, geometry, dt)[0], guess) if sheath_sink else (current, guess)
+
+    # Chunks of up to frame_stride checked steps; between chunks the host
+    # checks the step count, records a frame and prints progress.
+    advance = jax.jit(checked_step(step))
     apar_frames, energies = [], []
 
     def record(step_index, current):
@@ -351,12 +403,21 @@ def run_stellarator_turbulence(geometry: FciGeometry3D, *, steps: int, dt: float
             energies.append([float(e) for e in em_energies(closure, current, phi, apar, jacobian)])
 
     record(0, state)
-    for step_index in range(1, steps + 1):
-        state, phi_guess = jitted_step(state, phi_guess)
-        if sheath_sink:
-            state, _loss = apply_sheath_sink(state, geometry, dt)
-        if step_index % frame_stride == 0 or step_index == steps:
-            record(step_index, state)
+    start, last_print, step_index = time.perf_counter(), 0.0, 0
+    while step_index < steps:
+        count = min(frame_stride, steps - step_index)
+        state_next, phi_next, done = advance_checked(advance, state, phi_guess, count)
+        if int(done) < count:
+            failed, failed_phi = jax.jit(step)(state_next, phi_next)
+            raise FloatingPointError(_invalid_step_message(state_next, failed, failed_phi,
+                                                           step_index + int(done) + 1, dt))
+        state, phi_guess, step_index = state_next, phi_next, step_index + count
+        record(step_index, state)
+        elapsed = time.perf_counter() - start
+        if step_index in (count, steps) or elapsed - last_print >= 10.0:
+            print(f"[turbulence] step {step_index}/{steps} t = {step_index * dt:.4g} {_summary(state)} "
+                  f"({elapsed:.1f} s)", flush=True)
+            last_print = elapsed
 
     return TurbulenceRun(np.stack(density_frames), np.stack(omega_frames),
                          np.asarray(times), np.asarray(content), np.asarray(flux),
