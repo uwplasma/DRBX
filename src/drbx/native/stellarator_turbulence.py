@@ -81,6 +81,7 @@ __all__ = [
     "build_free_decay_boundary_conditions",
     "StepLimit",
     "build_four_field_phi_solver",
+    "checked_step",
     "four_field_rk4_step",
     "four_field_step_limit",
     "jit_with_array_arguments",
@@ -365,34 +366,43 @@ def _state_is_valid(state: Fci4FieldState, phi: jnp.ndarray) -> jnp.ndarray:
     return finite & (jnp.min(state.density) > 0.0)
 
 
-def advance_checked(
-    step: Callable[[Fci4FieldState, jnp.ndarray], tuple[Fci4FieldState, jnp.ndarray]],
-    state: Fci4FieldState,
-    phi: jnp.ndarray,
-    steps: jnp.ndarray | int,
-) -> tuple[Fci4FieldState, jnp.ndarray, jnp.ndarray]:
-    """Take up to ``steps`` steps of ``step(state, phi) -> (state, phi)`` in one ``while_loop``.
+def checked_step(step: Callable[..., tuple[Fci4FieldState, jnp.ndarray]]) -> Callable:
+    """Wrap ``step(state, phi, *args) -> (state, phi)`` as a step on the carry ``(count, state, phi, ok)``.
 
-    The loop stops at the first step whose result has a non-finite field or a
-    non-positive density and returns the last valid state, its potential and
-    the number of steps completed. ``steps`` may be traced, so one compiled
-    chunk serves every chunk length. Jit it and compare the count with
-    ``steps`` on the host to detect a failure.
+    ``ok`` turns False at the first result with a non-finite field or a
+    non-positive density; from then on the carry keeps the last valid state
+    and its potential and ``count`` stops. Jit it once and advance it with
+    :func:`advance_checked`.
     """
 
-    def cond(carry):
-        done, _state, _phi, ok = carry
-        return ok & (done < steps)
-
-    def body(carry):
-        done, current, current_phi, _ok = carry
-        candidate, candidate_phi = step(current, current_phi)
-        ok = _state_is_valid(candidate, candidate_phi)
+    def advance(carry, *args):
+        done, current, current_phi, ok = carry
+        candidate, candidate_phi = step(current, current_phi, *args)
+        ok = ok & _state_is_valid(candidate, candidate_phi)
         keep = lambda new, old: jnp.where(ok, new, old)  # noqa: E731
         return (done + ok.astype(done.dtype), jax.tree_util.tree_map(keep, candidate, current),
                 keep(candidate_phi, current_phi), ok)
 
-    done, state, phi, _ok = jax.lax.while_loop(cond, body, (jnp.asarray(0), state, phi, jnp.asarray(True)))
+    return advance
+
+
+def advance_checked(checked: Callable, state: Fci4FieldState, phi: jnp.ndarray, steps: int,
+                    *args) -> tuple[Fci4FieldState, jnp.ndarray, jnp.ndarray]:
+    """Take up to ``steps`` steps of ``checked = jax.jit(checked_step(step))`` without a host sync.
+
+    Returns the last valid state, its potential and the number of valid steps;
+    compare the count with ``steps`` on the host to detect a failure (steps
+    after a failure repeat the failed one and are discarded). The loop is on
+    the host because XLA:CPU compiles a ``lax.while_loop`` around the step's
+    GMRES loops badly: over 117 GB on jax 0.6.2 (while-loop simplifier) and
+    15 s longer on jax 0.12.1 at 12x16x8.
+    """
+
+    # A weakly typed 0 would make the second call compile again.
+    carry = (jnp.zeros((), dtype=jnp.int32), state, phi, jnp.asarray(True))
+    for _ in range(steps):
+        carry = checked(carry, *args)
+    done, state, phi, _ok = carry
     return state, phi, done
 
 
@@ -491,13 +501,12 @@ def run_stellarator_turbulence(geometry: FciGeometry3D, *, steps: int, dt: float
         )
         return (apply_sheath_sink(current, geometry, step_dt)[0], guess) if sheath_sink else (current, guess)
 
-    # One compiled chunk of up to frame_stride steps at a traced dt; between
+    # Chunks of up to frame_stride checked steps at a traced dt; between
     # chunks the host checks the step count, caps dt at the explicit limit,
     # records a frame and prints progress. The arrays the step closes over are
     # passed as arguments, not compiled in as constants.
-    chunk = jit_with_array_arguments(
-        lambda current, guess, count, step_dt: advance_checked(lambda s, p: step(s, p, step_dt), current, guess, count),
-        state, phi_guess, jnp.asarray(frame_stride), jnp.asarray(dt, dtype=jnp.float64))
+    advance = jit_with_array_arguments(checked_step(step), (jnp.zeros((), dtype=jnp.int32), state, phi_guess,
+                                                            jnp.asarray(True)), dt)
     step_limit = jax.jit(lambda current, guess: four_field_step_limit(
         current, guess, geometry=geometry, parameters=parameters, stencil_builder=stencil_builder,
         boundary_conditions=boundary_conditions))
@@ -532,7 +541,7 @@ def run_stellarator_turbulence(geometry: FciGeometry3D, *, steps: int, dt: float
                   f"electron wave {float(limit.parallel_electron_wave):.3g}, ExB {float(limit.exb_advection):.3g}, "
                   f"diffusion {float(limit.diffusion):.3g})", flush=True)
             step_dt = capped
-        state_next, phi_next, done = chunk(state, phi_guess, count, step_dt)
+        state_next, phi_next, done = advance_checked(advance, state, phi_guess, count, step_dt)
         if int(done) < count:
             failed, failed_phi = jax.jit(step)(state_next, phi_next, step_dt)
             raise FloatingPointError(_invalid_step_message(state_next, failed, failed_phi, step_index + int(done) + 1,
