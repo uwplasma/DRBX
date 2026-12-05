@@ -66,50 +66,120 @@ Relative paths resolve from the deck file. The
 
 ## What a build costs
 
-| Machine | Workers | Wall time | Memory |
-| --- | ---: | ---: | --- |
-| one 64-core node (EPYC 7763) | 64 | 649–674 s (4 builds) | about 60 GiB (PSS) |
-| same node, 8 pinned cores | 8 | 954 s | |
-| 14-core laptop, loaded by other work | 12 | 867 s | 3.1 GiB peak per worker |
+Resolution 16, one 64-core node (EPYC 7763), workers pinned to cores
+`0..W-1`, `workers` = `threads` = W; memory is the proportional set size
+(PSS) peak of the build process tree:
 
-At 64 workers the stages take, in seconds: metric 103–109, field_table 80,
-polygon 183–206, geometry 182–184, parallel 31–38, perpendicular 27,
-owner_inputs 22–24. Geometry uses one process per source plane (4 here), so it
-takes about 180 s at any count from 8 up. Each worker loads the metric and
-field table, about 1 GiB: set both `workers` keys to
+| Workers | 1 | 8 | 16 | 32 | 64 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Wall time, s | 2763 | 939 | 761 | 633 | 631 |
+| Memory, GiB | 2.4 | 6.3 | 12.9 | 28.1 | 57.6 |
+
+Scaling stops at 32 workers: 64 workers take the same time with twice the
+memory. Geometry uses one process per source plane (4 at resolution 16), so it
+takes 170 s at any count from 8 up; polygon tracing gains nothing past 32
+workers; `perpendicular_operators` and `owner_inputs` use 1–4 cores at any
+count. Each polygon worker holds about 0.9 GiB: set both `workers` keys to
 `min(physical cores, 32, available RAM / 1.2 GiB)`. Worker and thread counts
 are part of each stage's identity, so changing them rebuilds instead of resuming.
 
+Larger resolutions, 64 workers, one build each. "Full" is a build from scratch
+(PSS); "from polygon" reused the metric and field table, which do not depend
+on the resolution (about 180 s), and ran beside 2–4-core GPU runs on the same
+node (summed RSS, which counts shared pages more than once):
+
+| Resolution | Full: s, GiB | From polygon: s, GiB | Case on disk |
+| ---: | ---: | ---: | ---: |
+| 24 | 857, 53.8 | 748, 62.2 | 3.4–3.7 GB |
+| 32 | | 1032, 76.0 | 8.6 GB |
+| 40 | | 1312, 70.9 | 16 GB |
+| 48 | 2059, 73.4 | | 24 GB |
+
+`owner_inputs` runs on one core and takes 24 s at 16 and 126–192 s from 24 up;
+it is repeated for every owner count.
+
 ## What a step costs
 
-| One SSPRK3 step, resolution 16 (4,064 nodes) | Seconds |
-| --- | ---: |
-| one A100, `mms.device = "gpu"` | 0.23–0.24 |
-| CPU, one 64-core node, `fci_nodal.threads` 16 to 128 | 1.45–1.59 |
-| CPU, same node, default `threads = 2` | 2.56 (one run) |
+One SSPRK3 step, one owner, `threads = 16`, mean over steps 2–8; every row is
+one node with 64 cores and four A100-40GB:
 
-Both devices are under-used at this size: the CPU step keeps 2–5 cores busy
-whatever the thread setting, and the A100 runs at 12–22 % SM utilisation
-(22,659 kernels of about 3 µs per RHS). GPU and CPU agree to 4e-14. Before the first step a run spends 8–14 s in `wall_data`, 22–50 s in
-`mms_prepare` and about 20 s compiling. The stage worker disables the JAX
-compilation cache, forces float64 and replaces `XLA_FLAGS`.
+| Resolution | Grid nodes | CPU, s | One A100, s | Four A100, one process, s |
+| ---: | ---: | ---: | ---: | ---: |
+| 16 | 4,064 | 1.51 | 0.238 | |
+| 24 | 12,960 | 5.4 | 0.41 | 0.32 |
+| 32 | 30,464 | 9.7 | 0.88 | 0.48 |
+| 40 | 58,560 | 22.9–23.4 | 1.33–1.36 | 0.58–0.59 |
+| 48 | 101,088 | 46.1 | 2.29 | 0.86 |
+
+The grid holds about 0.9 N³ nodes. One CPU owner keeps 4–5 cores busy at
+every size and costs 0.32–0.46 ms per node per step. The A100 keeps a kernel
+resident 53 % of the time at 16 and 79–98 % from 24 up, at 23 µs per node per
+step from 40; the XLA allocator reserves 16.5 GiB at 40 and 48. GPU and CPU
+states agree to 2e-14–8e-14 after 8 steps. Before the first step a run spends
+18–49 s in `wall_data` and 26 s (16) to 145 s (48) in `mms_prepare`, on CPU.
+The four-A100 column was measured with the GPU one-owner lock lifted and the
+owner devices taken from all visible GPUs; on this commit the GPU takes one
+owner. The stage worker disables the JAX compilation cache, forces float64 and replaces
+`XLA_FLAGS`.
 
 `fci_nodal.threads` sets the OpenMP/BLAS/NPROC variables of each stage process;
-it neither caps nor pins the XLA thread pool. Use 16 on a node. A GPU run needs
+it neither caps nor pins the XLA thread pool. Use 16 on a node; the default
+`threads = 2` gave 2.56 s per step at resolution 16 (one run). A GPU run needs
 a CUDA build of the installed jax version.
 
 ## Owners and launch modes
 
-Owners split the eta planes into slabs of at least four planes; build each
-owner count in its own `case_dir`. Step time on one 64-core node, two runs, `threads = 16`:
+Owners split the eta planes into slabs of at least four planes, so
+`owners <= resolution / 4`; resolutions must be multiples of 8 from 16 up
+(`Zernike core-ring layout needs n divisible by 8`). Build each owner count in
+its own `case_dir`.
 
-| Owners in one process (`launch_mode = "local"`) | 1 | 2 | 4 |
-| --- | ---: | ---: | ---: |
-| Seconds per step | 1.5–1.6 | 1.6–1.7 | 0.94–1.03 |
+On this commit `per_owner` and `scheduler` launches with more than one owner
+stop before the first step with
+`Q construction leaf checksum differs: .../wall_ids.npy` (fixed in open PR #169),
+resolution 32 and higher accept one owner only, and the GPU takes one owner
+with local launch. The multi-owner numbers below were measured with the
+checksum fix of #169 and, at resolution 32 and higher, with the one-owner lock
+lifted; every multi-owner state agreed with one owner to 8.5e-14 after 8 steps.
 
-On this commit, `per_owner` and `scheduler` launches with more than one owner,
-on one node or several, stop before the first step with
-`Q construction leaf checksum differs: .../wall_ids.npy` (fixed in open PR #169).
+| Resolution | One owner, s | Best on one node, s | Owners, launch | Two nodes, s | Four nodes, s |
+| ---: | ---: | ---: | --- | ---: | ---: |
+| 16 | 1.51 | 0.96 | 4, local | | |
+| 24 | 5.4 | 2.85–3.00 | 6, local | 3.4–3.5 | 3.4–3.5 (4 owners) |
+| 32 | 9.7 | 3.91 | 8, scheduler | 3.71–3.73 | 3.85–3.87 |
+| 40 | 22.9–23.4 | 6.19–6.26 | 8, scheduler | | |
+| 48 | 46.1 | 6.85 | 8, scheduler | 5.86 | 5.94 |
+
+A multi-owner step does not go below about 3 s at 24 and 32 or about 6 s at
+40 and 48, whatever the owner count, so more owners pay only when one owner
+takes several times that: 1.6x at 16, 1.9x at 24, 2.5x at 32, 3.7x at 40 and
+6.7x at 48 on one node. Two owners in one process can be slower than one
+(11.5 s against 9.7 s at 32). From four owners up, `scheduler` ranks beat
+`local` (6.3 s against 10.5 s with 8 owners at 40) and `per_owner` is 5–20 %
+slower than `scheduler`. A second or fourth node gives nothing at 24 and 32
+and 15–25 % at 48, because the work per rank does not change.
+
+![Build time per stage against workers, step time against grid nodes, and CPU speedup against owners](media/fci_nodal_scaling.png)
+
+### Several nodes on a Slurm cluster
+
+Run the driver in the batch script on the first node of the allocation and set:
+
+```toml
+[mms]
+launch_mode = "scheduler"
+collectives_interface = "<high-speed network interface>"
+rank_command = ["srun", "--overlap", "-N", "<nodes>", "-n", "<owners>",
+                "--ntasks-per-node", "<owners per node>",
+                "--cpus-per-task", "<hardware threads per node / owners per node>",
+                "--gpu-bind=none", "--cpu-bind=cores"]
+```
+
+`srun`'s block distribution puts rank 0 on the driver host, which the launcher
+requires. If the script itself runs inside an `srun` step (for example from
+`salloc`), unset every `SLURM_*` variable except `SLURM_JOB_ID` first, or the
+inner `srun` fails with `Only allocated 1 nodes asked for 2`. Do not run two
+runs of one `case_dir` at the same time.
 
 ## Limits the code enforces
 
