@@ -228,7 +228,7 @@ def _run_owner_mms(case, mms_options, *, stage_threads, controls):
     parts = binding(initial[0])["options"]["owner_count"]
     launch = mms_options.get("launch_mode", "local")
     device = mms_options.get("device", "cpu")
-    validate_mms_device(device, launch, owners=parts)
+    validate_mms_device(device, launch)
     if controls and parts != 1:
         raise ValueError("MMS segment and checkpoint controls require one owner")
     requested = mms_options["runtime"]

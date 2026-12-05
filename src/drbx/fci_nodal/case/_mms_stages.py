@@ -79,16 +79,15 @@ def _write_rows(out, resolution, arrays, *, name):
             np.savez(root/"static_rhs.npz", **rows)
 
 
-def _first_gpu(jax):
-    message = ("No GPU is visible to JAX. Select a visible GPU and use a GPU build "
-               "matching the installed JAX version.")
+def _gpus(jax, owners):
     try:
         devices = jax.devices("gpu")
-    except RuntimeError as error:
-        raise ValueError(message) from error
-    if not devices:
-        raise ValueError(message)
-    return devices[0]
+    except RuntimeError:
+        devices = []
+    if len(devices) < owners:
+        raise ValueError(f"{owners} owner(s) need {owners} visible GPU(s); JAX sees {len(devices)}. "
+                         "Select visible GPUs and use a GPU build matching the installed JAX version.")
+    return tuple(devices[:owners])
 
 
 def run(options, out, inputs, *, rank=None):
@@ -101,7 +100,7 @@ def run(options, out, inputs, *, rank=None):
     import jax.numpy as jnp
     import numpy as np
 
-    devices = (_first_gpu(jax),) if options.get("device") == "gpu" else None
+    devices = _gpus(jax, options["runtime"].owner_count) if options.get("device") == "gpu" else None
 
     from ..operator_build.perp.sbp_setup import _layout
     from ..drb import Switches
@@ -120,7 +119,6 @@ def run(options, out, inputs, *, rank=None):
     p, meta, construction, indexed = validate_inputs(inputs, parts=runtime.owner_count,
         indexed_identity=None if rank is None else rank["indexed"])
     layout = _layout(dict(p.manifest, n=p.manifest["N"]))
-    runtime.check_mms_owner_count(layout.n, p.parts)
     first = options.get("stop_after_first", False)
     if first:
         runtime.check_first_milestone(layout.n)
