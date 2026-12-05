@@ -299,6 +299,29 @@ stops before its first step with
 process (`local`) agree with one owner to 2.3e-14 relative after 8 steps at
 resolution 16.
 
+## Accuracy
+
+HSX, floating wall, `wall_flat_temperature`, one owner, one A100. Hp-RMS error over all nodes
+at \(t = 5\times10^{-3}\); \(p\) is the observed order from 16 to 32:
+
+| Field | N = 16 | N = 24 | N = 32 | \(p\) |
+| --- | ---: | ---: | ---: | ---: |
+| \(n\) | 7.43e-3 | 4.38e-3 | 3.14e-3 | 1.25 |
+| \(T_e\) | 2.13e-2 | 5.92e-3 | 2.49e-3 | 3.09 |
+| \(T_i\) | 5.20e-3 | 2.50e-3 | 1.43e-3 | 1.86 |
+| \(V_{\parallel i}\) | 0.175 | 0.115 | 7.74e-2 | 1.17 |
+| \(w\) | 3.22 | 1.52 | 0.770 | 2.06 |
+| \(\Omega\) | 8.95e-4 | 6.96e-4 | 5.62e-4 | 0.67 |
+| \(V_{\parallel e}\) | 0.489 | 0.227 | 0.123 | 1.99 |
+| \(\phi\) | 1.00 | 0.362 | 0.217 | 2.21 |
+| \(A_\parallel\) | 1.63e-3 | 7.74e-4 | 4.02e-4 | 2.02 |
+
+The error is accumulated spatial truncation error, dominated by the Dirichlet
+wall closure of the \(V_{\parallel i}\)/\(V_{\parallel e}\) parallel diffusion,
+which converges at order 0.6 in the outermost band (\(u > 0.95\)). The time step
+does not matter: the default \(\Delta t\) and a fixed \(\Delta t = 2.5\times10^{-5}\)
+give the same errors to 3 digits, and halving it at N = 16 changes none of them.
+
 ## Known limits
 
 - Only the manufactured-solution run exists on this branch. Physical initial
@@ -317,12 +340,8 @@ resolution 16.
   \(\chi\) raises \(\Delta t\) without any other check. The driver stops
   with `Nonfinite or nonpositive owner MMS state` when a stage leaves
   \(n, T_e, T_i > 0\).
-- The MMS error grows between the two targets. Floating wall, resolution 16,
-  Hp-RMS over all nodes from \(t = 6.9\times10^{-4}\) to \(5\times10^{-3}\):
-  \(n\) 9.3e-4 to 7.4e-3, \(T_e\) 5.7e-3 to 2.1e-2, \(V_{\parallel e}\) 0.21 to 0.49,
-  \(\phi\) 0.20 to 1.0. Verification covers resolution 16 only; the
-  order-of-accuracy study that separates resolution error from a defect is
-  outstanding.
+- The MMS error grows between the two targets because of spatial truncation
+  error; see [Accuracy](#accuracy).
 - `jax.jvp` and `jax.grad` of the RHS fail in the AFC statistics (`drb/afc.py`)
   with `Differentiation rule for 'pmin' not implemented`.
 - Multi-process owner runs fail; see
