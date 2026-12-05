@@ -271,8 +271,12 @@ def strong_psi_owner(omega, H, datum, sigma, factors: CoreSchurPreconditioner, s
 
 
 def ampere_owner(lp: LaplacianPlan, factors: CoreSchurPreconditioner, slabs: SlabLayout, n, vi, w,
-                 *, beta, mu, rtol, maxit, c_kappa=1.0, source=None):
-    """Shifted Ampère and current reconstruction, with the Dirichlet Ampère operator."""
+                 *, beta, mu, rtol, maxit, c_kappa=1.0, source=None, diagonal=False):
+    """Shifted Ampère and current reconstruction, with the Dirichlet Ampère operator.
+
+    ``diagonal`` preconditions with the shift ``beta mu n H`` instead of the plane factors of the Laplacian:
+    cheaper per iteration, and better overall only while the shift dominates (large ``beta``).
+    """
     H = lp.Hp[PLAN_HALO:PLAN_HALO + slabs.capacity] * lp.structure.deta
     # Padded entries do not enter the dot products or halo send windows.
     rhs = H * beta * n * (vi - w)
@@ -289,7 +293,10 @@ def ampere_owner(lp: LaplacianPlan, factors: CoreSchurPreconditioner, slabs: Sla
     def norm(r):
         return jnp.sqrt(_owner_sum(jnp.sum(_mask_owned(r * r / H, slabs)), slabs))
 
-    A, info = _solve(matvec, rhs, lambda r: precondition_owner(factors, r, slabs), norm, rtol, slabs, maxit)
+    def precondition(r):
+        return _mask_owned(r / (H * beta * mu * n), slabs) if diagonal else precondition_owner(factors, r, slabs)
+
+    A, info = _solve(matvec, rhs, precondition, norm, rtol, slabs, maxit)
     MA = positive(A)
     j = MA / (H * beta)
     if source is not None:
