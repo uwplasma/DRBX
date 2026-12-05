@@ -17,7 +17,7 @@ import pytest
 
 from drbx.geometry import build_rotating_ellipse_geometry
 from drbx.native.fci_4_field_rhs import Fci4FieldState
-from drbx.native.stellarator_turbulence import advance_checked, run_stellarator_turbulence
+from drbx.native.stellarator_turbulence import advance_checked, checked_step, run_stellarator_turbulence
 
 jax.config.update("jax_enable_x64", True)
 
@@ -74,7 +74,7 @@ def test_checked_advance_stops_at_the_first_invalid_step() -> None:
     def step(current, phi):  # density 1 -> 0.6 -> 0.2 -> -0.2: the third step is invalid
         return current.replace(density=current.density - 0.4), phi + 1.0
 
-    final, phi, done = jax.jit(lambda s, p, n: advance_checked(step, s, p, n))(state, jnp.zeros((2, 2, 2)), 5)
+    final, phi, done = advance_checked(jax.jit(checked_step(step)), state, jnp.zeros((2, 2, 2)), 5)
     assert int(done) == 2
     assert np.allclose(final.density, 0.2) and np.allclose(phi, 2.0)
 
