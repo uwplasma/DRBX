@@ -102,20 +102,22 @@ def test_gpu_run_refuses_missing_device(monkeypatch, missing_backend):
         return []
 
     monkeypatch.setattr(jax, "devices", devices)
-    with pytest.raises(ValueError, match="No GPU is visible to JAX.*GPU build matching the installed JAX"):
-        _mms_stages.run({"device": "gpu"}, None, {})
+    with pytest.raises(ValueError, match="1 owner.*JAX sees 0.*GPU build matching the installed JAX"):
+        _mms_stages.run({"device": "gpu", "runtime": RuntimeOptions()}, None, {})
 
 
-def test_gpu_selection_uses_first_visible_device(monkeypatch):
-    devices = [Device("gpu", 3), Device("gpu", 1)]
+def test_gpu_selection_takes_one_visible_device_per_owner(monkeypatch):
+    devices = [Device("gpu", 3), Device("gpu", 1), Device("gpu", 2)]
     monkeypatch.setattr(jax, "devices", lambda _: devices)
-    assert _mms_stages._first_gpu(jax) is devices[0]
+    assert _mms_stages._gpus(jax, 1) == (devices[0],)
+    assert _mms_stages._gpus(jax, 2) == tuple(devices[:2])
+    with pytest.raises(ValueError, match="4 owner.*need 4 visible GPU.*JAX sees 3"):
+        _mms_stages._gpus(jax, 4)
 
 
 @pytest.mark.parametrize("launch, message", [
     ("per_owner", "require local launch mode"),
     ("scheduler", "require local launch mode"),
-    ("local", "require exactly one owner"),
 ])
 def test_run_mms_refuses_unsupported_gpu_layout(tmp_path, monkeypatch, launch, message):
     initial = (dict(identity=dict(options=dict(owner_count=2))), {})
