@@ -82,7 +82,8 @@ def test_segment_controls_stay_out_of_stage_identity(tmp_path, monkeypatch, sett
             assert options == run_options
             worker_settings = driver._settings(name)
             if options.get("device") == "gpu":
-                worker_settings.update(JAX_PLATFORMS="cuda,cpu", XLA_PYTHON_CLIENT_PREALLOCATE="false")
+                worker_settings.update(JAX_PLATFORMS="cuda,cpu", XLA_PYTHON_CLIENT_PREALLOCATE="false",
+                                       JAX_BCOO_CUSPARSE_LOWERING="true")
                 worker_settings.pop("CUDA_VISIBLE_DEVICES")
             assert settings == worker_settings
             return action(case)

@@ -3,6 +3,7 @@
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, replace
 import fcntl
+from importlib.metadata import version
 import os
 from pathlib import Path
 import pickle
@@ -11,7 +12,7 @@ import sys
 from typing import TYPE_CHECKING
 
 from ._adoption import validate_adoption
-from ._receipts import PREDECESSORS, binding, read_json, receipt_products, stage, verify_chain
+from ._receipts import OWNER_STAGES, PREDECESSORS, binding, read_json, receipt_products, stage, verify_chain
 
 if TYPE_CHECKING:
     from ..geometry_build import GeometryOptions
@@ -104,8 +105,16 @@ def _settings(name, *, stage_threads=2, host_cpu_devices=1, device="cpu"):
         "XLA_FLAGS": f"--xla_force_host_platform_device_count={host_cpu_devices}",
     }
     if name == "mms_run" and device == "gpu":
-        settings.update(JAX_PLATFORMS="cuda,cpu", XLA_PYTHON_CLIENT_PREALLOCATE="false")
+        # cuSPARSE products replace the scatter-add lowering of the owner CSR products.
+        settings.update(JAX_PLATFORMS="cuda,cpu", XLA_PYTHON_CLIENT_PREALLOCATE="false",
+                        JAX_BCOO_CUSPARSE_LOWERING="true")
         settings.pop("CUDA_VISIBLE_DEVICES")
+    if name in OWNER_STAGES[1:]:
+        # Run stages keep the caller's XLA flags (the device count comes last and wins) and reuse
+        # compiled programs across runs, except on jaxlib < 0.10, which can crash deserialising them.
+        settings["XLA_FLAGS"] = f"{os.environ.get('XLA_FLAGS', '')} {settings['XLA_FLAGS']}".lstrip()
+        if tuple(map(int, version("jaxlib").split(".")[:2])) >= (0, 10):
+            del settings["JAX_ENABLE_COMPILATION_CACHE"], settings["DRBX_DISABLE_COMPILATION_CACHE"]
     return settings
 
 

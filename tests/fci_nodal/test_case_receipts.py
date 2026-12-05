@@ -171,8 +171,10 @@ def test_runtime_resolution_limits_and_overrides(runtime_module):
 
 
 @pytest.mark.parametrize('override, expected', [({}, '2'), ({'stage_threads': 8}, '8')])
-def test_stage_thread_environment(runtime_module, override, expected):
+def test_stage_thread_environment(runtime_module, monkeypatch, override, expected):
     driver = runtime_module('case.case')
+    monkeypatch.delenv('XLA_FLAGS', raising=False)
+    monkeypatch.setattr(driver, 'version', lambda _: '0.9.2')
     for stage in driver.PREDECESSORS:
         threads = '1' if stage in ('polygon', 'geometry') else expected
         assert driver._settings(stage, **override) == {
@@ -191,3 +193,15 @@ def test_stage_thread_environment(runtime_module, override, expected):
             'CUDA_VISIBLE_DEVICES': '',
             'XLA_FLAGS': '--xla_force_host_platform_device_count=1',
         }
+
+
+@pytest.mark.parametrize('jaxlib, cached', [('0.9.2', False), ('0.10.0', True), ('0.12.1', True)])
+def test_run_stages_keep_caller_xla_flags_and_the_compilation_cache(runtime_module, monkeypatch, jaxlib, cached):
+    driver = runtime_module('case.case')
+    monkeypatch.setenv('XLA_FLAGS', '--xla_dump_to=dump')
+    monkeypatch.setattr(driver, 'version', lambda _: jaxlib)
+    for stage in driver.PREDECESSORS:
+        settings = driver._settings(stage)
+        run = stage in ('wall_data', 'mms_prepare', 'mms_run')
+        assert settings['XLA_FLAGS'] == ('--xla_dump_to=dump ' if run else '') + '--xla_force_host_platform_device_count=1'
+        assert ('DRBX_DISABLE_COMPILATION_CACHE' in settings) == (not run or not cached)
