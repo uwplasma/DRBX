@@ -1,6 +1,8 @@
 from dataclasses import asdict
 import json
+import os
 from pathlib import Path
+import subprocess
 
 import numpy as np
 import pytest
@@ -126,3 +128,51 @@ def test_pause_leaves_previous_completed_receipt(tmp_path):
                           action=lambda _: (Paused(.005, 6), 0, 0, code_files("mms_run")))
     assert paused == Paused(.005, 6) and stamp is None
     assert receipt.read_bytes() == before
+
+
+def test_damaged_newest_slot_falls_back_to_older(tmp_path, snapshot, capsys):
+    state, progress = snapshot
+    checkpoint = Checkpoint(tmp_path, {})
+    checkpoint.save(state, progress)
+    checkpoint.save(state+1, dict(progress, steps=2))
+    (tmp_path/"slot-1/owner0000.npy").write_bytes(b"damaged")
+    resumed = Checkpoint(tmp_path, {})
+    saved, meta = resumed.load()
+    assert saved.tobytes() == state.tobytes() and meta["steps"] == 1
+    assert "file hash differs" in capsys.readouterr().out
+    # The next save overwrites the damaged slot.
+    resumed.save(state+2, dict(progress, steps=3))
+    assert Checkpoint(tmp_path, {}).load()[1]["steps"] == 3
+
+
+def test_files_reach_disk_before_publication(tmp_path, snapshot, monkeypatch):
+    events, fsync, replace = [], os.fsync, Path.replace
+
+    def synced(descriptor):
+        events.append("fsync")
+        fsync(descriptor)
+
+    def renamed(path, target):
+        events.append(path.name)
+        return replace(path, target)
+
+    monkeypatch.setattr(os, "fsync", synced)
+    monkeypatch.setattr(Path, "replace", renamed)
+    Checkpoint(tmp_path, {}).save(*snapshot)
+    assert events == ["fsync", "fsync", "fsync", "manifest.pending.json"]
+
+    def publish(attempt):
+        (attempt/"result.json").write_text("{}\n")
+        return {"summary": attempt/"result.json"}, 0, 0, code_files("mms_run")
+
+    stage(tmp_path, "mms_run", settings={}, options={}, inputs=(), expected=("summary",), action=publish)
+    assert events[-2:] == ["fsync", "receipt.pending.json"]
+
+
+def test_worker_failure_is_one_error(tmp_path, monkeypatch):
+    def fail(command, **kwargs):
+        raise subprocess.CalledProcessError(1, command)
+
+    monkeypatch.setattr(driver.subprocess, "run", fail)
+    with pytest.raises(ValueError, match="Stage metric failed with exit status 1"):
+        driver._execute("metric", {}, tmp_path, {}, {})
