@@ -227,7 +227,8 @@ def run_mms(case_dir, mms_options, *, stage_threads=2, build_options=None, refer
             if device == "gpu":
                 options["device"] = device
         override = "cpu" if device == "gpu" else "gpu"
-        print(f'MMS route: {device}, {launch}, {parts} owner(s), owner PCG. '
+        preconditioner = options.get("ampere_preconditioner", "plane")
+        print(f'MMS route: {device}, {launch}, {parts} owner(s), owner PCG, Ampère {preconditioner}. '
               f'Override with mms.device = "{override}".', flush=True)
         scientific = {k:v for k,v in options.items() if k not in controls}
         scientific["runtime"] = asdict(options["runtime"])

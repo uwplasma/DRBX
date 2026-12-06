@@ -146,4 +146,7 @@ def test_run_mms_resolves_auto_from_published_owner_count(tmp_path, monkeypatch,
     monkeypatch.setattr(driver, "_execute", execute)
     assert driver.run_mms(tmp_path, {"runtime": RuntimeOptions(), "device": "auto"},
                           stage_threads=4, reference=object()) == {"steps": 1}
-    assert f"MMS route: {device}, local, 2 owner(s)" in capsys.readouterr().out
+    output = capsys.readouterr().out
+    assert f"MMS route: {device}, local, 2 owner(s), owner PCG, Ampère plane." in output
+    override = "cpu" if device == "gpu" else "gpu"
+    assert f'Override with mms.device = "{override}".' in output
