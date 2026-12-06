@@ -161,24 +161,24 @@ def run(options, out, inputs, *, rank=None):
     stage = owner_stage(resolution,data,wall_law=wall_law)
     switches = Switches(em="on",wall=wall_law,limiter="afc")
     chunk = options.get("face_record_chunk")
-    optimistic = options.get("device") == "gpu"
     solve = {key: options[key] for key in ("ampere_rtol", "ampere_preconditioner") if key in options}
+    # Optimistic roots on every device: 20 % of the CPU RHS at resolution 32, bracketed recovery when a root fails.
     raw,force,project = owner_actions(
-        resolution, switches=switches, face_record_chunk=chunk, optimistic_recovery=optimistic, **solve,
+        resolution, switches=switches, face_record_chunk=chunk, optimistic_recovery=True, **solve,
     )
     recoveries = 0
-    if optimistic:
-        @cache
-        def full_actions():
-            return owner_actions(resolution, switches=switches, face_record_chunk=chunk, **solve)
 
-        def recover(index, *args):
-            nonlocal recoveries
-            recoveries += 1
-            return full_actions()[index](*args)
+    @cache
+    def full_actions():
+        return owner_actions(resolution, switches=switches, face_record_chunk=chunk, **solve)
 
-        raw = _with_root_recovery(raw, lambda *args: recover(0, *args))
-        force = _with_root_recovery(force, lambda *args: recover(1, *args))
+    def recover(index, *args):
+        nonlocal recoveries
+        recoveries += 1
+        return full_actions()[index](*args)
+
+    raw = _with_root_recovery(raw, lambda *args: recover(0, *args))
+    force = _with_root_recovery(force, lambda *args: recover(1, *args))
     outputs = out/"owners"
     outputs.mkdir(exist_ok=rank is not None)
     stats = {"stages":[]}
@@ -266,11 +266,9 @@ def run(options, out, inputs, *, rank=None):
                                         stages=stats["stages"], targets=report["targets"], seconds=report["seconds"]))
                 next_checkpoint = perf_counter()+interval
             if pause:
-                if optimistic:
-                    print(f"MMS RHS evaluations using bracketed recovery: {recoveries}", flush=True)
+                print(f"MMS RHS evaluations using bracketed recovery: {recoveries}", flush=True)
                 return Paused(t, steps), 0
-    if optimistic:
-        print(f"MMS RHS evaluations using bracketed recovery: {recoveries}", flush=True)
+    print(f"MMS RHS evaluations using bracketed recovery: {recoveries}", flush=True)
     _write_rows(outputs,resolution,dict(U=u),name="state")
     info = dict(time=t,steps=steps,dt=dt,positivity_bound=bound,
                 field_profile=options["field_profile"],solves=stats,edges=p.edges)

@@ -17,6 +17,8 @@ from .operator import Plan
 from .owner_route_store import addressable, replicate, route_plans
 from .rank_runtime import rank_sbp, read_owned_p
 
+BETA_HAT = 19.29
+
 
 @dataclass(frozen=True)
 class OwnerResolution:
@@ -36,7 +38,7 @@ def perpendicular_partition_specs(plan):
         return replace(shape, **{name:shard for name in fields if getattr(tree, name) is not None})
     return sbp.OwnerPlan(specs(plan.nodal, sbp.NODAL_PLANE_FIELDS),
                          specs(plan.laplacian, sbp.PLANE_FIELDS),
-                         jax.tree.map(lambda _: shard, plan.factors))
+                         *(jax.tree.map(lambda _: shard, f) for f in plan[2:]))
 
 
 def _put_plans(plans, mesh):
@@ -130,7 +132,8 @@ def load_owner_resolution(*, layout, owner_p, q_products, wall_cache, wall_const
         data = rank_sbp(mesh,slabs,owner,owned) if rank_mode else reader(owner, edges=slabs.edges)
         if not np.array_equal(np.asarray(data.nodal.B).ravel()**2, np.asarray(q_B2[device])[:len(ids)]):
             raise ValueError('P/Q normalized magnetic metric differs at owner nodes')
-        plans.append(sbp.build_owner_plan(layout, slabs, owner, data, c_kappa=opts.laplacian_c_kappa))
+        plans.append(sbp.build_owner_plan(layout, slabs, owner, data, c_kappa=opts.laplacian_c_kappa,
+                                          shift=BETA_HAT*options.mu))
         if not rank_mode:
             K[owner] = read_parallel_face_stiffness(owner, node_ids=ids)
         wall_credited_parallel_mass, MB_V = map(np.asarray, read_parallel_mass(owner, node_ids=ids))
@@ -148,7 +151,7 @@ def load_owner_resolution(*, layout, owner_p, q_products, wall_cache, wall_const
     par = NodalPerpendicularParams(rep(.00045), rep(options.tau), rep(np.asarray([1,1.2,1.4,0,0,.8])*1e-5))
     plan = Plan(_put_plans(plans,mesh), par, q.p, q.B, q.BT, q.LN, q.LD, None,
                 rep([.01,400.,11.,5.6,180.,.06]), nodes.put(mass_ratio,mesh,1),
-                nodes.put(dirichlet_ratio,mesh,1), rep(.0027), rep(19.29), opts, q.params,
+                nodes.put(dirichlet_ratio,mesh,1), rep(.0027), rep(BETA_HAT), opts, q.params,
                 wall_ops=wall, afc=graph, runtime_options=options)
     def active(rows):
         return rows.put({i:v>=0 for i,v in rows.ids_by_owner.items()},mesh)

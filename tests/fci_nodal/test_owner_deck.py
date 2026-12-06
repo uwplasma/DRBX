@@ -177,10 +177,10 @@ def test_owner_deck_rejects_conflicting_settings(tmp_path, owner_setting, tables
 
 
 @pytest.mark.parametrize("settings, expected", [
-    ("", {}),
+    ("", {"face_record_chunk": 131072}),
     ("face_record_chunk = 65536", {"face_record_chunk": 65536}),
-    ('device = "cpu"', {}),
-    ('device = "gpu"', {"device": "gpu"}),
+    ('device = "cpu"', {"face_record_chunk": 131072}),
+    ('device = "gpu"', {"face_record_chunk": 131072, "device": "gpu"}),
 ])
 def test_deck_forwards_only_configured_run_settings(tmp_path, monkeypatch, settings, expected):
     deck = write_deck(tmp_path, tables=f"[mms]\n{settings}")

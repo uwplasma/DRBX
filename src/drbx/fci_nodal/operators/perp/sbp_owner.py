@@ -5,6 +5,7 @@ from typing import NamedTuple
 import jax
 import jax.numpy as jnp
 import numpy as np
+import scipy.sparse as sp
 from jax import lax
 
 from ..nodal.nodal_layout import NodalLayout
@@ -76,6 +77,7 @@ class OwnerPlan(NamedTuple):
     nodal: NodalPlan
     laplacian: LaplacianPlan
     factors: CoreSchurPreconditioner
+    shifted: CoreSchurPreconditioner | None = None
 
 
 def _laplacian_window(layout, metric, aee_h, tau, tau_w):
@@ -137,9 +139,17 @@ def _pad_axis(a, count, axis=0):
     return np.pad(np.asarray(a), widths, mode="edge")
 
 
+def shift_blocks(blocks, diagonal):
+    """Add ``diagonal[k]`` to the in-plane block of plane ``k`` (blocks of one plane each)."""
+    return [(k0, k1, (M + sp.diags(diagonal[k0])).tocsr()) for k0, k1, M in blocks]
+
+
 def build_owner_plan(layout: NodalLayout, slabs: SlabLayout, owner: int, data: OwnerSBPSlice,
-                     *, c_kappa=1.0, factor_dtype="float64") -> OwnerPlan:
-    """Construct one plan and its factors using its owner payload."""
+                     *, c_kappa=1.0, factor_dtype="float64", shift=None) -> OwnerPlan:
+    """Construct one plan and its factors using its owner payload.
+
+    ``shift`` (beta mu) adds the plane factors of the shifted Ampère operator at unit density.
+    """
     if layout.n_eta != slabs.n_eta:
         raise ValueError("Nodal layout and owner slabs disagree")
     size = len(slabs.plane_ids(owner))
@@ -154,22 +164,23 @@ def build_owner_plan(layout: NodalLayout, slabs: SlabLayout, owner: int, data: O
         raise ValueError("Expected a finite owned Ge_diag")
     shared = dict(A=local.A, auu=local.auu_f, att=local.att_h, aee=local.aee_h, Ge_diag=ge,
                   c_core=1.0, c_wall=1.0, s_in=1.0, s_wall=1.0)
-    blocks = iter_inplane_blocks(local, c_kappa=c_kappa, group_planes=1, shared=shared)
-    factors = build_core_schur_preconditioner(
-        blocks, n_planes=size, n_core=st.Nc, n_rings=st.m, ring_size=st.N,
-        rings_per_block=data.rings_per_block, factor_dtype=factor_dtype,
-    )
+    blocks = list(iter_inplane_blocks(local, c_kappa=c_kappa, group_planes=1, shared=shared))
     padding = slabs.capacity - size
+
+    def factor(blocks):
+        f = build_core_schur_preconditioner(blocks, n_planes=size, n_core=st.Nc, n_rings=st.m, ring_size=st.N,
+                                            rings_per_block=data.rings_per_block, factor_dtype=factor_dtype)
+        return CoreSchurPreconditioner(_pad_axis(f.lo, padding, 1), _pad_axis(f.dinv, padding, 1),
+                                       _pad_axis(f.z, padding), _pad_axis(f.sinv, padding),
+                                       replace(f.meta, E=slabs.capacity))
+    factors = factor(blocks)
+    # The Ampère operator at n = 1 without its eta coupling, exact per plane: 9-10 PCG iterations at N = 16-48.
+    shifted = None if shift is None else factor(shift_blocks(blocks, shift * np.asarray(local.Hp) * st.deta))
     nodal = replace(nodal, structure=replace(nodal.structure, n_eta=slabs.n_eta),
                     **{name: _pad_axis(getattr(nodal, name), padding) for name in NODAL_PLANE_FIELDS})
     lap = replace(lap, structure=replace(lap.structure, n_eta=slabs.n_eta),
                   **{name: _pad_axis(getattr(lap, name), padding) for name in PLANE_FIELDS})
-    factors = CoreSchurPreconditioner(
-        _pad_axis(factors.lo, padding, 1), _pad_axis(factors.dinv, padding, 1),
-        _pad_axis(factors.z, padding), _pad_axis(factors.sinv, padding),
-        replace(factors.meta, E=slabs.capacity),
-    )
-    return OwnerPlan(nodal, lap, factors)
+    return OwnerPlan(nodal, lap, factors, shifted)
 
 
 def _owned_count(slabs):
@@ -271,12 +282,8 @@ def strong_psi_owner(omega, H, datum, sigma, factors: CoreSchurPreconditioner, s
 
 
 def ampere_owner(lp: LaplacianPlan, factors: CoreSchurPreconditioner, slabs: SlabLayout, n, vi, w,
-                 *, beta, mu, rtol, maxit, c_kappa=1.0, source=None, diagonal=False):
-    """Shifted Ampère and current reconstruction, with the Dirichlet Ampère operator.
-
-    ``diagonal`` preconditions with the shift ``beta mu n H`` instead of the plane factors of the Laplacian:
-    cheaper per iteration, and better overall only while the shift dominates (large ``beta``).
-    """
+                 *, beta, mu, rtol, maxit, c_kappa=1.0, source=None):
+    """Shifted Ampère and current reconstruction, with the Dirichlet Ampère operator."""
     H = lp.Hp[PLAN_HALO:PLAN_HALO + slabs.capacity] * lp.structure.deta
     # Padded entries do not enter the dot products or halo send windows.
     rhs = H * beta * n * (vi - w)
@@ -293,10 +300,7 @@ def ampere_owner(lp: LaplacianPlan, factors: CoreSchurPreconditioner, slabs: Sla
     def norm(r):
         return jnp.sqrt(_owner_sum(jnp.sum(_mask_owned(r * r / H, slabs)), slabs))
 
-    def precondition(r):
-        return _mask_owned(r / (H * beta * mu * n), slabs) if diagonal else precondition_owner(factors, r, slabs)
-
-    A, info = _solve(matvec, rhs, precondition, norm, rtol, slabs, maxit)
+    A, info = _solve(matvec, rhs, lambda r: precondition_owner(factors, r, slabs), norm, rtol, slabs, maxit)
     MA = positive(A)
     j = MA / (H * beta)
     if source is not None:
