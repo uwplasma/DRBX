@@ -13,7 +13,7 @@ from jax.scipy.linalg import lu_solve
 
 def _expand(x,send,delta,mesh):
  # send is the (1,len(delta),width) shard block, sliced only per offset: with no halo it is
- # zero-size, and jax 0.11.2 segfaults when a custom_linear_solve matvec closes over a slice of it.
+ # zero-size, and on jax 0.11.2 a shard_map body that reduces a zero-size operand segfaults.
  chunks=[x]
  for k,d in enumerate(delta):
   v=x[send[0,k]]
