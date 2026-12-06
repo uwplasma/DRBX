@@ -278,6 +278,9 @@ max_steps = 8
     monkeypatch.setattr(driver, "_local_gpu_models", lambda _: ("Test GPU",) * 4)
     monkeypatch.setenv("SLURM_JOB_NUM_NODES", "1")
     monkeypatch.delenv("XLA_PYTHON_CLIENT_ALLOCATOR", raising=False)
+    monkeypatch.delenv("TF_FORCE_UNIFIED_MEMORY", raising=False)
+    monkeypatch.delenv("XLA_CLIENT_MEM_FRACTION", raising=False)
+    monkeypatch.delenv("XLA_PYTHON_CLIENT_MEM_FRACTION", raising=False)
 
     run, mms, field = initial["fci_nodal"], initial["mms"], initial["field_filter"]
     shared = dict(resolution=run.resolution, symmetry=run.symmetry, threads=run.threads,
@@ -316,6 +319,12 @@ max_steps = 8
     monkeypatch.setenv("XLA_PYTHON_CLIENT_ALLOCATOR", "platform")
     assert placement.resolve_placement(initial)["mms"].device == "cpu"
     rows[1]["gpu_allocator"] = "platform"
+    mms.placement_profile.write_text(json.dumps(profile))
+    assert placement.resolve_placement(initial)["mms"].device == "gpu"
+    monkeypatch.setenv("TF_FORCE_UNIFIED_MEMORY", "1")
+    monkeypatch.setenv("XLA_CLIENT_MEM_FRACTION", "1.15")
+    assert placement.resolve_placement(initial)["mms"].device == "cpu"
+    rows[1].update(gpu_unified_memory="1", gpu_memory_fraction="1.15")
     mms.placement_profile.write_text(json.dumps(profile))
     assert placement.resolve_placement(initial)["mms"].device == "gpu"
     monkeypatch.setattr(driver, "_local_gpu_models", lambda _: ("Different GPU",) * 4)

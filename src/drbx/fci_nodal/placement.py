@@ -59,6 +59,14 @@ def _pick(profile, run, mms, geometry, field, *, checkpointed):
     def local_gpu_models():
         return _local_gpu_models(run.threads)
 
+    memory_fraction = os.environ.get("XLA_CLIENT_MEM_FRACTION") or os.environ.get(
+        "XLA_PYTHON_CLIENT_MEM_FRACTION", ""
+    )
+    gpu_memory = (
+        ("gpu_allocator", "default", os.environ.get("XLA_PYTHON_CLIENT_ALLOCATOR", "default").lower()),
+        ("gpu_unified_memory", "0", os.environ.get("TF_FORCE_UNIFIED_MEMORY", "0")),
+        ("gpu_memory_fraction", "", memory_fraction),
+    )
     eligible = []
     for row in profile["runs"]:
         if not isinstance(row, Mapping) or any(row.get(key) != value for key, value in workload.items()):
@@ -96,9 +104,7 @@ def _pick(profile, run, mms, geometry, field, *, checkpointed):
         models = row.get("gpu_models", ())
         if not isinstance(models, (list, tuple)) or any(not isinstance(model, str) for model in models):
             continue
-        if device == "gpu" and row.get("gpu_allocator", "default") != os.environ.get(
-            "XLA_PYTHON_CLIENT_ALLOCATOR", "default"
-        ):
+        if device == "gpu" and any(row.get(key, default) != actual for key, default, actual in gpu_memory):
             continue
         eligible.append((elapsed, setup + first, owners, device, launch, preconditioner, tuple(models)))
 
