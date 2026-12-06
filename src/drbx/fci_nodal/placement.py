@@ -92,10 +92,11 @@ def _pick(profile, run, mms, geometry, field, *, checkpointed):
         if (not all(_positive_number(value) for value in (first, warm, setup))
                 or type(difference) not in (int, float) or not 0 <= difference <= 1e-10):
             continue
-        elapsed = setup + first + (max(1, mms.max_steps or steps)-1) * warm
-        eligible.append((elapsed, owners, device, launch, preconditioner))
+        elapsed = setup + first + (mms.max_steps - 1) * warm if mms.max_steps is not None else warm
+        eligible.append((elapsed, setup + first, owners, device, launch, preconditioner))
 
-    for elapsed, owners, device, launch, preconditioner in sorted(eligible):
+    duration = "estimated run time" if mms.max_steps is not None else "warm step"
+    for elapsed, _, owners, device, launch, preconditioner in sorted(eligible):
         if device == "gpu":
             if launch == "scheduler":
                 per_node = os.environ.get("SLURM_GPUS_ON_NODE", "")
@@ -105,7 +106,7 @@ def _pick(profile, run, mms, geometry, field, *, checkpointed):
             elif not local_gpu(owners):
                 continue
         print(f"MMS measured route: {device}, {launch}, {owners} owner(s), "
-              f"Ampère {preconditioner}, estimated {elapsed:.3f} s. "
+              f"Ampère {preconditioner}, {duration} {elapsed:.3f} s. "
               'Override with mms.device = "cpu" or "gpu".', flush=True)
         return owners, device, launch, preconditioner
     return None

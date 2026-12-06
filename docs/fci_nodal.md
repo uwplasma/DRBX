@@ -219,8 +219,8 @@ the resolution, symmetry, field periods, threads, and deck settings for geometry
 `ampere_rtol`, `stop_after_first`). Include `owners`, `device`, `launch_mode`,
 `ampere_preconditioner`, `steps`, and `nodes` for scheduler rows. The estimate
 adds `setup_seconds` and `first_step_seconds` to `warm_step_seconds` for each
-remaining step. The driver uses `mms.max_steps` when specified and the
-row's step count otherwise. Use rows with a measured
+remaining step up to `mms.max_steps`. Without a step limit, the driver
+compares warm step times. Use rows with a measured
 `maximum_relative_state_difference` against a one-owner CPU reference.
 When no compatible row is available, the driver uses the usual defaults.
 
