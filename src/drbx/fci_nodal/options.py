@@ -10,6 +10,7 @@ from .evaluators.eta_filtered_field import DEFAULT_TABLE_GRID, EtaFilterSpec
 CONDUCTING_WALL = 'conducting_wall'
 FLOATING_WALL = 'floating_wall'
 WALL_LAW_NAMES = (CONDUCTING_WALL, FLOATING_WALL)
+DEFAULT_POLYGON_TRACE_SUBSTEPS = 16
 WALL_FLAT_TEMPERATURE = 'wall_flat_temperature'
 PRESCRIBED_WALL_HEAT_FLUX = 'prescribed_wall_heat_flux'
 FIELD_PROFILE_NAMES = (WALL_FLAT_TEMPERATURE, PRESCRIBED_WALL_HEAT_FLUX)
@@ -126,6 +127,7 @@ class PolygonBuildOptions:
     supplemental_ray_budget: int = 2000
     merge_fraction: float = .1
     trace_sizing_workers: int = 127
+    trace_substeps: int = DEFAULT_POLYGON_TRACE_SUBSTEPS
 
     def __post_init__(self):
         if self.symmetry not in ("nfp", "none") or self.field_periods < 1:
@@ -136,6 +138,8 @@ class PolygonBuildOptions:
             raise ValueError("Eta planes must divide into whole copies")
         if self.trace_sizing_workers < 1:
             raise ValueError("Trace sizing needs a positive worker count")
+        if type(self.trace_substeps) is not int or self.trace_substeps < 1:
+            raise ValueError("[geometry] polygon_trace_substeps must be a positive integer")
 
     def numerical_options(self):
         return asdict(self)

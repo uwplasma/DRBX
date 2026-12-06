@@ -16,7 +16,6 @@ from ...geometry_build.parallel_geometry_reader import FrameReader
 from ...geometry_build.trace_rays import sample, observations
 
 SIZES = (8, 16, 128)
-STEPS = 64
 
 
 def key(q, d):
@@ -100,7 +99,7 @@ class RayCache:
         trace = self.tracer if mesh is None else partial(self.tracer, mesh=mesh)
         for start in range(0, len(missing), wave):
             ids = missing[start:start + wave]
-            result = trace(ev, seeds[ids], delta[ids], steps=STEPS)
+            result = trace(ev, seeds[ids], delta[ids], steps=self.options.trace_substeps)
             # Read addressable buffers in canonical order. Each dense frame is
             # materialized once for its writer, including frames spanning shards.
             shards = {}
@@ -196,7 +195,7 @@ class RayCache:
             lanes = self.trace_mesh.size if self.trace_mesh is not None else 1
             size = batch_size(len(seeds), self.options.trace_sizing_workers)
             dense_rows = min(len(seeds), max(lanes, 4) * size) + 8 * 4 * size
-            dense_bytes = dense_rows * (STEPS * 4 * 3 + 16) * 8
+            dense_bytes = dense_rows * (self.options.trace_substeps * 4 * 3 + 16) * 8
             observation_bytes = len(seeds) * (1024 if wall_quadrature else 768)
             self.check_memory(dense_bytes + observation_bytes + 384 * len(self.entries), f'trace call {label}')
         seeds = np.array(seeds, float)

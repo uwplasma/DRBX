@@ -122,12 +122,14 @@ def test_polygon_trace_reads_each_archive_once_per_observation(runtime_module, t
 
 def test_packed_ray_restart_reads_committed_prefix_and_detects_damage(runtime_module, tmp_path):
     rays = runtime_module('operator_build.parallel._rays')
-    cache = rays.RayCache(tmp_path, runtime_module().PolygonBuildOptions(), _stub_trace, identity='fixed')
+    options = runtime_module().PolygonBuildOptions(trace_substeps=8)
+    cache = rays.RayCache(tmp_path, options, _stub_trace, identity='fixed')
     ev = SimpleNamespace(beta_min=np.inf, beta_max=-np.inf, max_u=0.)
     seeds = np.column_stack((np.arange(1., 41.)/41., np.zeros((40, 2))))
     with cache.plane_archive('trace_plane', 0):
         first = cache.trace_cached(ev, seeds, .1, 'first')
         cache.trace_cached(ev, seeds, .1, 'cached')
+    np.testing.assert_array_equal(first['steps'], np.full(len(seeds), 8))
     cache.close()
     reopened = rays.RayCache(tmp_path, cache.options, None, identity='fixed')
     with reopened.plane_archive('trace_plane', 0):

@@ -21,7 +21,7 @@ from . import close_tiny_gaps, diagnostics, diagnostics_joint
 from . import geometry_plane, joint, merge, mesh, partition_baseline, gap_centroid_trace_audit
 from . import footprint_repair, prepare_children, project, quadrature_plane, refine, trace_plane
 from ...evaluators.jax_metric_evaluator import JaxMetricEvaluator
-from ._rays import RayCache, STEPS, key, sample
+from ._rays import RayCache, key, sample
 from . import _geometry, _polygon_kernels
 from ._classes import point_in_segments, segment_in_cell
 from ._repair import edges, seeds
@@ -88,12 +88,12 @@ def _polygon_budget(options, metric_payload, table, available, devices):
         return PolygonState()
     # Account for immutable tables and dense integration work on each active device.
     inputs = sum(array.nbytes for array in metric_payload.values()) + table.values.nbytes
-    lane = 3 * inputs + 4 * 512 * STEPS * 4 * 3 * 8
+    lane = 3 * inputs + 4 * 512 * options.trace_substeps * 4 * 3 * 8
     # Reserve room for the largest regular seed family, dense returns and row views.
     n = options.resolution
     seeds = max((options.rings + 3) * options.disk_angles, 81 * n,
                 (options.rings + 3) * n * options.face_subdivision * 2)
-    observation = seeds * STEPS * 4 * 3 * 8 * 4
+    observation = seeds * options.trace_substeps * 4 * 3 * 8 * 4
     minimum = devices * lane + observation
     if minimum > available:
         raise MemoryError(f'Polygon tracing requires approximately {minimum} bytes, '
@@ -207,8 +207,10 @@ def build_polygon(options, *, checkpoint_dir, metric_evaluator, field_table, inp
     mesh = current_mesh()
     state = _polygon_budget(options, metric_payload, field_table, memory_budget_bytes, mesh.size if mesh is not None else 1)
     ev = Evaluator.from_objects(JaxMetricEvaluator.from_cache_payload(metric_payload), field_table, options)
-    identity = dict(input=input_identity, polygon=options.numerical_options(),
-                    field_filter=field_table.spec.as_dict(), dense_steps=STEPS,
+    polygon = options.numerical_options()
+    steps = polygon.pop("trace_substeps")
+    identity = dict(input=input_identity, polygon=polygon,
+                    field_filter=field_table.spec.as_dict(), dense_steps=steps,
                     trace_scheme_revision=TRACE_SCHEME_REVISION)
     rays = RayCache(Path(checkpoint_dir), options, partial(_polygon_kernels.trace, checkpoint_wave=True), identity=identity, replay_only=replay_only,
                     check_memory=state.require if memory_budget_bytes is not None else None, trace_mesh=mesh, make_fit=make_fit)

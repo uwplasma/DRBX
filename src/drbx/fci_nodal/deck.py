@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import json
-from .options import FIELD_PROFILE_NAMES, WALL_LAW_NAMES, validate_face_record_chunk, validate_mms_device
+from .options import (
+    DEFAULT_POLYGON_TRACE_SUBSTEPS, FIELD_PROFILE_NAMES, WALL_LAW_NAMES,
+    validate_face_record_chunk, validate_mms_device,
+)
 from dataclasses import asdict, dataclass
 from math import isfinite
 from pathlib import Path
@@ -39,6 +42,7 @@ class GeometryConfig:
     makegrid_currents: tuple[float, ...]
     rings: int
     resolution: tuple[int, int, int]
+    polygon_trace_substeps: int = DEFAULT_POLYGON_TRACE_SUBSTEPS
 
 
 @dataclass(frozen=True)
@@ -116,7 +120,8 @@ def resolve_case_options(config):
                            makegrid_currents=geometry.makegrid_currents, resolution=geometry.resolution,
                            field_filter=spec, table_grid=field.table_grid, filter_map=field.filter_map)
     layout = dict(resolution=run.resolution, symmetry=run.symmetry, field_periods=run.field_periods)
-    polygon = PolygonBuildOptions(**layout, rings=geometry.rings, field_filter=spec)
+    polygon = PolygonBuildOptions(**layout, rings=geometry.rings, field_filter=spec,
+                                  trace_substeps=geometry.polygon_trace_substeps)
     partitioned = GeometryOptions.for_polygon(polygon)
     q = ParallelBuildOptions(**layout, eta_planes=run.resolution, filter_spec=spec,
                              owners=run.owners)

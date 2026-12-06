@@ -43,6 +43,37 @@ table_grid = [257, 256, 1.02]
     return deck
 
 
+def test_polygon_trace_substeps_are_independent_and_bind_the_case(tmp_path):
+    deck = write_deck(tmp_path)
+    _, config = load_deck(deck)
+    default = nodal_deck.resolve_case_options(config)
+    assert default.polygon.trace_substeps == 16
+    assert default.geometry.trace_substeps == 64
+
+    deck.write_text(deck.read_text().replace("[geometry]", "[geometry]\npolygon_trace_substeps = 8"))
+    _, config = load_deck(deck)
+    selected = nodal_deck.resolve_case_options(config)
+    assert selected.polygon.trace_substeps == 8
+    assert selected.geometry == default.geometry
+    assert settings(selected)["polygon"]["trace_substeps"] == 8
+
+    directory = config["fci_nodal"].case_dir
+    directory.mkdir()
+    with CaseWriter(directory / "case.nc", {"scientific_settings": settings(selected)}) as writer:
+        writer.write("grid/nfp", selected.geometry.field_periods)
+    assert main(["build", str(deck), "--verify-only"]) == 0
+    with pytest.raises(SystemExit, match="scientific settings differ"):
+        main(["build", str(deck), "--verify-only", "--set", "geometry.polygon_trace_substeps=16"])
+
+
+@pytest.mark.parametrize("value", ["0", "-1", "1.5", "true"])
+def test_polygon_trace_substeps_must_be_a_positive_integer(tmp_path, value):
+    deck = write_deck(tmp_path)
+    deck.write_text(deck.read_text().replace("[geometry]", f"[geometry]\npolygon_trace_substeps = {value}"))
+    with pytest.raises(SystemExit, match="polygon_trace_substeps"):
+        main(["inspect", str(deck)])
+
+
 @pytest.mark.parametrize(
     "owner_setting, tables, parts, launch, rss, timeout",
     [

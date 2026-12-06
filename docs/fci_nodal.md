@@ -33,7 +33,7 @@ Use a TOML deck with `[model] backend = "fci_nodal"`. The
 | Deck table | Settings |
 | --- | --- |
 | `[fci_nodal]` | `case_dir` holds build and run products. `resolution` sets the nodal resolution and number of eta planes. `symmetry` and `field_periods` set the geometry layout. `owners` sets the number of owner slabs and defaults to one. `threads` is a positive integer and defaults to two. |
-| `[geometry]` | Device paths and currents, polygon `rings`, dense metric `resolution`, fixed map and fit settings. |
+| `[geometry]` | Device paths and currents, polygon `rings` and `polygon_trace_substeps`, dense metric `resolution`, fixed map and fit settings. |
 | `[field_filter]` | `max_harmonic_per_period`, `samples_per_period` and `table_grid` set the shared field table. |
 | `[mms]` | `wall_law` selects `conducting_wall` or `floating_wall`. `field_profile` selects `wall_flat_temperature` or `prescribed_wall_heat_flux`. `max_steps` caps the advance. `capture_static_rhs` records the initial RHS. Owner launch options configure CPU execution. |
 
@@ -42,6 +42,11 @@ The example uses the shipped vessel and an external MAKEGRID archive.
 Its reference-field normalization grid is `[16, 16, 16]`. The fit sample grid and
 metric mesh are fixed at `[8, 9, 8]` and `[64, 64, 64]`. Relative paths
 resolve from the deck file. Override a setting with `--set table.key=value`.
+
+Set `geometry.polygon_trace_substeps` to change the dense polygon tracer's RK4
+substeps per plane hop. The default is 16. Indexed midpoint geometry uses
+its own 64-substep full-hop step size. Use a separate case directory when
+changing the polygon substep count so the build starts a matching ray journal.
 
 ```bash
 drbx inspect examples/inputs/fci_nodal_mms.toml
