@@ -71,7 +71,10 @@ settings, device-input digests and stored operator contents.
 In Python, `build_case(options, case_dir)` returns the published NetCDF path.
 `run_mms(case_dir, mms_options, build_options=options)` uses that file and
 regenerates the requested manufactured profile from the original device inputs
-and tracing checkpoints. It returns the owner state directory and summary fields.
+and the fit stored in the tracing checkpoint. New cases store the wall-hit
+coordinates in NetCDF so another host can use the same observations. Earlier
+cases recover these coordinates by replaying the original ray calls. The run
+returns the owner state directory and summary fields.
 
 Set `[field_filter].filter_map = true` only for filtered verification
 geometry. It keeps the field filter’s eta harmonics in the solved map’s
