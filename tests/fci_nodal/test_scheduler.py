@@ -102,7 +102,13 @@ def test_rank_gpu_selects_local_device(visible, rank, local, scheduled, expected
     assert launcher._rank_gpu(env, rank, scheduled) == expected
 
 
-@pytest.mark.parametrize("visible, rank, scheduled", [("0,1", 2, False), ("", 0, True)])
+@pytest.mark.parametrize("visible, rank, scheduled", [("0,1", 2, False), ("", 0, True), ("-1", 0, False)])
 def test_rank_gpu_rejects_missing_device(visible, rank, scheduled):
     with pytest.raises(ValueError, match="Place at most one rank per GPU"):
         launcher._rank_gpu({"CUDA_VISIBLE_DEVICES": visible}, rank, scheduled)
+
+
+def test_rank_progress_relays_only_mms_status(tmp_path, capsys):
+    with launcher._rank_progress(tmp_path):
+        (tmp_path / "rank0000.log").write_text("internal log\nMMS step 1 ready\n")
+    assert capsys.readouterr().out == "MMS step 1 ready\n"

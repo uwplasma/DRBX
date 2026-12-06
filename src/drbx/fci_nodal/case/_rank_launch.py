@@ -82,14 +82,16 @@ def _rank_environment(settings, gpu=False):
         env.pop(key,None)
     env.update(XLA_FLAGS='--xla_force_host_platform_device_count=1 --xla_cpu_multi_thread_eigen=false',
                GLOO_SOCKET_IFNAME='lo0' if sys.platform=='darwin' else 'lo')
-    if not gpu:
-        env.update(JAX_PLATFORMS='cpu', CUDA_VISIBLE_DEVICES='')
+    if gpu:
+        env.update(JAX_PLATFORMS="cuda,cpu", XLA_PYTHON_CLIENT_PREALLOCATE="false")
+    else:
+        env.update(JAX_PLATFORMS="cpu", CUDA_VISIBLE_DEVICES="")
     return env
 
 
 def _rank_gpu(env, rank, scheduled):
     if "CUDA_VISIBLE_DEVICES" in env:
-        visible = [entry.strip() for entry in env["CUDA_VISIBLE_DEVICES"].split(",") if entry.strip()]
+        visible = [entry.strip() for entry in env["CUDA_VISIBLE_DEVICES"].split(",") if entry.strip() not in ("", "-1")]
     else:
         gpus = Path("/proc/driver/nvidia/gpus")
         visible = [str(i) for i, _ in enumerate(gpus.iterdir())] if gpus.is_dir() else []
@@ -313,7 +315,6 @@ def launch_rank_run(options, out, inputs, settings):
     (out/"ranks").mkdir()
     payloads = [(options,out,inputs,dict(owner=p,owner_count=parts,edges=edges[p:p+2],case_id=case_id))
                 for p in range(parts)]
-    print(f"MMS launch {parts} owner rank(s) on CPU", flush=True)
     with _rank_progress(directory):
         if scheduler is None:
             seconds = _team(directory,payloads,env,timeout)
@@ -351,13 +352,13 @@ def _guard():
 def rank_worker(address, owner, parts, payload, *, scheduled=False):
     _guard()
     owner, parts = int(owner), int(parts)
+    if os.environ.get("JAX_PLATFORMS") == "cuda,cpu":
+        os.environ["CUDA_VISIBLE_DEVICES"] = _rank_gpu(os.environ, owner, scheduled)
+        print(f"MMS rank {owner}: using GPU {os.environ['CUDA_VISIBLE_DEVICES']}", flush=True)
     with Path(payload).open("rb") as stream:
         options, out, inputs, rank = pickle.load(stream)
     if (owner, parts) != (rank["owner"], rank["owner_count"]):
         raise ValueError("Launch arguments and rank payload disagree")
-    if options.get("device") == "gpu":
-        os.environ["CUDA_VISIBLE_DEVICES"] = _rank_gpu(os.environ, owner, scheduled)
-        print(f"MMS rank {owner}: using GPU {os.environ['CUDA_VISIBLE_DEVICES']}", flush=True)
     import jax
 
     jax.distributed.initialize(coordinator_address=address,coordinator_bind_address=address,
