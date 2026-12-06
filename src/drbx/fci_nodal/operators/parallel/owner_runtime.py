@@ -11,6 +11,18 @@ from .status import checked, initial_status, status_add
 
 
 FLUX_BOX_ADVECTIVE_MASS_FIELDS = (True, True, True, True, True, False)
+# Smallest Dirichlet-row mass as a fraction of the P mass Hp. It bounds the leg stiffness 1/(ell*mass) of
+# short wall legs, so the Vi/Ve rate grows by at most 1/floor over the Hp rows; the rule dt has no Vi/Ve term.
+CUT_CELL_MASS_FLOOR = .5
+
+
+def dirichlet_row_scale(dirichlet_mass_correction, mass_ratio):
+    """Factor that turns LD@U+load_D (per H-MB_V) into a rate per max(H-MB_V, floor*Hp).
+
+    H-MB_V is the flux-box volume cut at the leg midpoints, where the two-point leg flux is centred; dividing the
+    flux sum by Hp instead leaves an O(1) truncation in every wall-cut row.
+    """
+    return jnp.minimum(1., dirichlet_mass_correction*mass_ratio/CUT_CELL_MASS_FLOOR)
 
 
 @lru_cache(None)
@@ -136,10 +148,9 @@ def coupled_action(mesh,params,rhs_chunk,*,robust=True):
         sat=-ops.apply_lift(p,flux)
         potential=rr.phi_action(p,psi)
         pattern=jnp.array([True,True,True,False,False,True])
-        diffusion=chi[None,:]*jnp.where(pattern[None,:],LN@U+load_N,
-                   (LD@U+load_D)*dirichlet_mass_correction[:,None])
+        diffusion=chi[None,:]*jnp.where(pattern[None,:],(LN@U+load_N)*mass_ratio[:,None],
+                   (LD@U+load_D)*dirichlet_row_scale(dirichlet_mass_correction,mass_ratio)[:,None])
         weight=jnp.where(jnp.asarray(FLUX_BOX_ADVECTIVE_MASS_FIELDS)[None,:],1.,mass_ratio[:,None])
-        result=((center+jump+sat+potential)*weight+diffusion*mass_ratio[:,None],status,
-                diffusion*mass_ratio[:,None])
+        result=((center+jump+sat+potential)*weight+diffusion,status,diffusion)
         return result if robust else (*result,records[2]|wall_failed)
     return jax.jit(apply)
