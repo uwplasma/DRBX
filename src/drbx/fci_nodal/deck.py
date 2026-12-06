@@ -69,10 +69,10 @@ class MmsConfig:
     segment_wall_seconds: float | None = None
     segment_steps: int | None = None
     checkpoint_interval_seconds: float | None = None
-    face_record_chunk: int | None = None
+    face_record_chunk: int | None = 131072
     device: str = "cpu"
-    ampere_rtol: float = 1e-10
-    ampere_preconditioner: str = "diagonal"
+    ampere_rtol: float = 2e-13
+    ampere_preconditioner: str = "shifted"
 
     def __post_init__(self):
         from .mms.restart import segment_controls
@@ -82,8 +82,8 @@ class MmsConfig:
         validate_mms_device(self.device, self.launch_mode)
         if self.field_profile not in FIELD_PROFILE_NAMES or self.wall_law not in WALL_LAW_NAMES:
             raise ValueError("[mms] requires wall_flat_temperature or prescribed_wall_heat_flux and wall_law conducting_wall or floating_wall")
-        if not 0 < self.ampere_rtol < 1 or self.ampere_preconditioner not in ("diagonal", "plane"):
-            raise ValueError("[mms] ampere_rtol must lie in (0, 1) and ampere_preconditioner be 'diagonal' or 'plane'")
+        if not 0 < self.ampere_rtol < 1 or self.ampere_preconditioner not in ("shifted", "plane"):
+            raise ValueError("[mms] ampere_rtol must lie in (0, 1) and ampere_preconditioner be 'shifted' or 'plane'")
         if self.max_steps is not None and self.max_steps < 1:
             raise ValueError("[mms] max_steps must be positive")
         if self.launch_mode not in ("local", "per_owner", "scheduler"):

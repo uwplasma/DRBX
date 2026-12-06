@@ -144,24 +144,23 @@ def test_owner_pcg_honours_maxit(runtime_module):
     assert float(norm(matvec(x) - rhs)) <= 1e-5*float(norm(rhs))
 
 
-def test_ampere_diagonal_preconditioner_solves_the_same_system(runtime_module, monkeypatch):
-    import jax.numpy as jnp
+def test_shifted_plane_factors_invert_the_shifted_plane_blocks(runtime_module):
     import numpy as np
+    import scipy.sparse as sp
 
     sbp = runtime_module('operators.perp.sbp_owner')
-    slabs, shape = sbp.SlabLayout(4, 1), (4, 3)
-    L = 2*jnp.eye(12) - jnp.eye(12, k=1) - jnp.eye(12, k=-1)
-    monkeypatch.setattr(sbp, 'laplacian_owner', lambda lp, a, slabs, **_: (L @ a.reshape(-1)).reshape(a.shape))
-    monkeypatch.setattr(sbp, 'precondition_owner', lambda factors, r, slabs: r)
-    lp = SimpleNamespace(Hp=jnp.full((4 + 2*sbp.PLAN_HALO, 3), .5), structure=SimpleNamespace(deta=.25))
-    n, vi = jnp.linspace(.5, 2., 12).reshape(shape), jnp.cos(jnp.arange(12.)).reshape(shape)
-    H = .125
-    solved = {}
-    for diagonal in (False, True):
-        A, _, _, info = sbp.ampere_owner(lp, None, slabs, n, vi, jnp.zeros(shape), beta=1., mu=1836.,
-                                         rtol=1e-13, maxit=50, diagonal=diagonal)
-        residual = L @ A.reshape(-1) + (H*1836.*n*A - H*n*vi).reshape(-1)
-        assert bool(info['converged']) and float(jnp.linalg.norm(residual)) < 1e-12*float(jnp.linalg.norm(H*n*vi))
-        solved[diagonal] = A, int(info['iterations'])
-    np.testing.assert_allclose(solved[True][0], solved[False][0], rtol=1e-11)
-    assert solved[True][1] < solved[False][1]
+    pc = runtime_module('operators.perp.plane_preconditioner')
+    rng = np.random.default_rng(0)
+    P, planes = 8, 2
+    dense = []
+    for _ in range(planes):
+        B = rng.standard_normal((P, P))
+        dense.append(B @ B.T + np.eye(P))
+    blocks = [(k, k + 1, sp.csr_matrix(M)) for k, M in enumerate(dense)]
+    diagonal = rng.uniform(1., 50., (planes, P))
+    factors = pc.build_core_schur_preconditioner(sbp.shift_blocks(blocks, diagonal), n_planes=planes, n_core=2,
+                                                 n_rings=2, ring_size=3, rings_per_block=1, factor_dtype='float64')
+    r = rng.standard_normal((planes, P))
+    expected = np.stack([np.linalg.solve(M + np.diag(d), x) for M, d, x in zip(dense, diagonal, r)])
+    np.testing.assert_allclose(np.asarray(pc.apply_core_schur_preconditioner(factors, r.reshape(-1))).reshape(r.shape),
+                               expected, rtol=1e-10)
