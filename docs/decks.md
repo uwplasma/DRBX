@@ -400,6 +400,7 @@ The example is `examples/inputs/fci_nodal_mms.toml`. See [FCI nodal manufactured
 | `geometry.rings` | `int` | `required` | Number of rings in the polygon band. |
 | `geometry.resolution` | `tuple[int, int, int]` | `required` | Cell-centre grid for the reference magnetic field normalization. |
 | `geometry.polygon_trace_substeps` | `int` | `16` | Positive number of RK4 substeps per full plane hop for dense polygon rays. |
+| `geometry.polygon_trace_batch_size` | `int | None` | `None` | Optional positive cap on rays per build device in a dense polygon trace batch. Omit for automatic sizing up to 64 rays per device. |
 | `field_filter.max_harmonic_per_period` | `int` | `required` | Retained field-table harmonic cutoff. |
 | `field_filter.samples_per_period` | `int` | `required` | Samples of each column per field period. |
 | `field_filter.table_grid` | `tuple[int, int, float]` | `required` | Radial samples, poloidal samples and maximum logical radius. |

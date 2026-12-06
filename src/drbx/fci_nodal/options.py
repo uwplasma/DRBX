@@ -128,6 +128,7 @@ class PolygonBuildOptions:
     merge_fraction: float = .1
     trace_sizing_workers: int = 127
     trace_substeps: int = DEFAULT_POLYGON_TRACE_SUBSTEPS
+    trace_batch_size: int | None = None
 
     def __post_init__(self):
         if self.symmetry not in ("nfp", "none") or self.field_periods < 1:
@@ -140,9 +141,13 @@ class PolygonBuildOptions:
             raise ValueError("Trace sizing needs a positive worker count")
         if type(self.trace_substeps) is not int or self.trace_substeps < 1:
             raise ValueError("[geometry] polygon_trace_substeps must be a positive integer")
+        if self.trace_batch_size is not None and (type(self.trace_batch_size) is not int or self.trace_batch_size < 1):
+            raise ValueError("[geometry] polygon_trace_batch_size must be a positive integer")
 
     def numerical_options(self):
-        return asdict(self)
+        options = asdict(self)
+        options.pop("trace_batch_size")
+        return options
 
     @property
     def copies(self):

@@ -48,6 +48,13 @@ substeps per plane hop. The default is 16. Indexed midpoint geometry uses
 its own 64-substep full-hop step size. Use a separate case directory when
 changing the polygon substep count so the build starts a matching ray journal.
 
+The dense tracer selects its batch size from the number of uncached rays and
+the local build device count. It uses up to 64 rays per device by default,
+with smaller batches for short calls or tight memory budgets. The estimate
+includes the number of RK4 substeps. Set `geometry.polygon_trace_batch_size`
+to a positive integer to choose a different per-device cap. The cap can be
+changed when resuming an existing ray journal.
+
 ```bash
 drbx inspect examples/inputs/fci_nodal_mms.toml
 drbx build examples/inputs/fci_nodal_mms.toml

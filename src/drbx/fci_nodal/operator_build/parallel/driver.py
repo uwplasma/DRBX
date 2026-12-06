@@ -86,19 +86,18 @@ def _product_bytes(value):
 def _polygon_budget(options, metric_payload, table, available, devices):
     if available is None:
         return PolygonState()
-    # Account for immutable tables and dense integration work on each active device.
+    # Reserve the replicated tables. Each trace call sizes its own dense workspace.
     inputs = sum(array.nbytes for array in metric_payload.values()) + table.values.nbytes
-    lane = 3 * inputs + 4 * 512 * options.trace_substeps * 4 * 3 * 8
-    # Reserve room for the largest regular seed family, dense returns and row views.
+    tables = devices * 3 * inputs
+    # The largest regular seed family retains compact observations and index rows.
     n = options.resolution
     seeds = max((options.rings + 3) * options.disk_angles, 81 * n,
                 (options.rings + 3) * n * options.face_subdivision * 2)
-    observation = seeds * options.trace_substeps * 4 * 3 * 8 * 4
-    minimum = devices * lane + observation
+    minimum = tables + seeds * (1024 + 384)
     if minimum > available:
         raise MemoryError(f'Polygon tracing requires approximately {minimum} bytes, '
                           f'available {available} bytes')
-    return PolygonState(available - devices * lane)
+    return PolygonState(available - tables)
 
 
 def _context(state, ev, options, rays, log):
@@ -159,7 +158,6 @@ def _context(state, ev, options, rays, log):
         point_in_segments=point_in_segments, segment_in_cell=segment_in_cell,
         in_triangles=in_triangles, supplemental_ray_budget=options.supplemental_ray_budget,
         merge_fraction=options.merge_fraction,
-        trace_sizing_workers=options.trace_sizing_workers,
     )
 
 

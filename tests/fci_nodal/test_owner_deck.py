@@ -48,6 +48,7 @@ def test_polygon_trace_substeps_are_independent_and_bind_the_case(tmp_path):
     _, config = load_deck(deck)
     default = nodal_deck.resolve_case_options(config)
     assert default.polygon.trace_substeps == 16
+    assert default.polygon.trace_batch_size is None
     assert default.geometry.trace_substeps == 64
 
     deck.write_text(deck.read_text().replace("[geometry]", "[geometry]\npolygon_trace_substeps = 8"))
@@ -62,15 +63,23 @@ def test_polygon_trace_substeps_are_independent_and_bind_the_case(tmp_path):
     with CaseWriter(directory / "case.nc", {"scientific_settings": settings(selected)}) as writer:
         writer.write("grid/nfp", selected.geometry.field_periods)
     assert main(["build", str(deck), "--verify-only"]) == 0
+    batch_override = {"geometry": {"polygon_trace_batch_size": 256}}
+    _, custom_config = load_deck(deck, overrides=batch_override)
+    custom = nodal_deck.resolve_case_options(custom_config)
+    assert custom.polygon.trace_batch_size == 256
+    assert custom.polygon.numerical_options() == selected.polygon.numerical_options()
+    assert settings(custom) == settings(selected)
+    assert main(["build", str(deck), "--verify-only", "--set", "geometry.polygon_trace_batch_size=256"]) == 0
     with pytest.raises(SystemExit, match="scientific settings differ"):
         main(["build", str(deck), "--verify-only", "--set", "geometry.polygon_trace_substeps=16"])
 
 
 @pytest.mark.parametrize("value", ["0", "-1", "1.5", "true"])
-def test_polygon_trace_substeps_must_be_a_positive_integer(tmp_path, value):
+@pytest.mark.parametrize("key", ["polygon_trace_substeps", "polygon_trace_batch_size"])
+def test_polygon_trace_controls_must_be_positive_integers(tmp_path, key, value):
     deck = write_deck(tmp_path)
-    deck.write_text(deck.read_text().replace("[geometry]", f"[geometry]\npolygon_trace_substeps = {value}"))
-    with pytest.raises(SystemExit, match="polygon_trace_substeps"):
+    deck.write_text(deck.read_text().replace("[geometry]", f"[geometry]\n{key} = {value}"))
+    with pytest.raises(SystemExit, match=key):
         main(["inspect", str(deck)])
 
 

@@ -1,5 +1,6 @@
 """Dense polygon checkpoints, worker ordering and refinement selection."""
 
+from dataclasses import replace
 from types import SimpleNamespace
 
 import numpy as np
@@ -31,7 +32,8 @@ def test_polygon_trace_dispatch_keeps_batch_and_ledger_order(runtime_module, tmp
     for root, workers in zip(roots, (1, 3), strict=True):
         devices = jax.local_devices()[:workers]
         mesh = Mesh(np.asarray(devices), ('ray',)) if len(devices) > 1 else None
-        cache = ray_cache(root, option_type(), _stub_trace, identity='fixed', trace_mesh=mesh)
+        cache = ray_cache(root, option_type(trace_batch_size=8), _stub_trace,
+                          identity='fixed', trace_mesh=mesh)
         evaluator = make_evaluator()
         with cache.plane_archive('trace', 0):
             first = cache.trace_cached(evaluator, seeds[:29], .1, 'first')
@@ -45,6 +47,38 @@ def test_polygon_trace_dispatch_keeps_batch_and_ledger_order(runtime_module, tmp
     serial, parallel = ({path.name: path.read_bytes() for path in root.iterdir()}
                         for root in roots)
     assert serial == parallel
+
+
+@pytest.mark.parametrize(
+    "count, devices, cap, steps, memory, expected",
+    [
+        (95, 1, None, 16, None, 64),
+        (481, 8, None, 16, None, 64),
+        (95, 8, None, 16, None, 16),
+        (481, 8, 19, 16, None, 19),
+        (481, 1, 256, 16, None, 256),
+        (481, 4, None, 16, 8 << 20, 32),
+        (481, 4, None, 8, 8 << 20, 64),
+    ],
+)
+def test_polygon_batch_selection_uses_mesh_cap_and_trace_memory(
+        runtime_module, tmp_path, count, devices, cap, steps, memory, expected):
+    from drbx.fci_nodal.operator_build.parallel._rays import RayCache
+    from drbx.fci_nodal.operator_build.parallel.driver import PolygonState
+
+    options = runtime_module().PolygonBuildOptions(trace_substeps=steps, trace_batch_size=cap)
+    mesh = SimpleNamespace(size=devices) if devices > 1 else None
+    state = PolygonState(memory)
+    cache = RayCache(tmp_path, options, _stub_trace, identity="fixed", trace_mesh=mesh,
+                     check_memory=state.require if memory is not None else None)
+    evaluator = SimpleNamespace(beta_min=np.inf, beta_max=-np.inf, max_u=0.)
+    seeds = np.column_stack((np.arange(count) / 512, np.zeros((count, 2))))
+    with cache.plane_archive("trace", 0):
+        result = cache.trace_cached(evaluator, seeds, .1, "first")
+    cache.close()
+    np.testing.assert_array_equal(result["endpoint"], seeds + .1)
+    assert np.all(result["batch_size"] == expected)
+    assert cache.book()["calls"][0]["batch_size"] == expected
 
 
 def test_ray_mesh_preserves_dense_output_and_rejects_cross_shard_sign_change():
@@ -72,9 +106,13 @@ def test_ray_mesh_preserves_dense_output_and_rejects_cross_shard_sign_change():
     seeds = np.column_stack((np.linspace(.5, .999, 19), np.ones((19, 2))))
     expected = trace(serial, seeds, .1, steps=4)
     actual = trace(sharded, seeds, .1, steps=4, mesh=mesh)
+    larger = evaluator()
+    larger.trace_batch_size = 16
+    larger_result = trace(larger, seeds, .1, steps=4, mesh=mesh)
     assert 0 < actual['hit'].sum() < len(seeds)
     for name in expected:
         np.testing.assert_array_equal(actual[name], expected[name])
+        np.testing.assert_array_equal(larger_result[name], expected[name])
     assert (sharded.beta_min, sharded.beta_max, sharded.max_u) == (
         serial.beta_min, serial.beta_max, serial.max_u)
 
@@ -228,12 +266,13 @@ def test_partial_replay_keeps_plane_prefix_and_hides_future_barycentres(tmp_path
         stream.write(b'partial call')
     with packed.open('ab') as stream:
         stream.write(b'uncommitted frame')
-    replay = RayCache(tmp_path, options, _stub_trace, identity='metric A')
+    replay = RayCache(tmp_path, replace(options, trace_batch_size=1), _stub_trace, identity='metric A')
     with replay.plane_archive('trace', 1):
         for i in range(3):
             assert replay.lookup(seeds[i], .1) is None
             result = replay.trace_cached(evaluator, seeds[i:i+1], .1, str(i))
             np.testing.assert_array_equal(result['endpoint'], seeds[i:i+1] + .1)
+            assert result['batch_size'][0] == (8 if i < 2 else 1)
     replay.check_replay_complete()
     replay.close()
     assert set(tmp_path.iterdir()) == {packed, tmp_path/'calls.journal'}

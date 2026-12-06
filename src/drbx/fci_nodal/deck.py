@@ -43,6 +43,7 @@ class GeometryConfig:
     rings: int
     resolution: tuple[int, int, int]
     polygon_trace_substeps: int = DEFAULT_POLYGON_TRACE_SUBSTEPS
+    polygon_trace_batch_size: int | None = None
 
 
 @dataclass(frozen=True)
@@ -121,7 +122,8 @@ def resolve_case_options(config):
                            field_filter=spec, table_grid=field.table_grid, filter_map=field.filter_map)
     layout = dict(resolution=run.resolution, symmetry=run.symmetry, field_periods=run.field_periods)
     polygon = PolygonBuildOptions(**layout, rings=geometry.rings, field_filter=spec,
-                                  trace_substeps=geometry.polygon_trace_substeps)
+                                  trace_substeps=geometry.polygon_trace_substeps,
+                                  trace_batch_size=geometry.polygon_trace_batch_size)
     partitioned = GeometryOptions.for_polygon(polygon)
     q = ParallelBuildOptions(**layout, eta_planes=run.resolution, filter_spec=spec,
                              owners=run.owners)

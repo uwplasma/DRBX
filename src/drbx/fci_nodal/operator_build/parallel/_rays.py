@@ -15,7 +15,10 @@ from ._geometry import TAU
 from ...geometry_build.parallel_geometry_reader import FrameReader
 from ...geometry_build.trace_rays import sample, observations
 
-SIZES = (8, 16, 128)
+_AUTO_BATCH_LIMIT = 64
+_CHECKPOINT_SIZES = (8, 16, 128)
+_MAX_CHECKPOINT_ROWS = 4 * _CHECKPOINT_SIZES[-1]
+_READ_CACHE_FRAMES = 8
 
 
 def key(q, d):
@@ -23,8 +26,11 @@ def key(q, d):
                   + np.asarray(d, dtype='<f8').tobytes()).hexdigest()
 
 
-def batch_size(n, workers):
-    return next((s for s in SIZES if s >= math.ceil(n / workers)), 128)
+def _checkpoint_width(count, sizing_workers):
+    """Keep the established frame sizing policy for reading and writing archives."""
+    target = math.ceil(count / sizing_workers)
+    size = next((s for s in _CHECKPOINT_SIZES if s >= target), _CHECKPOINT_SIZES[-1])
+    return size * min(4, math.ceil(target / size))
 
 
 def merge_extrema(ev, extrema):
@@ -90,12 +96,28 @@ class RayCache:
         self.ledger['new_rays'] += call['rays']
         self._index_call(call)
 
+    def _batch_size(self, count, row_bytes, retained_bytes, label):
+        lanes = self.trace_mesh.size if self.trace_mesh is not None else 1
+        target = math.ceil(count / lanes)
+        maximum = self.options.trace_batch_size or _AUTO_BATCH_LIMIT
+        size = min(maximum, max(8, 1 << (target - 1).bit_length()))
+        if self.check_memory is None:
+            return size
+        while True:
+            # The trace pads its last batch and can use one device for a short tail.
+            active = 1 if count <= size else lanes
+            workspace = 4 * active * size * row_bytes
+            try:
+                self.check_memory(retained_bytes + workspace, f'trace batch {label}')
+                return size
+            except MemoryError:
+                if size == 1:
+                    raise
+                size //= 2
+
     def _trace_missing(self, ev, seeds, delta, missing, size, width):
         mesh = self.trace_mesh
-        # Dispatch several checkpoint frames together, retaining their original
-        # boundaries and order even when a call ends with a partial frame.
-        frames = 1 if mesh is None else max(1, mesh.size * size // width)
-        wave = frames * width
+        wave = size if mesh is None else mesh.size * size
         trace = self.tracer if mesh is None else partial(self.tracer, mesh=mesh)
         for start in range(0, len(missing), wave):
             ids = missing[start:start + wave]
@@ -136,7 +158,7 @@ class RayCache:
         return sum(c['rays'] for c in self.book()['calls'] if c['label'].startswith(prefix)
                    and re.search(r'(?:half|plane|strip)' + str(k) + r'(?!\d)', c['label']))
 
-    @lru_cache(maxsize=8)
+    @lru_cache(maxsize=_READ_CACHE_FRAMES)
     def _file(self, location):
         return self._read_batch(location)
 
@@ -189,15 +211,15 @@ class RayCache:
         return found, missing
 
     def trace_cached(self, ev, seeds, delta, label, *, wall_quadrature=False):
-        if self.check_memory is not None:
-            # Only a dispatch wave and the read cache retain dense coefficients.
-            # Per-call observations survive into clipping and wall quadrature.
-            lanes = self.trace_mesh.size if self.trace_mesh is not None else 1
-            size = batch_size(len(seeds), self.options.trace_sizing_workers)
-            dense_rows = min(len(seeds), max(lanes, 4) * size) + 8 * 4 * size
-            dense_bytes = dense_rows * (self.options.trace_substeps * 4 * 3 + 16) * 8
+        row_bytes = (self.options.trace_substeps * 4 * 3 + 16) * 8
+        retained_bytes = 0
+        if self.check_memory is not None and len(seeds):
+            # Replay may read frames written with a different device count or batch limit.
+            cache_bytes = _READ_CACHE_FRAMES * _MAX_CHECKPOINT_ROWS * row_bytes
             observation_bytes = len(seeds) * (1024 if wall_quadrature else 768)
-            self.check_memory(dense_bytes + observation_bytes + 384 * len(self.entries), f'trace call {label}')
+            index_bytes = 384 * (len(self.entries) + len(seeds))
+            retained_bytes = cache_bytes + observation_bytes + index_bytes
+            self.check_memory(retained_bytes, f'trace call {label}')
         seeds = np.array(seeds, float)
         seeds[:, 1:] %= TAU
         delta = np.broadcast_to(delta, (len(seeds),)).copy()
@@ -228,9 +250,8 @@ class RayCache:
             if self._plane_archive is None:
                 raise RuntimeError('A tracing call must belong to a polygon plane')
             self.check_call_budget(len(missing))
-            workers = self.options.trace_sizing_workers
-            size = batch_size(len(missing), workers)
-            width = size * max(1, min(4, math.ceil(math.ceil(len(missing) / size) / workers)))
+            size = self._batch_size(len(missing), row_bytes, retained_bytes, label)
+            width = _checkpoint_width(len(missing), self.options.trace_sizing_workers)
             ev.trace_batch_size = size
             batches = []
             for lo, ids, actual in self._trace_missing(ev, seeds, delta, missing, size, width):
