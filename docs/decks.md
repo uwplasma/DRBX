@@ -390,7 +390,7 @@ The example is `examples/inputs/fci_nodal_mms.toml`. See [FCI nodal manufactured
 | `fci_nodal.symmetry` | `str` | `required` | `nfp` replicates the source period. `none` builds the full turn. |
 | `fci_nodal.field_periods` | `int` | `required` | Number of physical field periods, shared by the filter and map. |
 | `fci_nodal.initial_state` | `Path | None` | `None` | A supplied path is refused with a missing physical-state loader and layout validation error. |
-| `fci_nodal.owners` | `int` | `1` | Number of owner slabs for the build and MMS. Each slab requires at least four eta planes. |
+| `fci_nodal.owners` | `int \| str` | `1` | Number of owner slabs for the build and MMS, or `auto` to plan the build using the placement profile. Each slab requires at least four eta planes. |
 | `fci_nodal.threads` | `int` | `2` | Positive numerical library thread limit per process. |
 | `fci_nodal.memory_budget_bytes` | `int | None` | `None` | Total build memory budget in bytes. With the default, the build uses 80% of the available host or job allocation. |
 | `fci_nodal.build_devices` | `int` | `1` | Number of local CPU devices in the build mesh. Independent of MMS owner count. |
@@ -410,7 +410,7 @@ The example is `examples/inputs/fci_nodal_mms.toml`. See [FCI nodal manufactured
 | `mms.max_steps` | `int | None` | `None` | Positive step cap. With the cap omitted, advance to the native final milestone. |
 | `mms.stop_after_first` | `bool` | `False` | Use the first native milestone at its supported resolution. |
 | `mms.capture_static_rhs` | `bool` | `False` | Record static raw and manufactured RHS arrays. |
-| `mms.launch_mode` | `str` | `'local'` | Owner MMS launch. `local` uses one process, `per_owner` uses one process per owner on one host, and `scheduler` delegates task placement. |
+| `mms.launch_mode` | `str` | `'local'` | Owner MMS launch. `local` uses one process, `per_owner` uses one process per owner on one host, and `scheduler` delegates task placement. Use `auto` to select from the placement profile. |
 | `mms.rank_rss_limit_bytes` | `int | None` | `None` | Optional positive RSS limit per process. Requires a ranked mode. |
 | `mms.run_timeout_seconds` | `float | None` | `None` | Optional positive, finite wall-clock timeout. Requires a ranked mode. |
 | `mms.rank_command` | `tuple[str, ...] | None` | `None` | Required in scheduler mode. Supply a TOML list of nonempty strings. The backend appends the rank entry and invokes the command once. |
@@ -420,9 +420,10 @@ The example is `examples/inputs/fci_nodal_mms.toml`. See [FCI nodal manufactured
 | `mms.segment_steps` | `int | None` | `None` | Accepted-step budget for one local single-owner invocation. |
 | `mms.checkpoint_interval_seconds` | `float | None` | `None` | Checkpoint interval for local single-owner runs. The effective default is 600 seconds. |
 | `mms.face_record_chunk` | `int | None` | `131072` | Positive number of face records per scan step in the manufactured advance. On CPU at resolution 32 this RHS takes 35 % less time than with the value stored in the built operators (16384); GPU time does not change. |
+| `mms.placement_profile` | `Path \| None` | `None` | JSON timings measured for the current host and workload. The driver ranks feasible routes by estimated runtime. |
 | `mms.device` | `str` | `'auto'` | Use GPU for local runs with one visible JAX GPU per owner, or CPU otherwise. Set `cpu` or `gpu` to force the device. Ranked GPU runs require `gpu` and one GPU per rank. |
 | `mms.ampere_rtol` | `float` | `2e-13` | Relative residual of the Ampère solve. |
-| `mms.ampere_preconditioner` | `str` | `'shifted'` | `shifted` applies the plane factors of the shifted Ampère operator at unit density (built once per run; 9-10 iterations at resolutions 16-48); `plane` applies those of the Laplacian (33-37 iterations at beta_hat = 1 and 119-141 at the manufactured 19.29). |
+| `mms.ampere_preconditioner` | `str` | `'shifted'` | `shifted` applies the plane factors of the shifted Ampère operator at unit density (built once per run; 9-10 iterations at resolutions 16-48); `plane` applies those of the Laplacian (33-37 iterations at beta_hat = 1 and 119-141 at the manufactured 19.29). Use `auto` to select from the placement profile. |
 
 With scheduler launch, run the driver outside a scheduler step on the host where
 task 0 will run. The command starts exactly one task per owner, forwards the

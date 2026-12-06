@@ -1,6 +1,8 @@
 """Exercise the deck entry points with a small case file."""
 
 
+import json
+
 import pytest
 
 from drbx.cli import main
@@ -244,3 +246,69 @@ def test_deck_forwards_ampere_solve_settings(tmp_path, monkeypatch):
     monkeypatch.setattr(case, "run_mms", lambda _, options, **__: seen.update(options) or {"steps": 1, "time": .001})
     nodal_deck.run(config, lambda _: None)
     assert (seen["ampere_preconditioner"], seen["ampere_rtol"]) == ("plane", 1e-12)
+
+
+def test_measured_placement_plans_build_and_preserves_published_layout(tmp_path, monkeypatch):
+    from dataclasses import replace
+    from importlib.metadata import version
+    from pathlib import Path
+
+    from drbx.fci_nodal._hashing import sha256_file
+    from drbx.fci_nodal import placement
+    from drbx.fci_nodal.case import case as driver
+
+    deck = write_deck(tmp_path, "owners = 'auto'", """
+[mms]
+device = "auto"
+launch_mode = "auto"
+ampere_preconditioner = "auto"
+placement_profile = "placement.json"
+max_steps = 8
+""")
+    _, initial = load_deck(deck)
+    geometry = initial["geometry"]
+    for path in (geometry.makegrid_path, geometry.vessel_path):
+        Path(path).parent.mkdir(parents=True, exist_ok=True)
+        Path(path).write_text(path.name)
+    monkeypatch.setattr(placement, "cpu_model", lambda: "Test CPU")
+    monkeypatch.setattr(driver, "_auto_device", lambda *args: "gpu")
+    monkeypatch.setenv("SLURM_JOB_NUM_NODES", "1")
+
+    run, mms, field = initial["fci_nodal"], initial["mms"], initial["field_filter"]
+    shared = dict(resolution=run.resolution, symmetry=run.symmetry, threads=run.threads,
+                  field_periods=run.field_periods, geometry_resolution=list(geometry.resolution),
+                  currents=list(geometry.makegrid_currents), rings=geometry.rings,
+                  table_grid=list(field.table_grid), filter_map=field.filter_map,
+                  samples_per_period=field.samples_per_period, max_harmonic_per_period=field.max_harmonic_per_period,
+                  field_profile=mms.field_profile, wall_law=mms.wall_law, capture_static_rhs=False,
+                  face_record_chunk=mms.face_record_chunk, ampere_rtol=mms.ampere_rtol,
+                  stop_after_first=False, steps=8, setup_seconds=1., maximum_relative_state_difference=1e-14)
+    rows = [
+        dict(shared, owners=1, device="cpu", launch_mode="local", ampere_preconditioner="shifted",
+             first_step_seconds=1., warm_step_seconds=1.),
+        dict(shared, owners=4, device="gpu", launch_mode="per_owner", ampere_preconditioner="plane",
+             first_step_seconds=3., warm_step_seconds=.1),
+        dict(shared, owners=4, device="gpu", launch_mode="local", ampere_preconditioner="shifted",
+             first_step_seconds=1., warm_step_seconds=.1, maximum_relative_state_difference=.1),
+    ]
+    profile = dict(cpu_model="Test CPU", jax_version=version("jax"), runs=rows,
+                   sources={"makegrid": sha256_file(geometry.makegrid_path),
+                            "vessel": sha256_file(geometry.vessel_path)})
+    mms.placement_profile.write_text(json.dumps(profile))
+
+    planned = placement.resolve_placement(initial)
+    assert planned["fci_nodal"].owners == 4
+    assert planned["mms"].device == "gpu"
+    assert planned["mms"].launch_mode == "per_owner"
+    assert planned["mms"].ampere_preconditioner == "plane"
+    assert nodal_deck.resolve_case_options(initial).owners == 4
+
+    published = placement.resolve_placement(initial, published_owners=1)
+    assert published["fci_nodal"].owners == 1
+    assert published["mms"].device == "cpu"
+    short = placement.resolve_placement({**initial, "mms": replace(mms, max_steps=1)})
+    assert short["fci_nodal"].owners == 1
+    monkeypatch.setattr(driver, "_auto_device", lambda *args: "cpu")
+    constrained = placement.resolve_placement(initial)
+    assert constrained["fci_nodal"].owners == 1
+    assert constrained["mms"].ampere_preconditioner == "shifted"

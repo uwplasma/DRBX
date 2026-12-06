@@ -1,0 +1,146 @@
+"""Select deck routes using measured MMS timings."""
+
+from collections.abc import Mapping
+from dataclasses import replace
+from functools import cache
+from importlib.metadata import version
+import json
+from math import isfinite
+import os
+from pathlib import Path
+import platform
+
+
+def cpu_model():
+    """Identify the CPU model without including the machine name."""
+    system, architecture = platform.system(), platform.machine()
+    if system == "Linux":
+        cpuinfo_path = Path("/proc/cpuinfo")
+        if cpuinfo_path.is_file():
+            with cpuinfo_path.open() as cpuinfo:
+                for line in cpuinfo:
+                    if line.startswith("model name"):
+                        return line.partition(":")[2].strip()
+    if system == "Darwin":
+        import subprocess
+
+        return subprocess.check_output(["sysctl", "-n", "machdep.cpu.brand_string"], text=True).strip()
+    return f"{system} {architecture}"
+
+
+def _positive_number(value):
+    return type(value) in (int, float) and isfinite(value) and value > 0
+
+
+def _pick(profile, run, mms, geometry, field, *, checkpointed):
+    from ._hashing import sha256_file
+    from .case.case import _auto_device
+
+    if not isinstance(profile, Mapping) or not isinstance(profile.get("runs"), list):
+        raise ValueError("The MMS placement profile must contain a runs list")
+    if profile.get("jax_version") != version("jax") or profile.get("cpu_model") != cpu_model():
+        return None
+    if profile.get("sources") != {name: sha256_file(path) for name, path in (
+        ("makegrid", geometry.makegrid_path), ("vessel", geometry.vessel_path),
+    )}:
+        return None
+
+    workload = {key: getattr(mms, key) for key in (
+        "field_profile", "wall_law", "capture_static_rhs", "face_record_chunk", "ampere_rtol",
+    )}
+    workload.update(resolution=run.resolution, threads=run.threads, symmetry=run.symmetry,
+                    field_periods=run.field_periods, geometry_resolution=list(geometry.resolution),
+                    rings=geometry.rings, currents=list(geometry.makegrid_currents),
+                    max_harmonic_per_period=field.max_harmonic_per_period,
+                    samples_per_period=field.samples_per_period, table_grid=list(field.table_grid),
+                    filter_map=field.filter_map, stop_after_first=mms.stop_after_first)
+
+    @cache
+    def local_gpu(owners):
+        return _auto_device("local", owners, run.threads) == "gpu"
+
+    eligible = []
+    for row in profile["runs"]:
+        if not isinstance(row, Mapping) or any(row.get(key) != value for key, value in workload.items()):
+            continue
+        owners, steps = row.get("owners"), row.get("steps")
+        device, launch = row.get("device"), row.get("launch_mode")
+        preconditioner = row.get("ampere_preconditioner")
+        if (type(owners) is not int or not 1 <= owners <= run.resolution // 4
+                or type(steps) is not int or steps < 2
+                or device not in ("cpu", "gpu") or launch not in ("local", "per_owner", "scheduler")
+                or preconditioner not in ("shifted", "plane")):
+            continue
+        explicit = (run.owners, mms.device, mms.launch_mode, mms.ampere_preconditioner)
+        if any(request not in ("auto", choice) for request, choice in
+               zip(explicit, (owners, device, launch, preconditioner), strict=True)):
+            continue
+        if checkpointed and (owners != 1 or launch != "local"):
+            continue
+        if launch != "scheduler" and mms.launch_mode != "auto" and mms.rank_command is not None:
+            continue
+        if launch == "local" and (mms.rank_rss_limit_bytes or mms.run_timeout_seconds):
+            continue
+        if launch == "scheduler" and (not mms.rank_command
+                or (run.owners == "auto" and "{owners}" not in mms.rank_command)
+                or row.get("nodes") != int(os.environ.get("SLURM_JOB_NUM_NODES", "1"))):
+            continue
+        difference = row.get("maximum_relative_state_difference")
+        first, warm, setup = (row.get(key) for key in (
+            "first_step_seconds", "warm_step_seconds", "setup_seconds",
+        ))
+        if (not all(_positive_number(value) for value in (first, warm, setup))
+                or type(difference) not in (int, float) or not 0 <= difference <= 1e-10):
+            continue
+        elapsed = setup + first + (max(1, mms.max_steps or steps)-1) * warm
+        eligible.append((elapsed, owners, device, launch, preconditioner))
+
+    for elapsed, owners, device, launch, preconditioner in sorted(eligible):
+        if device == "gpu":
+            if launch == "scheduler":
+                per_node = os.environ.get("SLURM_GPUS_ON_NODE", "")
+                nodes = int(os.environ.get("SLURM_JOB_NUM_NODES", "1"))
+                if not per_node.isdecimal() or int(per_node) * nodes != owners:
+                    continue
+            elif not local_gpu(owners):
+                continue
+        print(f"MMS measured route: {device}, {launch}, {owners} owner(s), "
+              f"Ampère {preconditioner}, estimated {elapsed:.3f} s. "
+              'Override with mms.device = "cpu" or "gpu".', flush=True)
+        return owners, device, launch, preconditioner
+    return None
+
+
+def resolve_placement(config, *, published_owners=None):
+    """Resolve automatic deck fields and preserve an existing case layout."""
+    from .mms.restart import segment_controls
+
+    run, mms = config["fci_nodal"], config["mms"]
+    if run.owners == "auto" and published_owners is not None:
+        run = replace(run, owners=published_owners)
+    selected = None
+    if mms.placement_profile and "auto" in (
+        run.owners, mms.device, mms.launch_mode, mms.ampere_preconditioner,
+    ):
+        print("MMS placement: checking measured routes", flush=True)
+        selected = _pick(json.loads(mms.placement_profile.read_text()), run, mms,
+                         config["geometry"], config["field_filter"],
+                         checkpointed=bool(segment_controls(vars(mms))))
+        if selected is None:
+            print("MMS placement: no matching measured route. Using default placement.", flush=True)
+    if selected is None:
+        launch = mms.launch_mode
+        if launch == "auto":
+            launch = "scheduler" if mms.rank_command is not None else "local"
+        selected = (1 if run.owners == "auto" else run.owners, mms.device, launch,
+                    "shifted" if mms.ampere_preconditioner == "auto" else mms.ampere_preconditioner)
+    owners, device, launch, preconditioner = selected
+    rank_settings = {}
+    if launch == "scheduler" and mms.rank_command is not None:
+        rank_settings["rank_command"] = tuple(str(owners) if arg == "{owners}" else arg
+                                              for arg in mms.rank_command)
+    elif mms.launch_mode == "auto":
+        rank_settings.update(rank_command=None, rank_index_env=None, collectives_interface=None)
+    return {**config, "fci_nodal": replace(run, owners=owners),
+            "mms": replace(mms, device=device, launch_mode=launch, ampere_preconditioner=preconditioner,
+                           **rank_settings)}

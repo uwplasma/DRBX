@@ -18,7 +18,7 @@ class NodalConfig:
     symmetry: str
     field_periods: int
     initial_state: Path | None = None
-    owners: int = 1
+    owners: int | str = 1
     threads: int = 2
     memory_budget_bytes: int | None = None
     build_devices: int = 1
@@ -29,8 +29,8 @@ class NodalConfig:
                              "to accept initial_state. This entry starts from manufactured data.")
         if min(self.resolution, self.field_periods) < 1:
             raise ValueError("resolution and field_periods must be positive")
-        if self.owners < 1:
-            raise ValueError("[fci_nodal] owners must be a positive integer")
+        if self.owners != "auto" and (type(self.owners) is not int or self.owners < 1):
+            raise ValueError("[fci_nodal] owners must be a positive integer or 'auto'")
         if type(self.threads) is not int or self.threads < 1:
             raise ValueError("[fci_nodal] threads must be a positive integer")
 
@@ -74,6 +74,7 @@ class MmsConfig:
     device: str = "auto"
     ampere_rtol: float = 2e-13
     ampere_preconditioner: str = "shifted"
+    placement_profile: Path | None = None
 
     def __post_init__(self):
         from .mms.restart import segment_controls
@@ -83,12 +84,12 @@ class MmsConfig:
         validate_mms_device(self.device)
         if self.field_profile not in FIELD_PROFILE_NAMES or self.wall_law not in WALL_LAW_NAMES:
             raise ValueError("[mms] requires wall_flat_temperature or prescribed_wall_heat_flux and wall_law conducting_wall or floating_wall")
-        if not 0 < self.ampere_rtol < 1 or self.ampere_preconditioner not in ("shifted", "plane"):
-            raise ValueError("[mms] ampere_rtol must lie in (0, 1) and ampere_preconditioner be 'shifted' or 'plane'")
+        if not 0 < self.ampere_rtol < 1 or self.ampere_preconditioner not in ("auto", "shifted", "plane"):
+            raise ValueError("[mms] ampere_rtol must lie in (0, 1) and ampere_preconditioner be 'auto', 'shifted' or 'plane'")
         if self.max_steps is not None and self.max_steps < 1:
             raise ValueError("[mms] max_steps must be positive")
-        if self.launch_mode not in ("local", "per_owner", "scheduler"):
-            raise ValueError("[mms] launch_mode must be local, per_owner or scheduler")
+        if self.launch_mode not in ("auto", "local", "per_owner", "scheduler"):
+            raise ValueError("[mms] launch_mode must be auto, local, per_owner or scheduler")
         if self.rank_rss_limit_bytes is not None and self.rank_rss_limit_bytes <= 0:
             raise ValueError("[mms] rank_rss_limit_bytes must be positive")
         timeout = self.run_timeout_seconds
@@ -102,6 +103,12 @@ def tables():
 
 
 def resolve_case_options(config):
+    from .placement import resolve_placement
+
+    return _case_options(resolve_placement(config))
+
+
+def _case_options(config):
     from .geometry_build import GeometryOptions
     from .operator_build.perp import PerpendicularBuildOptions
     from .operator_build.parallel import ParallelBuildOptions
@@ -161,11 +168,27 @@ def _check_publication(case_dir, options, *, verify_only=False):
     return path
 
 
+def _resolve_options(config, *, use_publication=False):
+    from .placement import resolve_placement
+    from .case.storage import CaseReader
+
+    run = config["fci_nodal"]
+    case_dir = run.case_dir.resolve()
+    owners = None
+    if use_publication and run.owners == "auto":
+        path = case_dir / "case.nc"
+        if not path.is_file():
+            raise ValueError(f"No published case at {case_dir}. Run drbx build with this deck first.")
+        with CaseReader(path) as reader:
+            owners = reader.metadata["owners"]
+    config = resolve_placement(config, published_owners=owners)
+    return config, _case_options(config), case_dir
+
+
 def build(config, say, *, verify_only=False):
     from .case import build_case
 
-    case_dir = config["fci_nodal"].case_dir.resolve()
-    options = resolve_case_options(config)
+    _, options, case_dir = _resolve_options(config, use_publication=verify_only)
     if verify_only:
         manifest = _check_publication(case_dir, options, verify_only=True)
         say(f"verified {manifest}")
@@ -183,8 +206,7 @@ def run(config, say):
     from .case._rank_launch import SCHEDULER_OPTIONS
     from .mms.restart import segment_controls
 
-    case_dir = config["fci_nodal"].case_dir.resolve()
-    options = resolve_case_options(config)
+    config, options, case_dir = _resolve_options(config, use_publication=True)
     _check_publication(case_dir, options)
     mms = config["mms"]
     run_options = dict(runtime=options.runtime, field_profile=mms.field_profile, wall_law=mms.wall_law,

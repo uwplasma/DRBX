@@ -202,6 +202,28 @@ By default the launcher reads the index from `SLURM_PROCID`. Set
 `mms.collectives_interface` to select the CPU collectives interface, or omit it
 to let the collectives library choose.
 
+A measured placement profile can select the owner layout at build time and
+choose the device, launcher, and Ampère preconditioner at run time. Set
+`mms.placement_profile` to a JSON profile measured with the target allocation.
+Set `fci_nodal.owners`, `mms.launch_mode`, or `mms.ampere_preconditioner` to
+`"auto"` for each setting to select. Explicit settings limit the candidate rows.
+Runs use the owner count already stored in `case.nc`. For a scheduler command
+with an automatic owner count, put `"{owners}"` in the argument list where
+the task count belongs.
+
+The profile contains `jax_version` and `cpu_model` strings, a `sources` object with the
+`makegrid` and `vessel` SHA-256 digests, and a `runs` list. Each run includes
+the resolution, symmetry, field periods, threads, and deck settings for geometry
+(`geometry_resolution`, `rings`, `currents`), field filter, and MMS
+(`field_profile`, `wall_law`, `capture_static_rhs`, `face_record_chunk`,
+`ampere_rtol`, `stop_after_first`). Include `owners`, `device`, `launch_mode`,
+`ampere_preconditioner`, `steps`, and `nodes` for scheduler rows. The estimate
+adds `setup_seconds` and `first_step_seconds` to `warm_step_seconds` for each
+remaining step. The driver uses `mms.max_steps` when specified and the
+row's step count otherwise. Use rows with a measured
+`maximum_relative_state_difference` against a one-owner CPU reference.
+When no compatible row is available, the driver uses the usual defaults.
+
 For ranked GPU runs, set `mms.device = "gpu"` and allocate one GPU per rank.
 An explicitly bound scheduler task uses its visible GPU. Otherwise each task
 uses its node-local GPU index from `SLURM_LOCALID` in a Slurm allocation.
