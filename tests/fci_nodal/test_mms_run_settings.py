@@ -116,10 +116,10 @@ def test_auto_device_probes_owner_capacity(monkeypatch, returncode, expected):
     monkeypatch.setattr(importlib.util, "find_spec", lambda _: object())
 
     def probe(command, *, env, **kwargs):
-        assert "len(jax.devices('gpu')) < 2" in command[-1]
+        assert "jax.devices('gpu')" in command[-1]
         assert env["CUDA_VISIBLE_DEVICES"] == "2,3"
         assert env["XLA_PYTHON_CLIENT_PREALLOCATE"] == "false"
-        return SimpleNamespace(returncode=returncode)
+        return SimpleNamespace(returncode=returncode, stdout='["A", "B"]')
 
     monkeypatch.setattr(driver.subprocess, "run", probe)
     assert driver._auto_device("local", 2, 4) == expected

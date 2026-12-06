@@ -158,21 +158,26 @@ def build_case(options: CaseOptions, case_dir):
         return _execute("build", options, directory, {}, settings)
 
 
-def _auto_device(launch, owners, stage_threads):
-    """Check local GPU capacity in a child before using the GPU worker settings."""
+def _local_gpu_models(stage_threads):
+    """Query JAX device models without initializing the accelerator in the driver."""
     from importlib.util import find_spec
 
-    if (launch != "local" or os.environ.get("CUDA_VISIBLE_DEVICES") == ""
-            or find_spec("jax_plugins") is None):
-        return "cpu"
+    if os.environ.get("CUDA_VISIBLE_DEVICES") in ("", "-1") or find_spec("jax_plugins") is None:
+        return ()
     env = {**os.environ, **_settings("mms_run", stage_threads=stage_threads, device="gpu")}
-    probe = f"import jax; raise SystemExit(len(jax.devices('gpu')) < {owners})"
+    probe = "import json, jax; print(json.dumps([d.device_kind for d in jax.devices('gpu')]))"
     try:
-        result = subprocess.run([sys.executable, "-c", probe], env=env,
-                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=30)
-    except subprocess.TimeoutExpired:
-        return "cpu"
-    return "gpu" if result.returncode == 0 else "cpu"
+        result = subprocess.run([sys.executable, "-c", probe], env=env, text=True,
+                                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=30)
+        return tuple(json.loads(result.stdout)) if result.returncode == 0 else ()
+    except (ValueError, subprocess.TimeoutExpired):
+        return ()
+
+
+def _auto_device(launch, owners, stage_threads):
+    if launch == "local" and len(_local_gpu_models(stage_threads)) >= owners:
+        return "gpu"
+    return "cpu"
 
 
 def run_mms(case_dir, mms_options, *, stage_threads=2, build_options=None, reference=None):

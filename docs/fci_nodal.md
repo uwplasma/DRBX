@@ -217,7 +217,9 @@ the resolution, symmetry, field periods, threads, and deck settings for geometry
 (`geometry_resolution`, `rings`, `currents`), field filter, and MMS
 (`field_profile`, `wall_law`, `capture_static_rhs`, `face_record_chunk`,
 `ampere_rtol`, `stop_after_first`). Include `owners`, `device`, `launch_mode`,
-`ampere_preconditioner`, `steps`, and `nodes` for scheduler rows. The estimate
+`ampere_preconditioner`, and `steps`. GPU rows also include `gpu_models` in
+JAX device order for the GPUs used on one node. Include `nodes` for scheduler
+rows and use a homogeneous allocation for multi-node GPU runs. The estimate
 adds `setup_seconds` and `first_step_seconds` to `warm_step_seconds` for each
 remaining step up to `mms.max_steps`. Without a step limit, the driver
 compares warm step times. Use rows with a measured

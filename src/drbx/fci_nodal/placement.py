@@ -34,7 +34,7 @@ def _positive_number(value):
 
 def _pick(profile, run, mms, geometry, field, *, checkpointed):
     from ._hashing import sha256_file
-    from .case.case import _auto_device
+    from .case.case import _local_gpu_models
 
     if not isinstance(profile, Mapping) or not isinstance(profile.get("runs"), list):
         raise ValueError("The MMS placement profile must contain a runs list")
@@ -56,8 +56,8 @@ def _pick(profile, run, mms, geometry, field, *, checkpointed):
                     filter_map=field.filter_map, stop_after_first=mms.stop_after_first)
 
     @cache
-    def local_gpu(owners):
-        return _auto_device("local", owners, run.threads) == "gpu"
+    def local_gpu_models():
+        return _local_gpu_models(run.threads)
 
     eligible = []
     for row in profile["runs"]:
@@ -93,17 +93,22 @@ def _pick(profile, run, mms, geometry, field, *, checkpointed):
                 or type(difference) not in (int, float) or not 0 <= difference <= 1e-10):
             continue
         elapsed = setup + first + (mms.max_steps - 1) * warm if mms.max_steps is not None else warm
-        eligible.append((elapsed, setup + first, owners, device, launch, preconditioner))
+        models = row.get("gpu_models", ())
+        if not isinstance(models, (list, tuple)) or any(not isinstance(model, str) for model in models):
+            continue
+        eligible.append((elapsed, setup + first, owners, device, launch, preconditioner, tuple(models)))
 
     duration = "estimated run time" if mms.max_steps is not None else "warm step"
-    for elapsed, _, owners, device, launch, preconditioner in sorted(eligible):
+    for elapsed, _, owners, device, launch, preconditioner, models in sorted(eligible):
         if device == "gpu":
+            local_owners = owners
             if launch == "scheduler":
                 per_node = os.environ.get("SLURM_GPUS_ON_NODE", "")
                 nodes = int(os.environ.get("SLURM_JOB_NUM_NODES", "1"))
                 if not per_node.isdecimal() or int(per_node) * nodes != owners:
                     continue
-            elif not local_gpu(owners):
+                local_owners = int(per_node)
+            if len(models) != local_owners or models != local_gpu_models()[:local_owners]:
                 continue
         print(f"MMS measured route: {device}, {launch}, {owners} owner(s), "
               f"Ampère {preconditioner}, {duration} {elapsed:.3f} s. "

@@ -271,7 +271,7 @@ max_steps = 8
         Path(path).parent.mkdir(parents=True, exist_ok=True)
         Path(path).write_text(path.name)
     monkeypatch.setattr(placement, "cpu_model", lambda: "Test CPU")
-    monkeypatch.setattr(driver, "_auto_device", lambda *args: "gpu")
+    monkeypatch.setattr(driver, "_local_gpu_models", lambda _: ("Test GPU",) * 4)
     monkeypatch.setenv("SLURM_JOB_NUM_NODES", "1")
 
     run, mms, field = initial["fci_nodal"], initial["mms"], initial["field_filter"]
@@ -287,9 +287,9 @@ max_steps = 8
         dict(shared, owners=1, device="cpu", launch_mode="local", ampere_preconditioner="shifted",
              first_step_seconds=1., warm_step_seconds=1.),
         dict(shared, owners=4, device="gpu", launch_mode="per_owner", ampere_preconditioner="plane",
-             first_step_seconds=3., warm_step_seconds=.1),
+             gpu_models=["Test GPU"] * 4, first_step_seconds=3., warm_step_seconds=.1),
         dict(shared, owners=4, device="gpu", launch_mode="local", ampere_preconditioner="shifted",
-             first_step_seconds=1., warm_step_seconds=.1, maximum_relative_state_difference=.1),
+             gpu_models=["Test GPU"] * 4, first_step_seconds=1., warm_step_seconds=.1, maximum_relative_state_difference=.1),
     ]
     profile = dict(cpu_model="Test CPU", jax_version=version("jax"), runs=rows,
                    sources={"makegrid": sha256_file(geometry.makegrid_path),
@@ -308,7 +308,7 @@ max_steps = 8
     assert published["mms"].device == "cpu"
     short = placement.resolve_placement({**initial, "mms": replace(mms, max_steps=1)})
     assert short["fci_nodal"].owners == 1
-    monkeypatch.setattr(driver, "_auto_device", lambda *args: "cpu")
+    monkeypatch.setattr(driver, "_local_gpu_models", lambda _: ("Different GPU",) * 4)
     constrained = placement.resolve_placement(initial)
     assert constrained["fci_nodal"].owners == 1
     assert constrained["mms"].ampere_preconditioner == "shifted"
