@@ -122,7 +122,7 @@ def run(options, out, inputs, *, rank=None):
     wall_law = options["wall_law"]
     log("MMS prepare manufactured data", flush=True)
     data, launches = prepare_case_rows(resolution,inputs["mms_reference"],wall_law=wall_law,
-        field_profile=options["field_profile"],chi=CHI,diffusion=D)
+        field_profile=options["field_profile"],chi=CHI,diffusion=D,log=log)
     if rank is not None:
         from ..drb.rank_runtime import verify_replicas
         verify_replicas(resolution.q.mesh,(resolution.plan,resolution.q.arrays(),data),
