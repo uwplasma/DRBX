@@ -179,9 +179,6 @@ def test_owner_count_reaches_case_driver(tmp_path, monkeypatch, owner_setting, t
         ("", "[mms]\nface_record_chunk = 1.5", "face_record_chunk"),
         ("", '[mms]\ndevice = "tpu"', "device must be"),
         ("", "[mms]\ndevice = true", "device"),
-        ("", '[mms]\ndevice = "gpu"\nlaunch_mode = "per_owner"', "GPU runs require local"),
-        ("", '[mms]\ndevice = "gpu"\nlaunch_mode = "scheduler"', "GPU runs require local"),
-        ("owners = 2", '[mms]\ndevice = "gpu"', "GPU runs require exactly one owner"),
         ("", '[mms]\nampere_preconditioner = "lu"', "ampere_preconditioner"),
         ("", "[mms]\nampere_rtol = 0.0", "ampere_rtol"),
         ("", "[mms]\nrank_rss_limit_bytes = 1024", "require launch_mode"),
@@ -199,8 +196,8 @@ def test_owner_deck_rejects_conflicting_settings(tmp_path, owner_setting, tables
 
 
 @pytest.mark.parametrize("settings, expected", [
-    ("", {"face_record_chunk": 131072}),
-    ("face_record_chunk = 65536", {"face_record_chunk": 65536}),
+    ("", {"face_record_chunk": 131072, "device": "auto"}),
+    ("face_record_chunk = 65536", {"face_record_chunk": 65536, "device": "auto"}),
     ('device = "cpu"', {"face_record_chunk": 131072}),
     ('device = "gpu"', {"face_record_chunk": 131072, "device": "gpu"}),
 ])

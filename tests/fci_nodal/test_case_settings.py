@@ -8,8 +8,9 @@ def test_runtime_resolution_limits_and_overrides(runtime_module):
     driver = runtime_module('case.case')
     assert driver._settings('mms_run')['XLA_FLAGS'].endswith('=1')
     runtime.check_mms_owner_count(16, 2)
+    runtime.check_mms_owner_count(32, 2)
     with pytest.raises(ValueError, match='one owner'):
-        runtime.check_mms_owner_count(32, 2)
+        replace(runtime, single_owner_from_resolution=32).check_mms_owner_count(32, 2)
     runtime.check_first_milestone(16)
     with pytest.raises(ValueError, match='resolution 16 only'):
         runtime.check_first_milestone(32)
