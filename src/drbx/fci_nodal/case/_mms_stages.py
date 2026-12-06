@@ -136,10 +136,10 @@ def run(options, out, inputs, *, rank=None):
     if rank is not None:
         from ..drb.owner_route_store import RouteStore
         routes = RouteStore.open(rank["routes"],wall)
-        devices = sorted(jax.devices("cpu"),key=lambda d:(d.process_index,d.id))
+        devices = sorted(jax.devices(options.get("device", "cpu")),key=lambda d:(d.process_index,d.id))
         if ([d.process_index for d in devices]!=list(range(p.parts))
                 or jax.process_index()!=rank["owner"] or jax.local_device_count()!=1):
-            raise ValueError("Expected one CPU device per owner in global rank order")
+            raise ValueError("Expected one device per owner in global rank order")
     resolution = load_owner_resolution(
         layout=layout, owner_p=p, q_products=inputs["owner_parallel"], wall_cache=wall,
         wall_constants=constants, perpendicular_identity_sha256=p.manifest["source_identity_sha256"],

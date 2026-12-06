@@ -20,11 +20,9 @@ def validate_face_record_chunk(value):
         raise ValueError("[mms] face_record_chunk must be a positive integer")
 
 
-def validate_mms_device(device, launch_mode):
+def validate_mms_device(device):
     if device not in ("cpu", "gpu"):
         raise ValueError("[mms] device must be 'cpu' or 'gpu'")
-    if device == "gpu" and launch_mode != "local":
-        raise ValueError("[mms] GPU runs require local launch mode")
 
 
 @dataclass(frozen=True)

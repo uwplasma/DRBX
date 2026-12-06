@@ -83,3 +83,31 @@ def test_scheduler_rejects_existing_reply(tmp_path, monkeypatch):
     monkeypatch.setenv("INDEX", "1")
     with pytest.raises(ValueError, match="Duplicate rank reply for owner 1"):
         launcher._scheduler_rank("node1:1234", "2", launch, "INDEX")
+
+
+@pytest.mark.parametrize("env,rank,scheduled,gpu", [
+    ({"CUDA_VISIBLE_DEVICES": "4,5,6,7"}, 2, False, "6"),
+    ({"CUDA_VISIBLE_DEVICES": "0,1,2,3", "SLURM_LOCALID": "1"}, 5, True, "1"),
+    ({"CUDA_VISIBLE_DEVICES": "3", "SLURM_LOCALID": "3"}, 7, True, "3"),
+    ({"CUDA_VISIBLE_DEVICES": "0,1"}, 1, True, "1"),
+])
+def test_rank_gpu_selects_one_gpu_per_rank(env, rank, scheduled, gpu):
+    assert launcher._rank_gpu(env, rank, scheduled) == gpu
+
+
+@pytest.mark.parametrize("env,rank,scheduled", [
+    ({"CUDA_VISIBLE_DEVICES": "0,1,2,3", "SLURM_LOCALID": "4"}, 4, True),
+    ({"CUDA_VISIBLE_DEVICES": "0"}, 1, False),
+    ({"CUDA_VISIBLE_DEVICES": ""}, 0, True),
+])
+def test_rank_gpu_refuses_more_ranks_than_gpus_on_a_node(env, rank, scheduled):
+    with pytest.raises(ValueError, match="place at most one rank per GPU"):
+        launcher._rank_gpu(env, rank, scheduled)
+
+
+def test_rank_environment_hides_gpus_only_for_cpu_runs(monkeypatch):
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "0,1")
+    monkeypatch.delenv("JAX_PLATFORMS", raising=False)
+    assert launcher._rank_environment({})["CUDA_VISIBLE_DEVICES"] == ""
+    env = launcher._rank_environment({}, gpu=True)
+    assert env["CUDA_VISIBLE_DEVICES"] == "0,1" and "JAX_PLATFORMS" not in env
