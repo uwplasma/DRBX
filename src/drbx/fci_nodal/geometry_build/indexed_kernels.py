@@ -1,6 +1,7 @@
 """Sharded bulk-face observations, convex tile intersections and quadrature."""
 
 from functools import cache, partial
+from typing import NamedTuple
 
 import jax
 import jax.numpy as jnp
@@ -65,12 +66,33 @@ def _reference_area(xy, tris, valid):
     return jnp.where(valid, areas, 0.)
 
 
-def topology(xy, triangles, mesh, width):
+class IndexedTopology(NamedTuple):
+    waves: tuple
+    trace_batches: tuple
+    cache_bytes: int
+
+
+def topology(xy, triangles, mesh, width, *, cache_budget=None):
     """Build immutable local topology once, including a one-triangle vertex halo."""
     groups = [_partition(triangles[i:i + width]) for i in range(0, len(triangles), width)]
     vertices = max(len(g[0]) for g in groups)
     edges = max(len(g[2]) for g in groups)
     sharding = NamedSharding(mesh, P(mesh.axis_names[0]))
+    unique = np.unique(triangles)
+    batch_size = mesh.size * vertices
+    batches = (len(unique) + batch_size - 1) // batch_size
+    slots = batches * batch_size
+    wave_count = (len(groups) + mesh.size - 1) // mesh.size
+    # Charge the tile routes and packed coordinates, the sharded trace
+    # results and concatenation scratch, and one plane on each device.
+    cache_bytes = (wave_count * batch_size * np.dtype(np.int32).itemsize
+                   + slots * (2 * 8 + (mesh.size + 3) * (1 + 7 * 8)))
+    reuse = batches < wave_count and (cache_budget is None or cache_bytes <= cache_budget)
+    trace_batches = ()
+    if reuse:
+        ids = np.pad(unique, (0, slots - len(unique)), mode="edge")
+        trace_batches = tuple(jax.device_put(xy[ids[i:i + batch_size]].reshape(mesh.size, vertices, 2),
+                                             sharding) for i in range(0, slots, batch_size))
     waves = []
     for start in range(0, len(groups), mesh.size):
         points = np.zeros((mesh.size, vertices, 2))
@@ -78,6 +100,7 @@ def topology(xy, triangles, mesh, width):
         pairs = np.zeros((mesh.size, edges, 2), np.int32)
         edge_ids = np.zeros_like(tris)
         valid = np.zeros((mesh.size, width), bool)
+        routes = np.zeros((mesh.size, vertices), np.int32) if reuse else None
         for i, (ids, local, ends, lookup) in enumerate(groups[start:start + mesh.size]):
             points[i, :len(ids)] = xy[ids]
             points[i, len(ids):] = xy[ids[-1]]
@@ -85,8 +108,20 @@ def topology(xy, triangles, mesh, width):
             pairs[i, :len(ends)] = ends
             edge_ids[i, :len(lookup)] = lookup
             valid[i, :len(local)] = True
-        waves.append(tuple(jax.device_put(x, sharding) for x in (points, tris, pairs, edge_ids, valid)))
-    return waves
+            if reuse:
+                batch, slot = np.divmod(np.searchsorted(unique, ids), batch_size)
+                device, vertex = np.divmod(slot, vertices)
+                # The cache concatenates each device's consecutive batches.
+                addresses = (device * batches + batch) * vertices + vertex
+                routes[i, :len(ids)] = addresses
+                routes[i, len(ids):] = addresses[-1]
+        wave = tuple(jax.device_put(x, sharding) for x in (points, tris, pairs, edge_ids, valid))
+        waves.append((*wave, jax.device_put(routes, sharding) if reuse else None))
+    return IndexedTopology(tuple(waves), trace_batches, cache_bytes if reuse else 0)
+
+
+def _lookup_observations(ids, good, values):
+    return good.reshape(-1)[ids], values.reshape(-1, values.shape[-1])[ids]
 
 
 class IndexedKernels:
@@ -95,7 +130,7 @@ class IndexedKernels:
         self.evaluator = evaluator
         self.bisections = options.bisections
         self.hop = 2 * np.pi / options.planes
-        self.trace_midpoint = _make(evaluator, options.trace_substeps, midpoint=True)
+        self.trace_midpoint = _make(evaluator, options.trace_substeps, midpoint=True, stop_at_midpoint=True)
         quads, owners, bb0, bb1 = tiles
         self.index = TileCandidates(bb0, bb1)
         points = np.zeros((len(quads), 4, 2))
@@ -106,6 +141,9 @@ class IndexedKernels:
         self.counts = jnp.asarray([len(q) for q in quads])
         # Every factory is scoped to a single build and one frozen field.
         self.observations = _batch(self._observe, mesh)
+        spec = P(mesh.axis_names[0])
+        self._lookup = jax.jit(jax.shard_map(_lookup_observations, mesh=mesh,
+                                             in_specs=(spec, P(), P()), out_specs=(spec, spec)))
         self.crossings = _batch(self._crossings, mesh)
         self.reference_area = _batch(_reference_area, mesh)
         self.bisect = cache(lambda capacity: _batch(partial(self._bisect, capacity), mesh))
@@ -246,11 +284,26 @@ class IndexedKernels:
         if self.evaluator.beta_min * self.evaluator.beta_max <= 0:
             raise ValueError(messages[3])
 
-    def assemble(self, wave, plane):
-        xy, tris, pairs, edge_ids, valid = wave
-        eta = jax.device_put(np.full(self.mesh.size, (plane+1)*self.hop), xy.sharding)
-        good, values, diag = self.observations(xy, eta)
-        self._trace_check(diag)
+    def plane_observations(self, batches, eta):
+        """Trace the distinct source vertices at the existing RK4 batch width."""
+        results = []
+        for xy in batches:
+            good, values, diag = self.observations(xy, eta)
+            self._trace_check(diag)
+            results.append((good, values))
+        # Share a compact table for just this plane. The tile lookups that
+        # follow are device-local, so each cache is sent just once.
+        replicated = NamedSharding(self.mesh, P())
+        return tuple(jax.device_put(jnp.concatenate(chunks, axis=1), replicated)
+                     for chunks in zip(*results, strict=True))
+
+    def assemble(self, wave, plane, eta, observations=None):
+        xy, tris, pairs, edge_ids, valid, routes = wave
+        if observations is None:
+            good, values, diag = self.observations(xy, eta)
+            self._trace_check(diag)
+        else:
+            good, values = self._lookup(routes, *observations)
         crossing, count = self.crossings(pairs, good)
         mixed = int(_maxima(count))
         if mixed:

@@ -68,7 +68,12 @@ def _first(coeff):
   t=jax.lax.fori_loop(0,8,refine,t);return jnp.where(valid,t,jnp.nan)
  return jax.lax.cond(jnp.any(candidate),solve,lambda _:jnp.full(coeff.shape[0],jnp.nan),None),poly
 
-def _make(evaluator,steps,*,midpoint=False):
+def _make(evaluator, steps, *, midpoint=False, stop_at_midpoint=False):
+ if stop_at_midpoint and not midpoint:
+  raise ValueError("A shortened trace must return a midpoint observation")
+ # Complete the segment used by the dense reader, including its wall-root check.
+ segment = min(steps // 2, steps - 1)
+ scan_steps = segment + 1 if stop_at_midpoint else steps
  evaluate=evaluator._evaluate
  def program(seeds,delta,beta_min0,beta_max0,max_u0,six):
   sign=jnp.sign(delta);h=delta/steps;state=jnp.stack((seeds[:,0]*jnp.cos(seeds[:,1]),seeds[:,0]*jnp.sin(seeds[:,1]),jnp.zeros(len(seeds))),axis=1)
@@ -104,10 +109,9 @@ def _make(evaluator,steps,*,midpoint=False):
    maxu=jnp.maximum(maxu,jnp.max(jnp.linalg.norm(jnp.stack((state[:,:2],s2[:,:2],s3[:,:2],s4[:,:2],end[:,:2]),axis=1),axis=2),axis=1))
    end=jnp.where(hit[:,None],ws,end);h=jnp.where(hit,0.,h);fn=jnp.where(hit[:,None],0.,fn)
    return (end,h,fn,hit,re,wall,ws,first,res,maxu,lo,hi,umax,error),coeff
-  indices = jnp.arange(steps, dtype=jnp.int64)
+  indices = jnp.arange(scan_steps, dtype=jnp.int64)
   if midpoint:
    # Sample the same Hermite segment as the dense reader without stacking the history.
-   segment = min(steps // 2, steps - 1)
    fraction = .5 * steps - segment
    powers = jnp.asarray([1., fraction, fraction**2, fraction**3])
    def observe(carry, step):
@@ -120,7 +124,10 @@ def _make(evaluator,steps,*,midpoint=False):
   else:
    final, hist = jax.lax.scan(body, initial, indices)
   state,h,f,hit,re,wall,ws,first,res,maxu,lo,hi,umax,error = final
-  endpoint=_logical(state[:,:2],seeds[:,2]+delta);endpoint=jnp.where(hit[:,None],jnp.nan,endpoint);length=jnp.where(hit,jnp.nan,state[:,2])
+  # Check the endpoint of the interval we actually traced. The RK4 step
+  # size still uses the full hop, even when only the midpoint is needed.
+  end_eta = seeds[:, 2] + (delta * (scan_steps / steps) if stop_at_midpoint else delta)
+  endpoint=_logical(state[:,:2],end_eta);endpoint=jnp.where(hit[:,None],jnp.nan,endpoint);length=jnp.where(hit,jnp.nan,state[:,2])
   def incidence(_):
    q=jnp.where(hit[:,None],wall,seeds);pos,A,B,mag=evaluate(q);inverse=jnp.linalg.inv(A);guu=jnp.sum(inverse[:,0,:]**2,axis=1);bn=B[:,0]/mag/jnp.sqrt(guu);bn=jnp.where(hit,bn,jnp.nan)
    finite=jnp.all(jnp.isfinite(pos))&jnp.all(jnp.isfinite(A))&jnp.all(jnp.isfinite(B))&jnp.all(jnp.isfinite(mag))&jnp.all(mag>0)

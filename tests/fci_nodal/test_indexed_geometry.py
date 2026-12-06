@@ -122,7 +122,11 @@ def test_compact_midpoint_matches_dense_hit_and_hermite_sample(steps):
         args = seeds, delta, jnp.inf, -jnp.inf, 0., 6.
         dense, checks = _make(ev, steps)(*args)
         (valid, point), compact_checks = _make(ev, steps, midpoint=True)(*args)
+        (short_valid, short_point), short_checks = _make(ev, steps, midpoint=True, stop_at_midpoint=True)(*args)
         np.testing.assert_array_equal(compact_checks, checks)
+        np.testing.assert_array_equal(short_valid, valid)
+        np.testing.assert_array_equal(short_point, point)
+        assert short_checks[-1] == 0
         segment = steps // 2
         frac = steps * .5 - segment
         expected = np.einsum('c,ncd->nd', np.array([1., frac, frac**2, frac**3]),
@@ -131,6 +135,73 @@ def test_compact_midpoint_matches_dense_hit_and_hermite_sample(steps):
         t = abs((dense['wall'][:, 2]-seeds[:, 2]+np.pi) % (2*np.pi)-np.pi)/abs(delta)
         np.testing.assert_array_equal(valid, np.where(dense['hit'], t, 1.) >= .5)
         assert valid.any() and not valid.all()
+
+
+def test_midpoint_only_checks_the_interval_it_traces():
+    import jax
+    import jax.numpy as jnp
+    from types import SimpleNamespace
+    from drbx.fci_nodal.geometry_build.compiled_fieldline_tracer import _make
+
+    def field(q):
+        position = jnp.where(q[:, 2:] > .17, jnp.nan, q)
+        B = jnp.broadcast_to(jnp.array([0., .1, 1.]), q.shape)
+        return position, jnp.broadcast_to(jnp.eye(3), (len(q), 3, 3)), B, jnp.linalg.norm(B, axis=1)
+
+    with jax.enable_x64():
+        ev = SimpleNamespace(_evaluate=field)
+        full = _make(ev, 4, midpoint=True)
+        short = _make(ev, 4, midpoint=True, stop_at_midpoint=True)
+        seeds = jnp.array([[.4, .3, 0.]])
+        args = jnp.array([.2]), jnp.inf, -jnp.inf, 0., 6.
+        _, full_checks = full(seeds, *args)
+        _, short_checks = short(seeds, *args)
+        assert full_checks[-1] == 1 and short_checks[-1] == 0
+        _, early_checks = short(seeds.at[:, 2].set(.1), *args)
+        assert early_checks[-1] == 1
+
+
+@pytest.mark.parametrize("devices", [1, 2])
+def test_reused_midpoints_match_tile_traces_across_waves(devices):
+    import jax
+    import jax.numpy as jnp
+    from types import SimpleNamespace
+    from drbx.fci_nodal.build_mesh import build_mesh
+    from drbx.fci_nodal.geometry_build.indexed_kernels import IndexedKernels, topology
+
+    if len(jax.local_devices(backend="cpu")) < devices:
+        pytest.skip("Requires two CPU devices")
+
+    def field(q):
+        B = jnp.column_stack((.4 + .1 * jnp.sin(q[:, 2]), .1 + .1 * q[:, 0], jnp.ones(len(q))))
+        return q, jnp.broadcast_to(jnp.eye(3), (len(q), 3, 3)), B, jnp.linalg.norm(B, axis=1)
+
+    # Adjacent tiles reference each other's vertices, including across waves.
+    angles = np.arange(9) * (2 * np.pi / 9)
+    xy = np.column_stack((np.cos(angles), np.sin(angles))) * np.linspace(.4, .99, 9)[:, None]
+    triangles = (np.arange(9)[:, None] + np.arange(3)) % 9
+    options = GeometryOptions(planes=16, trace_substeps=4)
+    square = np.array([[-1., -1.], [1., -1.], [1., 1.], [-1., 1.]])
+    tiles = [square], np.array([0]), square.min(0)[None], square.max(0)[None]
+    view = SimpleNamespace(_evaluate=field, beta_min=np.inf, beta_max=-np.inf)
+    with jax.enable_x64(), build_mesh(devices) as mesh:
+        shared = topology(xy, triangles, mesh, 1)
+        fallback = topology(xy, triangles, mesh, 1, cache_budget=0)
+        assert not fallback.trace_batches and fallback.cache_bytes == 0
+        assert not topology(xy, triangles, mesh, len(triangles)).trace_batches
+        assert 1 < len(shared.trace_batches) < len(shared.waves)
+        kernels = IndexedKernels(view, options, mesh, tiles)
+        sharding = shared.waves[0][0].sharding
+        for plane in (0, 3):
+            eta = jax.device_put(np.full(devices, (plane + 1) * kernels.hop), sharding)
+            cache = kernels.plane_observations(shared.trace_batches, eta)
+            for wave, direct in zip(shared.waves, fallback.waves, strict=True):
+                assert direct[-1] is None
+                active = np.asarray(direct[4]).any(axis=1)
+                expected = kernels.observations(direct[0], eta)[:2]
+                actual = kernels._lookup(wave[-1], *cache)
+                for left, right in zip(actual, expected, strict=True):
+                    np.testing.assert_array_equal(np.asarray(left)[active], np.asarray(right)[active])
 
 
 def test_sharded_index_reads_virtual_periods_without_reordering():

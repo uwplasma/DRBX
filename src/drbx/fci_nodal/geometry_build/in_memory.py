@@ -60,16 +60,30 @@ def build_indexed_geometry(options, *, evaluator, polygon_faces, polygon_wall,
         width = min(width, memory_budget_bytes // (per_triangle * mesh.size))
         if width < 1:
             raise MemoryError("Indexed geometry requires room for one triangle per device")
-    waves = topology(xy, triangles, mesh, width)
+    wave_bytes = per_triangle * width * mesh.size
+    cache_budget = None if memory_budget_bytes is None else memory_budget_bytes - wave_bytes
+    indexed = topology(xy, triangles, mesh, width, cache_budget=cache_budget)
     kernels = IndexedKernels(ev, options, mesh, tile_grid)
+    sharding = indexed.waves[0][0].sharding
     source, used = [], 0
     for plane in range(n // p):
+        eta = jax.device_put(np.full(mesh.size, (plane + 1) * kernels.hop), sharding)
+        observations = None
+        if indexed.trace_batches and (
+            memory_budget_bytes is None or used + wave_bytes + indexed.cache_bytes <= memory_budget_bytes
+        ):
+            observations = kernels.plane_observations(indexed.trace_batches, eta)
         blocks = []
-        for wave in waves:
-            if memory_budget_bytes is not None and used + per_triangle * width * mesh.size > memory_budget_bytes:
-                raise MemoryError(f"Indexed source rows and next wave exceed {memory_budget_bytes} available bytes")
-            new = kernels.assemble(wave, plane)
+        for wave in indexed.waves:
+            if memory_budget_bytes is not None:
+                room = memory_budget_bytes - used - wave_bytes
+                if room < 0:
+                    raise MemoryError(f"Indexed source rows and next wave exceed {memory_budget_bytes} available bytes")
+                if room < indexed.cache_bytes:
+                    observations = None
+            new = kernels.assemble(wave, plane, eta, observations)
             used += sum(block.nbytes for block in new)
             blocks.extend(new)
+        del observations
         source.append(RowBlocks(blocks, 11))
     return IndexedGeometry(options, ns['P'], polygon_faces, polygon_wall, source)
