@@ -78,61 +78,85 @@ def test_candidate_and_output_overflow_replay_in_canonical_order():
     assert [(i, o[0]) for i, o, *_ in rows] == [(i, j) for i in range(32) for j in range(35)]
 
 
-def test_wall_fan_cache_preserves_order_extrema_and_input_identity(tmp_path):
-    from types import SimpleNamespace
+def test_refinement_patches_wall_rows_and_refreshes_a_new_ray_lookup():
+    from pathlib import PurePosixPath
 
-    import pytest
-
+    from drbx.fci_nodal.operator_build.parallel._classes import PLANE_WALL_STEM, REACH_OUTPUT_STEMS
+    from drbx.fci_nodal.operator_build.parallel._rays import lookup_key
+    from drbx.fci_nodal.operator_build.parallel._repair import seeds
     from drbx.fci_nodal.operator_build.parallel.driver import PolygonState
-    from drbx.fci_nodal.operator_build.parallel.geometry_plane import _wall_fan_fluxes
-
-    def evaluator():
-        return SimpleNamespace(beta_min=np.inf, beta_max=-np.inf, max_u=0.)
-
-    calls = []
-
-    def integrate(fans, eta, bary, weights):
-        calls.append(len(fans))
-        values = fans[:,0,0] * eta * weights.sum()
-        return values, (1., 2., 1.)
+    from drbx.fci_nodal.operator_build.parallel.geometry_plane import bind
 
     state = PolygonState()
-    context = SimpleNamespace(field=SimpleNamespace(wall_flux=integrate), wall_block_size=24,
-                              evaluator=evaluator(), load=state.load, save=state.save, has=state.__contains__,
-                              BQ8=np.full((1, 3), 1./3), WQ8=np.ones(1))
-    path = tmp_path/'flux.npz'
-    fans = np.array([[[.5, .1], [.52, .12], [.47, .16]],
-                     [[.7, .2], [.74, .22], [.66, .25]]])
-    # An existing two-rule cache carries mixed extrema from both point sets.
-    state.save(path, signature='previous-two-rule-cache', fluxes=np.ones((2, 2)),
-             extrema=[-4., -2., 1.])
-    original = _wall_fan_fluxes(context, path, fans, .25)
-    extrema = vars(context.evaluator).copy()
-    assert calls == [2]
+    out = PurePosixPath('polygon')
+    calls = []
+    rays = {}
+    eta, hop = .3, .6
 
-    calls.clear()
-    context.evaluator = evaluator()
-    cached = _wall_fan_fluxes(context, path, fans.copy(), .25)
-    np.testing.assert_array_equal(cached, original)
-    assert vars(context.evaluator) == extrema and not calls
+    def cross(a, b):
+        return a[:, 0]*b[:, 1] - a[:, 1]*b[:, 0]
 
-    context.evaluator.beta_min = -1.
-    with pytest.raises(ValueError, match='sign change'):
-        _wall_fan_fluxes(context, path, fans, .25)
-    assert not calls
+    def integrals(fans, eta, bary, weights):
+        calls.extend(fans[:, 0, 0])
+        return fans[:, 0, 0] * eta, (1., 2., 1.)
 
-    context.evaluator = evaluator()
-    reordered = _wall_fan_fluxes(context, path, fans[::-1], .25)
-    np.testing.assert_array_equal(reordered, original[::-1])
-    assert calls == [2]
+    def lookup(seed, delta):
+        return rays.get(lookup_key(seed, delta))
+
+    def metric(ev, q):
+        return dict(M=1 + q[:, 1], B=np.ones_like(q))
+
+    def moments(fans, kind):
+        return np.ones(len(fans)), np.full((len(fans), 3), 1/3), fans.mean(axis=1)
+
+    def sides(sign, radial, owners):
+        fans = np.array([[[x, .1], [x+.01, .12], [x, .13]] for x in radial])
+        state.save(out / f'arrays/{PLANE_WALL_STEM}_0_{sign}', fans=fans, owner=owners,
+                   fanrow=np.arange(len(owners)), hitell=np.ones((len(owners), 3)),
+                   wallhit=np.broadcast_to([1., .2, .3], (len(owners), 3, 3)))
+        return fans
+
+    evaluator = SimpleNamespace(beta_min=np.inf, beta_max=-np.inf, max_u=0.)
+    cells = np.array([[.8, .9, 0., 1.], [.9, 1., 0., 1.]])
+    context = SimpleNamespace(
+        N=16, TAU=2*np.pi, HOP=hop, out=out, evaluator=evaluator, mesh=None,
+        gu=SimpleNamespace(build=lambda: (None, cells), cross=cross, P=2),
+        Lookup=lambda: SimpleNamespace(ray=lookup), has_ray=lambda q, delta: lookup(q, delta) is not None,
+        load=state.load, save=state.save, dump=state.__setitem__, report=state.__getitem__,
+        log=lambda _: None, discard=state.discard, seeds=seeds, triangle_chunks=lambda *a, **k: (),
+        triangle_moments=moments, metric_chunks=metric, field=SimpleNamespace(wall_flux=integrals),
+        wall_block_size=24, BQ8=np.full((1, 3), 1/3), WQ8=np.ones(1))
+    for stem, *_ in REACH_OUTPUT_STEMS.values():
+        state.save(out / f'arrays/{stem}_0', xy=[])
+    backward = sides(-1, [.5, .6], [0, 1])
+    sides(1, [.7], [1])
+    build, update = bind(context)
+    build(0)
+    geometry = out / 'arrays/geometry_0'
+    validation = out / 'plane_data/interpolation_0'
+    original_faces = state[geometry]['faces']
+    assert [r['owner'] for r in state[validation]] == [0, 1, 1]
+    assert not any(r['barycentre_cached'] for r in state[validation])
+
+    sides(-1, [.6, .51, .52], [1, 0, 0])
+    key = lookup_key(seeds(backward[1].mean(axis=0)[None], eta)[0], -.5*hop)
+    rays[key] = dict(hit=True, wall=np.array([1., 1.5, .3]), wall_length=2.)
+    state[out / 'refinement_0'] = dict(units=[
+        dict(side=-1, found_rows=2, replaced_rows=np.array([0]))])
     calls.clear()
-    _wall_fan_fluxes(context, path, fans[::-1], .5)
-    context.WQ8 = np.array([.5])
-    _wall_fan_fluxes(context, path, fans[::-1], .5)
-    assert calls == [2, 2]
-    calls.clear()
-    assert _wall_fan_fluxes(context, path, fans[:0], .5).shape == (0,)
-    assert not calls
+    update(0)
+    assert calls == [.6, .51, .52]
+    assert state[geometry]['faces'] is original_faces
+    rows, records = state[geometry], state[validation]
+    assert [(r['side'], r['owner']) for r in records] == [(-1, 1), (-1, 0), (-1, 0), (1, 1)]
+    assert records[0]['used_traced_barycentre']
+    assert rows['wall'][0, 8] == 2.
+
+    build(0)
+    for name, column in rows.items():
+        np.testing.assert_array_equal(column, state[geometry][name])
+    assert records == state[validation]
+
 
 def test_sharded_wall_flux_matches_serial_and_order16_reference():
     import jax

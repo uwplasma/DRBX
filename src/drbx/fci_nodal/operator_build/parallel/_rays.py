@@ -26,6 +26,12 @@ def key(q, d):
                   + np.asarray(d, dtype='<f8').tobytes()).hexdigest()
 
 
+def lookup_key(seed, delta):
+    q = np.array(seed, float)
+    q[1:] %= TAU
+    return key(q, delta)
+
+
 def _checkpoint_width(count, sizing_workers):
     """Keep the established frame sizing policy for reading and writing archives."""
     target = math.ceil(count / sizing_workers)
@@ -170,6 +176,10 @@ class RayCache:
     def lookup(self, seed, delta):
         return self._lookup(seed, delta, self._file)
 
+    def has_ray(self, seed, delta):
+        """Check current lookup visibility without loading its dense frame."""
+        return lookup_key(seed, delta) in self.entries
+
     def field_reader(self, *fields):
         """Read selected archive members once per reader, for read-only scans."""
         @cache
@@ -179,9 +189,7 @@ class RayCache:
         return partial(self._lookup, load_file=load_file)
 
     def _lookup(self, seed, delta, load_file):
-        q = np.array(seed, float)
-        q[1:] %= TAU
-        location = self.entries.get(key(q, delta))
+        location = self.entries.get(lookup_key(seed, delta))
         if location is None:
             return None
         filename, index = location

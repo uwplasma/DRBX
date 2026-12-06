@@ -148,7 +148,8 @@ def _context(state, ev, options, rays, log):
         period_angle=options.period_angle, disk_angles=options.disk_angles,
         BISECT=options.bisections, wall_bisections=options.wall_bisections,
         root=root, evaluator=ev, gu=gu, plane_archive=rays.plane_archive,
-        Lookup=Lookup, book=rays.book, trace_cached=rays.trace_cached,
+        Lookup=Lookup, has_ray=rays.has_ray,
+        book=rays.book, trace_cached=rays.trace_cached,
         trace_sides=rays.trace_sides, plane_charged=rays.plane_charged,
         check_projection_budget=rays.check_projection_budget,
         load=state.load, save=state.save, dump=state.__setitem__, report=state.__getitem__,
@@ -175,11 +176,12 @@ def _bind_stages(context):
     post = lane('polygon_repair', footprint_repair)
     joint_stage = lane('polygon_repair', joint)
     diagnostic = lane('base_polygon', diagnostics)
-
+    base_geometry, update_wall_geometry = lane('base_polygon', geometry_plane)
 
     return SimpleNamespace(
         trace_plane=trace['main'],
-        geometry_plane=lane('base_polygon', geometry_plane),
+        geometry_plane=base_geometry,
+        update_wall_geometry=update_wall_geometry,
         quadrature_plane=lane('base_polygon', quadrature_plane, meshes['midpoint_mesh'])['main'],
         select_refinement=diagnostic['select_refinement'], diagnostics=diagnostic['main'],
         refine=lane('base_polygon', refine, meshes['plane_mesh'], classification['clip_plane_seeded_wall']),
@@ -232,8 +234,7 @@ def build_polygon(options, *, checkpoint_dir, metric_evaluator, field_table, inp
         for plane in planes:
             run_plane('refine', plane)
         for plane in planes:
-            if state[base / f'refinement_{plane}']['rebuild_planes']:
-                run_plane('geometry_plane', plane)
+            stages.update_wall_geometry(plane)
         stages.diagnostics()
         # Keep only the source-plane inputs consumed by repair and final diagnostics.
         for plane in planes:

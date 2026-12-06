@@ -46,8 +46,11 @@ def test_selected_records_follow_canonical_order_across_owners(symmetry, constra
     class Budget(BuildBudget):
         declined = False
         attempts = 0
+        fail_owner = False
 
         def require(self, workspace, stage, *, retained=0):
+            if self.fail_owner and stage == "Face interpolation stencils":
+                raise MemoryError("No room to finish this owner")
             if stage == "Retained interpolation rows":
                 self.attempts += 1
                 if constrained:
@@ -66,6 +69,15 @@ def test_selected_records_follow_canonical_order_across_owners(symmetry, constra
         for begin, end in [(0, 1), (1, 4)]:
             args = geometry, layout, table, routed[begin:end], begin
             reference = memory._build_records(*args, existing, budget, 0, 5, columns=None)
+            if constrained and begin == 1:
+                # This owner selects the final source interface, then asks
+                # for its periodic images before trying to build stencils.
+                prior_keys = set(optimized)
+                budget.fail_owner = True
+                with pytest.raises(MemoryError, match="finish this owner"):
+                    memory._records(*args, optimized, budget, 0, 5)
+                assert set(optimized) == prior_keys == {0}
+                budget.fail_owner = False
             result = memory._records(*args, optimized, budget, 0, 5)
             np.testing.assert_array_equal(result['face_ids'], reference['face_ids'])
             for key in ('mu', 'ell'):
@@ -77,5 +89,65 @@ def test_selected_records_follow_canonical_order_across_owners(symmetry, constra
                         np.testing.assert_array_equal(x, y)
                 np.testing.assert_array_equal(np.concatenate(result[key].stencil_owner_chunks),
                                               np.concatenate(reference[key].stencil_owner_chunks))
-        assert budget.attempts == 2
+        assert budget.attempts == (3 if constrained else 2)
         assert budget.declined == constrained
+
+
+@pytest.mark.parametrize('decline_shared', [False, True])
+def test_matrix_and_records_share_only_one_packed_interface(monkeypatch, decline_shared):
+    from drbx.fci_nodal.geometry_build import face_bank
+
+    class Budget(BuildBudget):
+        def require(self, workspace, stage, *, retained=0):
+            if decline_shared and stage == "Shared face interface":
+                raise MemoryError("No room for both interface consumers")
+            super().require(workspace, stage, retained=retained)
+
+    packed = []
+    original_pack = face_bank._pack
+
+    def pack(blocks, count, mesh):
+        packed.append(count)
+        return original_pack(blocks, count, mesh)
+
+    monkeypatch.setattr(face_bank, '_pack', pack)
+    options = ParallelBuildOptions(resolution=16, eta_planes=4, field_periods=2, symmetry='nfp')
+    layout = memory.Layout.from_options(options)
+    with jax.enable_x64(), build_mesh(min(2, len(jax.local_devices()))) as mesh:
+        geometry = _geometry(layout, mesh, 'nfp')
+        used, wall_keys, routes, _ = memory._routes(geometry, layout)
+        table = build_fit_table(layout, used, wall_keys, options)
+        budget = Budget(1 << 29)
+        planes = [0, layout.eta_planes]
+
+        def build(selection):
+            matrices, mass = memory.face_matrices(geometry, layout, table, routes, planes,
+                                                  budget, 0, selection=selection)
+            kept = 0 if selection is None else selection.nbytes
+            records = memory._records(geometry, layout, table, routes, 0, {}, budget, kept, 5,
+                                      selection=selection)
+            return matrices, mass, records
+
+        reference, reference_mass, reference_faces = build(None)
+        assert len(packed) == 2 * geometry.face_period_planes
+        packed.clear()
+        selection = memory._InterfaceSelections(layout, budget)
+        matrices, mass, faces = build(selection)
+        expected_packs = 2 if decline_shared else 1
+        assert len(packed) == expected_packs * geometry.face_period_planes
+        for got, want in zip(matrices[0], reference[0], strict=True):
+            for a, b in zip(got.device_windows(), want.device_windows(), strict=True):
+                for x, y in zip(a, b, strict=True):
+                    np.testing.assert_array_equal(x, y)
+        np.testing.assert_array_equal(np.concatenate(mass.chunks), np.concatenate(reference_mass.chunks))
+        assert len(selection.planes) == (0 if decline_shared else geometry.face_period_planes)
+        selection.discard(0, layout.eta_planes)
+        assert not selection.planes and selection.nbytes == 0
+        np.testing.assert_array_equal(faces['face_ids'], reference_faces['face_ids'])
+        for key in ('mu', 'ell'):
+            np.testing.assert_array_equal(np.concatenate(faces[key].chunks),
+                                          np.concatenate(reference_faces[key].chunks))
+        for key in ('L', 'R'):
+            for a, b in zip(faces[key].device_windows(), reference_faces[key].device_windows(), strict=True):
+                for x, y in zip(a, b, strict=True):
+                    np.testing.assert_array_equal(x, y)

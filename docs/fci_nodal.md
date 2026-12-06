@@ -116,17 +116,14 @@ polygons and replays the committed rays in their original order. A read-only
 replay checks the original inputs and fit identity.
 
 Before wall refinement, the builder selects in-scope cell sides with more than
-1% unresolved flux and no positive plane-seeded wall flux. It keeps that
-selection in memory and rebuilds each affected plane before evaluating the
-full base polygon diagnostics once.
+1% unresolved flux and no positive plane-seeded wall flux. It replaces those
+wall rows and refreshes retained rows when a refinement ray resolves their
+barycentre lookup. Base polygon diagnostics run once on the updated geometry.
 
 For plane-seeded wall flux, each plane integrates contiguous blocks of up to
 24 triangles per device with order-8 quadrature. The owner evaluates the field
-on the ray mesh and collects the fluxes in triangle order. During refinement a
-plane side reuses its fluxes when the plane, rule and triangles match. The
-route binds the metric and field table. Reuse restores the field extrema
-from those evaluations. Wall-ray lookups and row assembly
-still run against the current ray ledger.
+on the ray mesh and collects the fluxes in triangle order. Refinement integrates
+the fans for replacement rows and retained rows with newly resolved barycentres.
 
 `mms_errors.json` gives common-Hp RMS and maximum node errors against the exact
 solution by field and region at each reached target. It records the first step
@@ -143,6 +140,10 @@ The parallel operator uses the absolute-flux action and its analytic derivative 
 field direction through `evaluators/magnetic_field.py`, also used for
 metric differentiation in geometry and parallel construction. MMS preparation
 evaluates its divergence.
+
+Face matrix projection and nonlinear face records share a packed interface when
+it fits the build memory budget. Projection groups by the two nodal owners.
+Nonlinear records also distinguish the toroidal interface and geometry source.
 
 The single build owner creates one local CPU mesh for all stages.
 `fci_nodal.build_devices` sets its size and defaults to one. The owner advances

@@ -62,9 +62,10 @@ def take_columns(geometry, name, ids, columns):
     return geometry.take(name, ids)[:, columns]
 
 
-def _groups(geom, ids, table):
+def _groups(geom, ids, table, owners=None):
     """Group by the exact two owners, retaining source ordinal as the last key."""
-    owners = np.asarray(take_columns(geom,"faces",ids,(0,1))[:len(ids)], dtype=np.int64)
+    if owners is None:
+        owners = np.asarray(take_columns(geom,"faces",ids,(0,1))[:len(ids)], dtype=np.int64)
     order = np.lexsort((ids, owners[:, 1], owners[:, 0]))
     ordered = owners[order]
     offsets = np.r_[0, np.flatnonzero(np.any(ordered[1:] != ordered[:-1], axis=1)) + 1, len(ids)]
@@ -160,11 +161,11 @@ def _exchange(mesh):
     return jax.jit(move,donate_argnums=(1,))
 
 
-def _make_bank(geom, ids, table, budget, retained):
+def _make_bank(geom, ids, table, budget, retained, owners=None):
     mesh = current_mesh()
     devices = mesh.size if mesh is not None else 1
     budget.require(96*len(ids),"Face pair owner routing",retained=retained)
-    ordered, offsets, pairs, keys = _groups(geom, ids, table)
+    ordered, offsets, pairs, keys = _groups(geom, ids, table, owners)
     sizes = np.diff(offsets)
     # At most one partially filled mesh batch per size class; pair moments and
     # canonical routing metadata stay resident through assembly of this interface.
@@ -273,15 +274,29 @@ def _rotate_columns(window, plane, layout):
     return ptr, jax.device_put(cols.astype(np.int32),device), values
 
 
-def face_matrices(geometry, layout, table, plane_ids, edges, budget, retained):
+def face_matrices(geometry, layout, table, plane_ids, edges, budget, retained, *, selection=None):
     """Coalesce in destination-node order, reusing the proven field-period copies."""
     period = operator_period(geometry, layout, table)
     partial = defaultdict(list)
     period_nodes = period*layout.P
     masses = {}
     partial_bytes = 0
-    for ids in plane_ids[:period]:
-        for start, stop, c, k, mass in _project_plane(geometry, ids, table, budget, retained+partial_bytes):
+    for plane, ids in enumerate(plane_ids[:period]):
+        held = retained + partial_bytes
+        if selection is None:
+            blocks = _project_plane(geometry, ids, table, budget, held)
+        else:
+            try:
+                blocks = _project_plane(geometry, ids, table, budget, held + selection.nbytes,
+                                        selection=selection, plane=plane)
+            except MemoryError:
+                if not selection.nbytes:
+                    raise
+                selection.clear()
+                blocks = None
+            if blocks is None:
+                blocks = _project_plane(geometry, ids, table, budget, held)
+        for start, stop, c, k, mass in blocks:
             partial_bytes += sum(x.nbytes for x in (*c,k[2],mass))
             plane = start // layout.P
             base = start % period_nodes
@@ -298,6 +313,15 @@ def face_matrices(geometry, layout, table, plane_ids, edges, budget, retained):
     for start,stop in sorted(partial):
         blocks = partial.pop((start,stop))
         device = next(iter(blocks[0][0][2].devices()))
+        if selection is not None and selection.nbytes:
+            # Both inputs and power-of-two coalescing scratch are live during
+            # the merge. Release optional selections before competing for it.
+            entries = sum(len(pair[0][1]) for pair in blocks)
+            try:
+                budget.require(128*entries, "Neighboring face windows",
+                               retained=retained+partial_bytes+selection.nbytes)
+            except MemoryError:
+                selection.clear()
         merged = []
         for side in range(2):
             ptr, cols, val = _sum_parts([pair[side] for pair in blocks], stop-start, device)
@@ -361,12 +385,19 @@ def _assemble_blocks(mesh):
     return jax.jit(kernel,donate_argnums=(0,1,2))
 
 
-def _project_plane(geometry, ids, table, budget, retained):
+def _project_plane(geometry, ids, table, budget, retained, *, selection=None, plane=None):
     if not len(ids):
         return []
     def moments(view, held):
-        return _make_bank(view,ids,table,budget,held)
+        def project(owners, resident):
+            return _make_bank(view, ids, table, budget, resident, owners=owners)
+        if selection is not None and view is not geometry:
+            return selection.project(plane, view, ids, held, project)
+        return project(None, held)
+    before = selection.nbytes if selection is not None else 0
     bank,pairs,keys = with_interface(geometry,ids,budget,retained,moments)
+    if selection is not None:
+        retained += selection.nbytes - before
     planes = np.unique(pairs//table.P)
     retained += sum(tile.nbytes for tile in bank.tiles)+bank.route.nbytes
     budget.require(len(keys)*table.width*32, "Face support columns",retained=retained)

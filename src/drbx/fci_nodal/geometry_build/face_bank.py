@@ -1,4 +1,5 @@
 """A bounded, row-sharded view of one physical face interface."""
+from contextlib import contextmanager
 from functools import lru_cache, partial
 
 import jax
@@ -153,6 +154,14 @@ class InterfaceFaces:
         self.polygon_end,self.budget = polygon_end,budget
         self.nbytes = rows.nbytes + ids.nbytes
         self.retained = retained + self.nbytes
+
+    @contextmanager
+    def reserve(self, nbytes):
+        self.retained += nbytes
+        try:
+            yield
+        finally:
+            self.retained -= nbytes
 
     def take(self, name, ids):
         if name != "face_splice_provenance":

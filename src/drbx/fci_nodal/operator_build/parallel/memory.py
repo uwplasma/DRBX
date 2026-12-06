@@ -97,6 +97,75 @@ def _pair_batches(geometry, layout, ids, budget, retained):
         group = last_group
 
 
+def _select_plane(view, layout, face_ids, plane, budget, held, retain_columns, route=None):
+    plane_ids, plane_mu = [], []
+    batches = ((face_ids, route),) if route is not None else (
+        (ids, _routing_keys(view, ids, layout.N))
+        for ids in _pair_batches(view, layout, face_ids, budget, held))
+    mesh = current_mesh()
+    device = mesh.devices.flat[plane % mesh.size] if mesh is not None else jax.local_devices()[0]
+    for ids, keys in batches:
+        def gather(at):
+            return take_columns(view, "faces", ids[at], (2, 3, 10))
+        room = min(budget.remaining("Face pair cubature"), budget.limit - held)
+        chosen, mu, _ = select(None, keys, ids, 2, output_device=device, gather=gather,
+                               batch_rows=max(1, room // 512))
+        plane_ids.append(chosen)
+        plane_mu.append(mu)
+        held += chosen.nbytes + mu.nbytes
+    chosen = np.concatenate(plane_ids)
+    rows = capture(view, chosen) if retain_columns else None
+    return chosen, DeviceVector(plane_mu), rows
+
+
+class _InterfaceSelections:
+    """Retain selected outputs from the shared interface pass within the build budget."""
+
+    def __init__(self, layout, budget):
+        self.layout = layout
+        self.budget = budget
+        self.planes = {}
+        self.nbytes = 0
+
+    @staticmethod
+    def _bytes(payload):
+        return sum(array.nbytes for array in payload if array is not None)
+
+    def clear(self):
+        self.planes.clear()
+        self.nbytes = 0
+
+    def discard(self, first, stop):
+        for plane in range(first, stop):
+            payload = self.planes.pop(plane, None)
+            if payload is not None:
+                self.nbytes -= self._bytes(payload)
+
+    def project(self, plane, view, ids, held, project):
+        """Use the same packed rows and owner keys for matrix and record grouping."""
+        try:
+            matrix, payload = self._prepare(plane, view, ids, held, project)
+        except MemoryError:
+            pass
+        else:
+            self.planes[plane] = payload
+            self.nbytes += self._bytes(payload)
+            return matrix
+        # Keeping the two stages independent allows tighter working sets.
+        return project(None, held)
+
+    def _prepare(self, plane, view, ids, held, project):
+        self.budget.require(len(ids) * (768 + 64), "Shared face interface", retained=held)
+        route = _routing_keys(view, ids, self.layout.N)
+        with view.reserve(route.nbytes):
+            payload = _select_plane(view, self.layout, ids, plane, self.budget,
+                                    held + route.nbytes, True, route=route)
+            selected_bytes = self._bytes(payload)
+            with view.reserve(selected_bytes):
+                matrix = project(route[:, :2], held + route.nbytes + selected_bytes)
+        return matrix, payload
+
+
 @jax.jit
 def _pack_stencil(data, cols, valid, keep_zeros):
     sort_key = jnp.where(valid,cols,jnp.iinfo(jnp.int32).max)
@@ -127,50 +196,42 @@ def _stencil_windows(prepared, owners, start, keep_zeros, owner_chunks=None):
         yield start+first,start+stop,ptr,ordered_cols[:nnz],weights[:nnz]
 
 
-def _records(geometry, layout, table, by_plane, first_plane, cache, budget, retained, face_chunk):
+def _records(geometry, layout, table, by_plane, first_plane, cache, budget, retained, face_chunk, *, selection=None):
     args = geometry, layout, table, by_plane, first_plane
+    # Publish periodic selections only after the owner's records finish. An
+    # owner can cross a source-period seam before exhausting its memory.
+    trial_cache = cache.copy()
     if getattr(geometry, "mesh", None) is not None and hasattr(geometry, "interface_blocks"):
-        # A failed owner can have filled some independent planes' selection cache.
-        # Release those weights before retrying, keeping earlier owners' entries.
-        trial_cache = cache.copy()
         try:
-            records = _build_records(*args, trial_cache, budget, retained, face_chunk, columns=SelectedFaces())
+            records = _build_records(*args, trial_cache, budget, retained, face_chunk,
+                                     columns=SelectedFaces(), selection=selection)
         except MemoryError:
-            pass
+            trial_cache = cache.copy()
         else:
             cache.update(trial_cache)
             return records
-        del trial_cache
-    return _build_records(*args, cache, budget, retained, face_chunk, columns=None)
+    records = _build_records(*args, trial_cache, budget, retained, face_chunk,
+                             columns=None, selection=selection)
+    cache.update(trial_cache)
+    return records
 
 
-def _build_records(geometry, layout, table, by_plane, first_plane, cache, budget, retained, face_chunk, columns):
+def _build_records(geometry, layout, table, by_plane, first_plane, cache, budget, retained, face_chunk, columns,
+                   selection=None):
     selected, weights = [], []
     kept = 0
     period = operator_period(geometry,layout,table)
     for p,plane in enumerate(by_plane,first_plane):
         source = p % period
         held = retained + kept + (columns.nbytes if columns is not None else 0)
-        def select_rows(view, held):
-            plane_ids,plane_mu = [],[]
-            for ids in _pair_batches(view,layout,plane,budget,held):
-                keys = _routing_keys(view,ids,layout.N)
-                def gather(at):
-                    return take_columns(view,"faces",ids[at],(2,3,10))
-                mesh = current_mesh()
-                device = mesh.devices.flat[p%mesh.size] if mesh is not None else jax.local_devices()[0]
-                room = min(budget.remaining("Face pair cubature"),budget.limit-held)
-                chosen,mu,_ = select(None,keys,ids,2,output_device=device,gather=gather,
-                                     batch_rows=max(1,room//512))
-                plane_ids.append(chosen)
-                plane_mu.append(mu)
-                held += chosen.nbytes+mu.nbytes
-            chosen = np.concatenate(plane_ids)
-            rows = capture(view, chosen) if columns is not None else None
-            return chosen, DeviceVector(plane_mu), rows
-
         if p < period:
-            chosen, mu, rows = with_interface(geometry, plane, budget, held, select_rows)
+            prepared = selection.planes.get(p) if selection is not None else None
+            if prepared is None:
+                def select_rows(view, resident):
+                    return _select_plane(view, layout, plane, p, budget, resident, columns is not None)
+                chosen, mu, rows = with_interface(geometry, plane, budget, held, select_rows)
+            else:
+                chosen, mu, rows = prepared
             if period < layout.eta_planes:
                 cache[p] = (chosen, mu)
         else:
@@ -311,13 +372,34 @@ def build_parallel(options, geometry, evaluator, edges, *, memory_budget_bytes):
                    'Cubic fit table',retained=retained)
     table = build_fit_table(layout,used,wall_keys,options)
     retained += sum(v.nbytes for v in vars(table).values() if isinstance(v,np.ndarray))
-    matrices,h0 = face_matrices(geometry,layout,table,routed,edges,budget,retained)
+    selection = _InterfaceSelections(layout, budget)
+    matrices,h0 = face_matrices(geometry,layout,table,routed,edges,budget,retained,selection=selection)
     retained += h0.nbytes + sum(m.nbytes for pair in matrices for m in pair)
     owners,selection_cache = [],{}
     for i,(a,b) in enumerate(zip(edges[:-1],edges[1:])):
-        out = _records(geometry,layout,table,routed[a:b],a,selection_cache,budget,retained,options.face_chunk)
+        try:
+            out = _records(geometry, layout, table, routed[a:b], a, selection_cache, budget,
+                           retained + selection.nbytes, options.face_chunk, selection=selection)
+        except MemoryError:
+            if not selection.nbytes:
+                raise
+            selection.clear()
+            out = None
+        if out is None:
+            out = _records(geometry, layout, table, routed[a:b], a, selection_cache, budget,
+                           retained, options.face_chunk)
+        selection.discard(a, b)
         retained += sum(v.nbytes for v in out.values())
-        wall = _walls(geometry,table,layout,evaluator,a,b,planes,h0,budget,retained)
+        try:
+            wall = _walls(geometry, table, layout, evaluator, a, b, planes, h0, budget,
+                          retained + selection.nbytes)
+        except MemoryError:
+            if not selection.nbytes:
+                raise
+            selection.clear()
+            wall = None
+        if wall is None:
+            wall = _walls(geometry, table, layout, evaluator, a, b, planes, h0, budget, retained)
         retained += sum(v.nbytes for v in wall.values() if hasattr(v,'nbytes'))
         out.update(wall,C=matrices[i][0],K_N=matrices[i][1])
         owners.append(out)
