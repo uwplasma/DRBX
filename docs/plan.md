@@ -365,7 +365,7 @@ not established. It belongs with C2/C3 (#60) and the Phase A wall rows above.
     mismatch (a linearisation error, not round-off) has the same maxima as with the curvature fix alone (n 1.6e-4, W_e 6.3e-4,
     W_i 1.9e-4, P 9e-6), `[wall-run]` closure 9.3e-5 of the wall loss; t = 0.6 wall particle flux 6.85e-2, N 0.6644, W_e 0.9383,
     max|Ve| 2.4 (item 15: 6.73e-2, 0.6648, 0.9388, 2.3). 16³ step 0.298 s (final) against 0.314/0.367 (parent, two runs) and
-    0.335/0.339 (curvature fix) in A/B/A/B of 30 steps. GPU (office A4000, idle card, `nice`, no preallocation): 16³, 40 steps A/B/A/B, parent 0.650/0.533 s, final 0.539/0.559 s per step (warm-up included, parity); 32³ restart from step 404, final code, 1.25 s per step (operators 0.38 s, GMRES 0.86 s; the pre-fix run on a shared card measured 1.96 s). Not done: a positivity-preserving *wall
+    0.335/0.339 (curvature fix) in A/B/A/B of 30 steps. GPU (workstation A4000, idle card, `nice`, no preallocation): 16³, 40 steps A/B/A/B, parent 0.650/0.533 s, final 0.539/0.559 s per step (warm-up included, parity); 32³ restart from step 404, final code, 1.25 s per step (operators 0.38 s, GMRES 0.86 s; the pre-fix run on a shared card measured 1.96 s). Not done: a positivity-preserving *wall
     sink* (item 21 shows the wall sink is not what empties the cell).
 
 ### Phase D: performance (each with A/B/A/B timings and a gate)
@@ -562,7 +562,7 @@ mutation test (`test_wall_balance_is_independent_and_fails_on_a_leak_or_a_wrong_
 | SD1D `detachment_ledger` (README 1e-9) | real (steady residual, target flux separate) | kept |
 | conservative parallel rates sum-free with reported sources | real | kept |
 
-Real numbers, default deck, 16^3 HSX, dt = 7.5e-4, 800 steps to t = 0.6 (office; the wall loss integrates to 6.13e-2
+Real numbers, default deck, 16^3 HSX, dt = 7.5e-4, 800 steps to t = 0.6 (workstation; the wall loss integrates to 6.13e-2
 particles, N 0.7243 to 0.6629):
 
 - Applied against face, per step: particles max 1.6e-4 (mean 8.9e-5), W_e max 6.3e-4 (mean 3.8e-4), W_i max 1.9e-4
@@ -695,7 +695,7 @@ pressure, target fluxes) from the HSX group.
 ## 4b. Performance lane (2026-11-08)
 
 Profiling of the HSX 32^3 default deck (IMEX-SSP222, Bohm wall), 10-20 steps after compile, on an Apple-silicon Mac (CPU),
-an office 36-core node (CPU) and an RTX A4000 (both shared with other jobs: spreads are wide, GPU rows are best-of).
+a 36-core workstation (CPU) and an RTX A4000 (both shared with other jobs: spreads are wide, GPU rows are best-of).
 
 ### Ranked bottlenecks (before the lane)
 
@@ -723,7 +723,7 @@ No recompiles per step and no hidden host syncs were found (6 `block_until_ready
 | #84+#85+#86 | combined | 2.59 -> 1.78 s (-31%); cold compile 99 -> 69 s | step 1.05 -> 0.66 s best-of (1.6x); cold compile 687 -> 340 s; initial phi 87 -> 41 s |
 | #87 | neutral implicit solves: banded x-line preconditioner, restart 200 -> 30 (stacked on #82) | stiff slab test 20-22 -> 10.6 s | not measured |
 
-Office 36-core CPU (load average 34, one A/B pair only, so indicative): step 26.4 -> 20.0 s (-24%), cold compile 238 -> 195 s, peak RSS 6.9 -> 5.0 GB.
+36-core workstation CPU (load average 34, one A/B pair only, so indicative): step 26.4 -> 20.0 s (-24%), cold compile 238 -> 195 s, peak RSS 6.9 -> 5.0 GB.
 Peak RSS on the Mac is unchanged within the run-to-run spread (5.2-5.4 GB warm). GPU peak memory 0.47 GB (1.5 GB during the initial cold phi).
 Equivalence: wall-ledger lines (10 digits) of a 4-step run agree with main; the eig matches LAPACK to 2.5e-13 relative in the
 absolute-value action; the tree solve matches a dense solve to 1e-12; flat GMRES matches the custom-product path in iteration
@@ -745,7 +745,7 @@ Re-measurement 2026-11-09 on main dfc5eeb1 (macOS CPU, HSX 16^3 artifact, defaul
 HSX 16^3 default deck, 30 IMEX steps, local macOS CPU, one process at a time, A/B/A/B x 2, median step: main before the wave 0.31 s,
 after #84 0.28 s, after #86 0.23 s (-26% in total; #85 and #82/#87 are parity on this deck). Fields of the last step equal to
 main in float32 history storage except phi (1.8e-9 relative, the solver tolerance) and the wall ledger (1e-19); GMRES iterations per
-step (avg4) 37.5 in every variant. Office A4000 (idle at start, cold then warm cache, pre-#84 main 0.44 / 0.43 s): #84 alone 0.50 / 0.47 s
+step (avg4) 37.5 in every variant. Workstation A4000 (idle at start, cold then warm cache, pre-#84 main 0.44 / 0.43 s): #84 alone 0.50 / 0.47 s
 (+10%: the flat path still runs the 100-trip rotation loop and the chunked orthogonalisation on the GPU), #85 0.40 / 0.40 s (-8%),
 #86 0.29 / 0.28 s (-35%).
 Review findings fixed before merging: the closed-form 4x4 eigendecomposition (#86) returned NaN vectors for the zero matrix (a
@@ -799,7 +799,7 @@ CPU (Mac, `JAX_PLATFORMS=cpu`; #95 and #97 are inactive there, so this is #96):
 
 Step time does not change within the noise (4 of the 9 B runs at 16^3 were 15-30% slower, A showed no such outliers; the other 5 equal A at 0.198-0.210 s). Compile is 17% shorter at both sizes and the 16^3 footprint is 21% smaller.
 
-GPU (office A4000, `JAX_PLATFORMS=cuda,cpu`, HSX 16^3, 10 steps, `nice -n 10`, `XLA_PYTHON_CLIENT_PREALLOCATE=false`, GPU 0). The host stayed at load average 95-130 (54-56 of 62 GB in use, GPU 1 busy) the whole time, and the first runs hit heavy contention that later cleared, so the runs are listed in the order they were made. Step time (s), staged compile in brackets:
+GPU (workstation A4000, `JAX_PLATFORMS=cuda,cpu`, HSX 16^3, 10 steps, `nice -n 10`, `XLA_PYTHON_CLIENT_PREALLOCATE=false`, GPU 0). The host stayed at load average 95-130 (54-56 of 62 GB in use, GPU 1 busy) the whole time, and the first runs hit heavy contention that later cleared, so the runs are listed in the order they were made. Step time (s), staged compile in brackets:
 
 | variant | runs in time order |
 |---|---|
@@ -819,7 +819,7 @@ A/B/A/B (CPU, one run at a time under the heavy lock, driver "average compiled-s
 
 Tried and not adopted: (1) the projector `einsum("...ik,...k,...kj->...ij")` and the two 4x4 matvecs of the absolute action as fused broadcast-and-sum instead of `dot_general`: 3.7x faster as a micro-benchmark (0.48 -> 0.13 ms) but the explicit `operators` time is 0.023 s against 0.022 s for the inverse alone, and the history is not bitwise (1.3e-16 relative on `Vi`); (2) rewriting the stencil reduce and the norm reductions: they are spread over many call sites and fusion decisions of XLA, no single change reaches 5% of the explicit kernel; the explicit kernel is dispatch bound (about 1.2k thunks per call at roughly 6 us), so a further cut needs fewer, larger fused kernels, not a cheaper arithmetic form.
 
-Clean GPU timings of #95 and #96 with the sparse rows in place (main 96136fb7 merged into both branches; office A4000, no other compute process on the card during any listed run (gunicorn idle contexts excepted), `nice -n 10`, `XLA_PYTHON_CLIENT_PREALLOCATE=false`, one run at a time, interleaved main / #95 / #96, HSX default deck, SOLVAX 0.36.1; step time is the median of the run, runs with a foreign compute process on the card were discarded and repeated). Iterations per step are identical in all variants (24.0 at 16^3, 38.6 at 32^3), peak device memory identical (0.064 GB at 16^3, 0.505 GB at 32^3).
+Clean GPU timings of #95 and #96 with the sparse rows in place (main 96136fb7 merged into both branches; workstation A4000, no other compute process on the card during any listed run (gunicorn idle contexts excepted), `nice -n 10`, `XLA_PYTHON_CLIENT_PREALLOCATE=false`, one run at a time, interleaved main / #95 / #96, HSX default deck, SOLVAX 0.36.1; step time is the median of the run, runs with a foreign compute process on the card were discarded and repeated). Iterations per step are identical in all variants (24.0 at 16^3, 38.6 at 32^3), peak device memory identical (0.064 GB at 16^3, 0.505 GB at 32^3).
 
 | grid | main (s) | main + #95 (s) | main + #95 + #96 (s) |
 |---|---|---|---|
@@ -1052,7 +1052,7 @@ identical; `phi`/`Ve`/`vorticity`/`Vi` differ by at most 3.4e-8 / 7.2e-8 / 1.7e-
 1.0e-8 (32^3) of their maxima, i.e. the 1e-8 solver target; wall ledger within 2e-14. Four solves per step become three (the
 `avg4` log label now means the mean over the step's solves). Timings and profile are in the PR body.
 Item 8 (fewer synchronisation points per Krylov iteration) is not adopted. Convergence tested every 4 Arnoldi steps (inner
-masked block, results bitwise identical to the per-step test) was implemented in SOLVAX and measured on the office A4000: an
+masked block, results bitwise identical to the per-step test) was implemented in SOLVAX and measured on the workstation A4000: an
 Arnoldi-plus-stencil micro-benchmark gives 105 / 105 us per iteration (4096 unknowns) and 281 / 300 us (32768) for check_every 1 / 4,
 and the DRBX 16^3 step does not speed up (the traced step has the same ~34k device kernels, device busy 28.5% against 22.5%). The
 launches are in the matvec and the radial-tree preconditioner (about 220 kernels per iteration), not in the Arnoldi
@@ -1110,7 +1110,7 @@ at 1e-13 relative (`vorticity`, 16^3), `phi` 3e-10 to 6e-10 of its maximum (4.8e
 gradient equal to 6e-16 and 2e-15 relative, central finite differences agree to 3e-8 and 1.7e-6; compile plus run of the gradient 144 s -> 12 s.
 Tests: `tests/fci_braginskii/test_sparse_rows.py` (rows reproduce the matrix-free pair and batches; weighted adjointness 1e-13;
 reverse mode through the rows equals the matrix-free one to 1e-12; a global coupling is refused).
-GPU (office RTX A4000 chosen idle at the start, no compile cache, 16^3 default, 20 steps, trees at 316aa708 / 30cd4793 whose kernels equal these
+GPU (workstation RTX A4000 chosen idle at the start, no compile cache, 16^3 default, 20 steps, trees at 316aa708 / 30cd4793 whose kernels equal these
 heads; main 7fd669f9): median-of-run step, default XLA flags, A/B/A/B-style two rounds with a run flagged when another compute process
 appeared on the card: main 0.41 / 0.46 s, #110 0.46* / 0.46 s, #111 0.68* / 0.35 s (* contended runs). Trace of four steps (Perfetto, device
 events): kernels 133,982 -> 82,751 -> 62,769 (about 225 -> 139 -> 105 per Krylov iteration), device-busy time 461 -> 247 -> 198 ms (9.0% ->
@@ -1146,7 +1146,7 @@ At 32^3 the GMRES iterations per step go from 64.3 (four solves) to 38.7 (three 
 |---|---|---|
 | 2026-10-19 | #44, #45, #49, #38, #46, #47, #39, #37 | FCI unification PRs 0–1, threaded host eig, ESSOS adapter, HSX from coils, examples pattern, tutorial, vessel shipped |
 | 2026-10-20 | #59, #52–#56 (#62), #51, #57, #63 | decks; exhaust stack; integration; preconditioner `auto`; Bohm limiter |
-| 2026-10-21 | — | literature and code review (24 papers, Hermes-3/BOUT++/FELTOR source); this plan |
+| 2026-10-21 |, | literature and code review (24 papers, Hermes-3/BOUT++/FELTOR source); this plan |
 | 2026-11-02 | #68 | B2 merged (Aiken approved). Ledger correction: the wall-step ledger was by construction; independent `wall_step_check` replaces it, figures above retracted (see "Ledger correction 2026-11-01") |
 | 2026-11-02 | physics/conservative-perp-diffusion (stacked on #72) | Perpendicular T diffusion in flux form of n T (energy rate D lap(nT), sum-free); one `reference_density_m3` (neutrals now 1e19, was 5e18). Unit test added. Measured on the default 16^3 HSX deck (dt 7.5e-4, 800 steps to t = 0.6), before -> after: dW_e - int face -2.852e-3 -> -7.648e-4 (3.7x smaller), dW_i - int face -1.735e-3 -> -3.301e-4 (5.3x), total W_e+W_i+K_i minus integrated faces -3.98e-3 -> -4.87e-4 (8.2x); particles closed to 9.5e-5 of the wall loss (was 9.4e-5). Remaining bulk residual: -0.5% of the electron wall energy loss, not yet attributed term by term. Neutral rates change for decks that relied on the old 5e18 reference |
 | 2026-11-08 | perf lane | #84-#87 (open); ranked bottleneck table and results in section 4b |
@@ -1177,5 +1177,5 @@ At 32^3 the GMRES iterations per step go from 64.3 (four solves) to 38.7 (three 
 | 2026-11-12 | electromagnetic HSX flutter and beta | HSX flutter `-rho_star {A, f}/B` is the E x B advection operator `-rho_star {phi, f}/B` of the same backend with `phi -> A` and the opposite sign (see the four-field flutter sign row). The deck `beta` of the HSX backend is the Ampere coefficient `mu0 n0 Te0/(rho_star^2 B0^2)` (v_A = B/(rho_star sqrt(beta n)), physical beta = rho_star^2 beta; the docs called it `mu0 n0 Te0/B0^2`); at physical beta `beta mi/me >> k_perp^2` and `n (Vi - Ve)` is noise-limited by the solver tolerance (round trip error 8% at beta = 1e-2/rho_star^2). Round trip `w -> Ve -> w` on a freshly built 16^3 geometry: 2.0e-3 at the production tolerance, 5e-14 at `tol = 1e-12` (the earlier 1e-4 claim and the stale artifact are not the cause). Physical beta (`beta = 4e3`, i.e. 1e-3 at `rho_star = 5e-4`), 8 steps: finite, 21.5 GMRES iterations per step, magnetic energy 1.1e-10 against E x B 1.7e-10 (beta 1e-3: 9.6e-13 / 5.1e-9); the slab shear-Alfven test passes at `beta = 4e3`. Not done: the current from Ampere's law (`-lap A / beta`) only reaches the explicit current; the default implicit current/phi solve forms `n (Vi - Ve*)` itself, so it needs the Ampere response inside that solve (tried at the author's stage and removed); A across stages needs `A` in the state pytree (every state operation) |
 | 2026-11-12 | perf lane: explicit RHS profile, clean GPU A/B of #95/#96, closed-form 4x4 inverse (open PR) | #95 -18% (16^3) / -15 to -20% (32^3) GPU step, #96 neutral on step; `small_batched_inv` replaces batched LAPACK inverse in the curvature wall states and fluxes, bitwise, 12x on the op, -1.3% (16^3) to -4% (32^3) CPU step; einsum-to-broadcast rewrite rejected. |
 | 2026-11-12 | perf lane: scalable sparse-row assembly (open PR) | `assemble_sparse_rows` probes with the (6,6,3) colouring only; rows whose columns met in one probe (polar/angular agglomeration) are read from the transposed map, coloured by last-axis slice and rank in it (a few probes per slice). `-L_perp` at 32^3: 40-60 s and 16384 colours -> 3.5-6 s and 256 colours + 1 transposed colour set; rows equal the previous assembly to 9e-16 of the row maximum at 16^3 and 32^3 |
-| 2026-11-12 | driver gradient with neutrals (open PR) | The slow driver gradient test is parametrised over `neutrals`; with them on it also captures `neutral_split_kernel` (the split substep after each IMEX step, outside the sharded advance) and scans advance then split. HSX 16^3, three steps, A4000: grad 6415.6054 vs central difference 6415.3766 (3.6e-5; 38 min test); neutrals off 6418.0082 (differs by 4e-4, so the substep is on the tape). Compile of the grad program is 28-41 min on GPU/CPU office; no program-preserving reduction found |
+| 2026-11-12 | driver gradient with neutrals (open PR) | The slow driver gradient test is parametrised over `neutrals`; with them on it also captures `neutral_split_kernel` (the split substep after each IMEX step, outside the sharded advance) and scans advance then split. HSX 16^3, three steps, A4000: grad 6415.6054 vs central difference 6415.3766 (3.6e-5; 38 min test); neutrals off 6418.0082 (differs by 4e-4, so the substep is on the tape). Compile of the grad program is 28-41 min on the workstation GPU/CPU; no program-preserving reduction found |
 | 2026-11-16 | slim lane: geometry_build fci_boundaries | Deleted `fci_braginskii/geometry_build/fci_boundaries.py` (-4132 lines): its only importer, `geometry_build/fci_geometry.py`, now takes its six classes from `fci_braginskii/native/fci_boundaries.py` like `geometry/fci_geometry.py`. HSX 16^3 geometry bundle bitwise equal to main (141 arrays); `scripts/fci_gate.py` HSX 5-step run, restart pair and shifted-torus EB bitwise equal (GATE PASS); tests/fci_braginskii 509 passed, 10 skipped. Remaining in the same file family: about 2.0k dead lines in `geometry_build/fci_geometry.py` and 0.45k in `geometry_build/fci_control_volumes.py` |

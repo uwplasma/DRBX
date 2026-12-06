@@ -55,15 +55,15 @@ WOUT_PATH = resolve_essos_landreman_qa_wout(WOUT_PATH)  # raises with a hint if 
 OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
 
 # stage 1: load the equilibrium --------------------------------------------
-print(f"loading VMEC equilibrium via VMEX: {WOUT_PATH.name}")
+print(f"loading VMEC equilibrium via VMEX: {WOUT_PATH.name}", flush=True)
 wout = load_vmex_wout(WOUT_PATH)
 summary = vmex_wout_summary(wout)
 print(f"  nfp = {summary['nfp']}, ns = {summary['ns']} surfaces, "
-      f"aspect ratio = {summary['aspect']:.3f}")
+      f"aspect ratio = {summary['aspect']:.3f}", flush=True)
 print(f"  R_major = {summary['major_radius']:.3f} m, "
-      f"a_minor = {summary['minor_radius']:.3f} m, B0 = {summary['b0']:.3f} T")
+      f"a_minor = {summary['minor_radius']:.3f} m, B0 = {summary['b0']:.3f} T", flush=True)
 print(f"  iota profile: {summary['iota_axis']:.4f} (axis) -> "
-      f"{summary['iota_edge']:.4f} (edge)")
+      f"{summary['iota_edge']:.4f} (edge)", flush=True)
 
 s_half = vmex_half_mesh_s(wout)
 s_full = np.linspace(0.0, 1.0, summary["ns"])
@@ -71,7 +71,7 @@ iotaf = np.asarray(wout.iotaf, dtype=np.float64)
 
 # stage 2 + 3: trace one line per surface and verify iota ------------------
 print(f"tracing 1 field line on each of {len(SURFACE_INDICES)} flux surfaces "
-      f"({N_TRANSITS} transits, {STEPS_PER_TRANSIT} RK4 steps/transit)...")
+      f"({N_TRANSITS} transits, {STEPS_PER_TRANSIT} RK4 steps/transit)...", flush=True)
 poincare_r, poincare_z, traced_iotas, wout_iotas, surface_s = [], [], [], [], []
 start = time.perf_counter()
 for surface_index in SURFACE_INDICES:
@@ -88,7 +88,7 @@ for surface_index in SURFACE_INDICES:
     relative_error = abs(iota_traced - iota_wout) / abs(iota_wout)
     print(f"  s = {s_value:.3f}: traced iota = {iota_traced:.5f}, "
           f"wout iotaf = {iota_wout:.5f}, rel. diff = {relative_error:.1e} "
-          f"({time.perf_counter() - start:.1f} s elapsed)")
+          f"({time.perf_counter() - start:.1f} s elapsed)", flush=True)
     assert relative_error < IOTA_RTOL, (
         f"traced iota disagrees with the wout profile on s={s_value:.3f}: "
         f"{iota_traced} vs {iota_wout}"
@@ -106,10 +106,10 @@ for surface_index in SURFACE_INDICES:
     wout_iotas.append(iota_wout)
     surface_s.append(s_value)
 print(f"iota verified on all {len(SURFACE_INDICES)} surfaces "
-      f"(max rel. diff < {IOTA_RTOL:g}): every field line closes on its flux surface")
+      f"(max rel. diff < {IOTA_RTOL:g}): every field line closes on its flux surface", flush=True)
 
 # stage 4: plot ------------------------------------------------------------
-print("drawing the phi = 0 Poincare section and the iota comparison...")
+print("drawing the phi = 0 Poincare section and the iota comparison...", flush=True)
 boundary_r, boundary_z = vmex_boundary_rz(wout, phi=0.0, n_theta=256)
 axis_r, axis_z = vmex_surface_rz(wout, s=0.0, theta=np.array(0.0), phi=np.array(0.0))
 
@@ -141,4 +141,4 @@ fig.tight_layout()
 figure_path = OUTPUT_DIR / "closed_field_lines.png"
 fig.savefig(figure_path, dpi=170)
 plt.close(fig)
-print(f"wrote {figure_path}")
+print(f"wrote {figure_path}", flush=True)

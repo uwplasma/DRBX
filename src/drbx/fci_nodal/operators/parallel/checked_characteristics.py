@@ -1,4 +1,4 @@
-"""Robust closed-form characteristic action, explicit validity, no replacement flux/basis."""
+"""Closed-form characteristic action with explicit validity and bracketed root recovery."""
 import numpy as np
 from . import closed_form_characteristics as general
 

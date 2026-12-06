@@ -119,36 +119,36 @@ def relax(upstream_density: float, *, verbose: bool) -> tuple[SolRecyclingState,
             print(f"   step {start + chunk:6d}/{STEPS}:  target Mach = "
                   f"{velocity_now[-1] / sound_speed[-1]:.4f},  "
                   f"target flux = {float(target_ion_flux(state, temperature, params)):.4f},  "
-                  f"n_neutral(target) = {neutral_now[-1]:.3f}")
+                  f"n_neutral(target) = {neutral_now[-1]:.3f}", flush=True)
     return state, params
 
 
-print("== Coupled recycling SOL: setup ==")
-print(f"   grid: {NZ} cells, L_parallel = {PARALLEL_LENGTH} m, dt = {DT:.2e} transit times")
+print("== Coupled recycling SOL: setup ==", flush=True)
+print(f"   grid: {NZ} cells, L_parallel = {PARALLEL_LENGTH} m, dt = {DT:.2e} transit times", flush=True)
 print(f"   prescribed Te: {UPSTREAM_EV} eV upstream -> {TARGET_EV} eV target "
-      f"(Tnorm = {NORMALIZATION.Tnorm} eV, Nnorm = {NORMALIZATION.Nnorm:.0e} m^-3)")
-print(f"   recycling fraction R = {RECYCLING_FRACTION}, neutral diffusion x{NEUTRAL_DIFFUSION}")
+      f"(Tnorm = {NORMALIZATION.Tnorm} eV, Nnorm = {NORMALIZATION.Nnorm:.0e} m^-3)", flush=True)
+print(f"   recycling fraction R = {RECYCLING_FRACTION}, neutral diffusion x{NEUTRAL_DIFFUSION}", flush=True)
 
 # ----------------------------------------------------------------------------
 # Reference run: relax at the reference upstream density and keep the profiles.
 # ----------------------------------------------------------------------------
-print(f"== Reference relaxation (upstream density {REFERENCE_DENSITY}) ==")
+print(f"== Reference relaxation (upstream density {REFERENCE_DENSITY}) ==", flush=True)
 state, params = relax(REFERENCE_DENSITY, verbose=True)
 density = np.asarray(state.ion_density)
 neutral = np.asarray(state.neutral_density)
 mach = (np.asarray(state.ion_momentum)
         / (ION_MASS * np.maximum(density, params.density_floor))) / sound_speed
 neutral_cushion = float(neutral[-1] / max(neutral[NZ // 2], 1e-9))
-print("== Reference steady state ==")
-print(f"   last-cell Mach = {mach[-1]:.4f}; the Bohm face velocity is max(|v_cell|, c_s) = {max(abs(mach[-1]), 1.0):.4f} c_s")
-print(f"   neutral cushion: n_neutral(target)/n_neutral(midpoint) = {neutral_cushion:.1f}")
-print(f"   target ion flux n c_s = {float(target_ion_flux(state, temperature, params)):.4f}")
+print("== Reference steady state ==", flush=True)
+print(f"   last-cell Mach = {mach[-1]:.4f}; the Bohm face velocity is max(|v_cell|, c_s) = {max(abs(mach[-1]), 1.0):.4f} c_s", flush=True)
+print(f"   neutral cushion: n_neutral(target)/n_neutral(midpoint) = {neutral_cushion:.1f}", flush=True)
+print(f"   target ion flux n c_s = {float(target_ion_flux(state, temperature, params)):.4f}", flush=True)
 
 # ----------------------------------------------------------------------------
 # Detachment-onset scan: raise the upstream density at fixed temperature and
 # watch charge-exchange + recombination friction choke the target flow.
 # ----------------------------------------------------------------------------
-print("== Upstream-density scan (detachment onset) ==")
+print("== Upstream-density scan (detachment onset) ==", flush=True)
 target_mach = []
 target_flux = []
 for upstream in UPSTREAM_SCAN:
@@ -161,9 +161,9 @@ for upstream in UPSTREAM_SCAN:
     target_flux.append(float(target_ion_flux(scan_state, temperature, scan_params)))
     print(f"   n_up = {upstream:5.1f}:  last-cell Mach = {target_mach[-1]:.4f},  "
           f"target flux = {target_flux[-1]:.4f},  "
-          f"n_neutral(target) = {float(np.asarray(scan_state.neutral_density)[-1]):.3f}")
+          f"n_neutral(target) = {float(np.asarray(scan_state.neutral_density)[-1]):.3f}", flush=True)
 print(f"   Mach falls {target_mach[0]:.3f} -> {target_mach[-1]:.3f} across the scan: "
-      "charge-exchange friction chokes the flow (detachment onset)")
+      "charge-exchange friction chokes the flow (detachment onset)", flush=True)
 
 # ----------------------------------------------------------------------------
 # Save the JSON summary and the two-panel figure.
@@ -177,7 +177,7 @@ summary = {
     "target_flux_scan": target_flux,
 }
 (OUTPUT_DIR / "summary.json").write_text(json.dumps(summary, indent=2))
-print(f"wrote {OUTPUT_DIR / 'summary.json'}")
+print(f"wrote {OUTPUT_DIR / 'summary.json'}", flush=True)
 
 plt.rcParams.update({"font.size": 10})
 fig, axes = plt.subplots(1, 2, figsize=(9.0, 3.8))
@@ -204,5 +204,5 @@ fig.suptitle("Recycling SOL with neutrals: detachment onset", fontsize=11)
 fig.tight_layout()
 fig.savefig(OUTPUT_DIR / "recycling_sol.png", dpi=100)
 plt.close(fig)
-print(f"wrote {OUTPUT_DIR / 'recycling_sol.png'}")
-print(f"[time] total wall-clock {time.perf_counter() - _T0:.1f} s")
+print(f"wrote {OUTPUT_DIR / 'recycling_sol.png'}", flush=True)
+print(f"[time] total wall-clock {time.perf_counter() - _T0:.1f} s", flush=True)

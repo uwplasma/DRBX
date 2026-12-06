@@ -59,12 +59,12 @@ SWEEP_POINTS = 60         # sweep resolution (each point is one objective evalua
 # --- problem setup through the public autodiff-diffusion API ----------------------
 wall_start = time.perf_counter()
 print("building differentiable diffusion setup "
-      f"(nx={NX}, ny={NY}, timestep={TIMESTEP}, steps={STEPS})...")
+      f"(nx={NX}, ny={NY}, timestep={TIMESTEP}, steps={STEPS})...", flush=True)
 setup = build_diffusion_autodiff_setup(nx=NX, ny=NY, timestep=TIMESTEP, steps=STEPS)
 target_parameters = jnp.asarray(TARGET_PARAMETERS, dtype=jnp.float64)
 nominal_parameters = jnp.asarray(NOMINAL_PARAMETERS, dtype=jnp.float64)
 
-print("simulating the synthetic target final state...")
+print("simulating the synthetic target final state...", flush=True)
 target_history = simulate_density_history_from_physical(
     setup,
     anomalous_D=target_parameters[0],
@@ -86,16 +86,16 @@ def objective(parameters: jnp.ndarray) -> jnp.ndarray:
 
 
 # --- gradients: reverse-mode autodiff vs central finite differences ---------------
-print("evaluating objective and reverse-mode gradient at the nominal parameters...")
+print("evaluating objective and reverse-mode gradient at the nominal parameters...", flush=True)
 objective_value, autodiff_gradient = value_and_grad(objective)(nominal_parameters)
-print(f"  objective value: {float(objective_value):.6e}")
-print(f"  autodiff gradient: {np.asarray(autodiff_gradient)}")
+print(f"  objective value: {float(objective_value):.6e}", flush=True)
+print(f"  autodiff gradient: {np.asarray(autodiff_gradient)}", flush=True)
 
-print(f"cross-checking with central finite differences (epsilon={FD_EPSILON:g})...")
+print(f"cross-checking with central finite differences (epsilon={FD_EPSILON:g})...", flush=True)
 finite_difference = finite_difference_gradient(objective, nominal_parameters, epsilon=FD_EPSILON)
-print(f"  finite-difference gradient: {np.asarray(finite_difference)}")
+print(f"  finite-difference gradient: {np.asarray(finite_difference)}", flush=True)
 
-print("simulating the nominal final state for the profile panel...")
+print("simulating the nominal final state for the profile panel...", flush=True)
 nominal_history = simulate_density_history_from_physical(
     setup,
     anomalous_D=nominal_parameters[0],
@@ -106,7 +106,7 @@ nominal_history = simulate_density_history_from_physical(
 nominal_final = active_density_slice(setup, nominal_history[-1])
 
 # --- diffusivity sweep with the autodiff tangent line -----------------------------
-print(f"sweeping the anomalous diffusivity over {SWEEP_RANGE} ({SWEEP_POINTS} points)...")
+print(f"sweeping the anomalous diffusivity over {SWEEP_RANGE} ({SWEEP_POINTS} points)...", flush=True)
 diffusivity_sweep = np.linspace(SWEEP_RANGE[0], SWEEP_RANGE[1], SWEEP_POINTS, dtype=np.float64)
 sweep_objective = np.asarray(
     [float(objective(nominal_parameters.at[0].set(value))) for value in diffusivity_sweep],
@@ -136,7 +136,7 @@ analysis_path.write_text(
     ),
     encoding="utf-8",
 )
-print(f"wrote analysis JSON: {analysis_path}")
+print(f"wrote analysis JSON: {analysis_path}", flush=True)
 
 # --- three-panel summary figure ---------------------------------------------------
 def radial_mean(field: jnp.ndarray) -> np.ndarray:
@@ -191,5 +191,5 @@ axes[2].legend(frameon=False)
 
 plot_path = images_dir / "autodiff_diffusion_sensitivity.png"
 save_publication_figure(figure, plot_path)
-print(f"wrote summary plot: {plot_path}")
-print(f"total wall time: {time.perf_counter() - wall_start:.1f} s")
+print(f"wrote summary plot: {plot_path}", flush=True)
+print(f"total wall time: {time.perf_counter() - wall_start:.1f} s", flush=True)

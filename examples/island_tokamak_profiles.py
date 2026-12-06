@@ -75,14 +75,14 @@ OUT.mkdir(parents=True, exist_ok=True)
 
 field = IslandDivertorField(iota_axis=IOTA_AXIS, iota_edge=IOTA_EDGE,
                             resonances=((RESONANCE_M, RESONANCE_N, EPS),))
-print(f"building tokamak + (m,n)=({RESONANCE_M},{RESONANCE_N}) island geometry {SHAPE} ...")
+print(f"building tokamak + (m,n)=({RESONANCE_M},{RESONANCE_N}) island geometry {SHAPE} ...", flush=True)
 geom = build_island_divertor_geometry(
     SHAPE, field=field, r0=R0, elongation=ELONGATION, n_field_periods=1,
     open_field_line_masks=True, mask_max_transits=25)
 open_frac = float(np.asarray(geom.maps.forward_boundary, dtype=bool).mean())
 print(f"  open-field-line fraction: {100 * open_frac:.1f}% "
       "(inner region confined; outermost lines may intersect the wall, "
-      "forming a limiter-like SOL)")
+      "forming a limiter-like SOL)", flush=True)
 
 x = np.asarray(geom.grid.x.centers)
 xn = (x - x.min()) / (x.max() - x.min())
@@ -90,7 +90,7 @@ DX = float(x[1] - x[0])
 # radial location of the island chain: iota(x) = n/m
 x_res = float(np.interp(RESONANCE_N / RESONANCE_M,
                         np.linspace(IOTA_AXIS, IOTA_EDGE, len(xn))[::-1], xn[::-1]))
-print(f"  island chain at xn = {x_res:.2f} (iota = {RESONANCE_N}/{RESONANCE_M})")
+print(f"  island chain at xn = {x_res:.2f} (iota = {RESONANCE_N}/{RESONANCE_M})", flush=True)
 
 DTHETA = float(np.asarray(geom.grid.y.centers)[1] - np.asarray(geom.grid.y.centers)[0])
 
@@ -173,7 +173,7 @@ frames = {k: [] for k in ("profile", "energy", "flux_profile", "wall_loss",
                           "sheath_loss", "times", "slice_density", "slice_phi")}
 snap = {}
 print(f"stepping {N_STEPS} flux-driven steps (dt={DT}, D_perp={DENS_DIFF}, "
-      f"island eps={EPS}) ...")
+      f"island eps={EPS}) ...", flush=True)
 t0 = time.perf_counter()
 for step in range(1, N_STEPS + 1):
     state, phi_guess, sheath_total, wall_total = fused_step(state, phi_guess)
@@ -217,12 +217,12 @@ balance = {
     "x_res": x_res, "eps": EPS, "S0": SRC_S0, "dens_diff": DENS_DIFF,
     "shape": list(SHAPE), "dt": DT, "n_steps": N_STEPS, "open_fraction": open_frac,
 }
-print(f"balance: sinks/source = {balance['sinks_over_source']:.2f}")
+print(f"balance: sinks/source = {balance['sinks_over_source']:.2f}", flush=True)
 print(f"island flattening: |grad n| inside / outside = {flattening:.2f} "
-      f"(< 1 means the chain flattens the profile)")
+      f"(< 1 means the chain flattens the profile)", flush=True)
 
 np.savez_compressed(OUT / f"{LABEL}.npz",
                     **{k: np.asarray(v) for k, v in frames.items()},
                     **snap, x=x, xn=xn)
 (OUT / f"{LABEL}_balance.json").write_text(json.dumps(balance, indent=1))
-print(f"wrote {OUT}/{LABEL}.npz and {LABEL}_balance.json")
+print(f"wrote {OUT}/{LABEL}.npz and {LABEL}_balance.json", flush=True)

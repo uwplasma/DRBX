@@ -62,7 +62,7 @@ def _mode(operator):
 
 # --- B3: shear-Alfven frequency vs k_perp -----------------------------------------
 wall_start = time.perf_counter()
-print(f"B3: scanning {len(K_PERP_SCAN)} k_perp points of the shear-Alfven operator...")
+print(f"B3: scanning {len(K_PERP_SCAN)} k_perp points of the shear-Alfven operator...", flush=True)
 alfven_numeric, alfven_analytic = [], []
 for k_perp in K_PERP_SCAN:
     _, freq = _mode(shear_alfven_operator(K_PAR, k_perp, ALFVEN_SPEED, ELECTRON_SKIN_DEPTH))
@@ -70,7 +70,7 @@ for k_perp in K_PERP_SCAN:
     alfven_analytic.append(float(shear_alfven_frequency(K_PAR, k_perp, ALFVEN_SPEED, ELECTRON_SKIN_DEPTH)))
 
 # --- B2: drift-wave growth rate and frequency vs adiabaticity ---------------------
-print(f"B2: scanning {len(ADIABATICITY_SCAN)} adiabaticity points of the drift-wave operator...")
+print(f"B2: scanning {len(ADIABATICITY_SCAN)} adiabaticity points of the drift-wave operator...", flush=True)
 drift_growth, drift_freq = [], []
 for alpha in ADIABATICITY_SCAN:
     growth, freq = _mode(resistive_drift_wave_operator(DRIFT_KY, DRIFT_KPERP2, alpha, DRIFT_KAPPA))
@@ -80,9 +80,9 @@ omega_star = float(drift_wave_adiabatic_frequency(DRIFT_KY, DRIFT_KPERP2, DRIFT_
 
 alfven_rel_err = float(np.max(np.abs(np.array(alfven_numeric) - np.array(alfven_analytic))
                               / np.array(alfven_analytic)))
-print(f"B3 shear-Alfven: max relative frequency error vs analytic = {alfven_rel_err:.2e}")
+print(f"B3 shear-Alfven: max relative frequency error vs analytic = {alfven_rel_err:.2e}", flush=True)
 print(f"B2 drift wave: peak growth rate = {max(drift_growth):.3e}, "
-      f"omega_star = {omega_star:.3e}")
+      f"omega_star = {omega_star:.3e}", flush=True)
 
 # --- save the JSON summary --------------------------------------------------------
 OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
@@ -92,7 +92,7 @@ OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
     "drift_wave": {"adiabaticity": ADIABATICITY_SCAN.tolist(), "growth": drift_growth,
                    "frequency": drift_freq, "omega_star": omega_star},
 }, indent=2))
-print(f"wrote {OUTPUT_DIR / 'linear_dispersion.json'}")
+print(f"wrote {OUTPUT_DIR / 'linear_dispersion.json'}", flush=True)
 
 # --- two-panel benchmark figure ---------------------------------------------------
 plt.rcParams.update({"font.size": 10})
@@ -117,5 +117,5 @@ ax_d.grid(alpha=0.3)
 fig.tight_layout()
 fig.savefig(OUTPUT_DIR / "linear_dispersion.png", dpi=100)
 plt.close(fig)
-print(f"wrote {OUTPUT_DIR / 'linear_dispersion.png'}")
-print(f"total wall time: {time.perf_counter() - wall_start:.1f} s")
+print(f"wrote {OUTPUT_DIR / 'linear_dispersion.png'}", flush=True)
+print(f"total wall time: {time.perf_counter() - wall_start:.1f} s", flush=True)

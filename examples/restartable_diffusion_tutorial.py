@@ -133,7 +133,7 @@ def run_segment(
     exit_code = cli_main(argv)
     if exit_code != 0:
         raise RuntimeError(f"drbx run failed for {case_name} with exit code {exit_code}")
-    print(f"  {case_name} finished in {time.perf_counter() - started:.2f} s")
+    print(f"  {case_name} finished in {time.perf_counter() - started:.2f} s", flush=True)
 
 
 def output_paths(case_name: str, output_dir: Path) -> dict[str, Path]:
@@ -176,30 +176,30 @@ def _extract_2d(array: np.ndarray, time_index: int) -> np.ndarray:
 
 # --- write the input deck ---------------------------------------------------------
 wall_start = time.perf_counter()
-print("Requested restartable diffusion demo")
-print(f"  case_name: {CASE_NAME}")
-print(f"  output_root: {OUTPUT_ROOT}")
-print(f"  mesh: {NX} x {NY} x {NZ}, timestep {TIMESTEP}, precision {PRECISION}")
-print(f"  first_nout: {FIRST_NOUT}, resume_nout: {RESUME_NOUT}, anomalous_D: {DIFFUSION_COEFFICIENT}")
+print("Requested restartable diffusion demo", flush=True)
+print(f"  case_name: {CASE_NAME}", flush=True)
+print(f"  output_root: {OUTPUT_ROOT}", flush=True)
+print(f"  mesh: {NX} x {NY} x {NZ}, timestep {TIMESTEP}, precision {PRECISION}", flush=True)
+print(f"  first_nout: {FIRST_NOUT}, resume_nout: {RESUME_NOUT}, anomalous_D: {DIFFUSION_COEFFICIENT}", flush=True)
 
 input_dir = OUTPUT_ROOT / "input"
 input_dir.mkdir(parents=True, exist_ok=True)
 input_path = input_dir / "input.toml"
 input_path.write_text(build_input_text(), encoding="utf-8")
-print(f"\nInput deck written to {input_path}:")
-print(input_path.read_text(encoding="utf-8"))
+print(f"\nInput deck written to {input_path}:", flush=True)
+print(input_path.read_text(encoding="utf-8"), flush=True)
 
 first_output_dir = OUTPUT_ROOT / "run_first"
 resumed_output_dir = OUTPUT_ROOT / "run_resumed"
 uninterrupted_output_dir = OUTPUT_ROOT / "run_full"
 
 # --- run 1: fresh simulation ------------------------------------------------------
-print("Run 1: fresh simulation")
+print("Run 1: fresh simulation", flush=True)
 run_segment(input_path=input_path, case_name=CASE_NAME, output_dir=first_output_dir)
 first_paths = output_paths(CASE_NAME, first_output_dir)
 
 # --- run 2: continue from the restart bundle --------------------------------------
-print("Run 2: continue from restart bundle")
+print("Run 2: continue from restart bundle", flush=True)
 run_segment(
     input_path=input_path,
     case_name=f"{CASE_NAME}_resumed",
@@ -210,7 +210,7 @@ run_segment(
 resumed_paths = output_paths(f"{CASE_NAME}_resumed", resumed_output_dir)
 
 # --- run 3: uninterrupted reference for restart QA --------------------------------
-print("Run 3: uninterrupted reference for restart QA")
+print("Run 3: uninterrupted reference for restart QA", flush=True)
 run_segment(
     input_path=input_path,
     case_name=f"{CASE_NAME}_full",
@@ -269,7 +269,7 @@ analysis_payload = {
 analysis_path = data_dir / f"{CASE_NAME}_analysis.json"
 analysis_path.write_text(json.dumps(analysis_payload, indent=2, sort_keys=True), encoding="utf-8")
 print(f"restart QA: max |Nh restarted-full| = {max_abs_density_diff:.3e}, "
-      f"max |Ph restarted-full| = {max_abs_pressure_diff:.3e}")
+      f"max |Ph restarted-full| = {max_abs_pressure_diff:.3e}", flush=True)
 
 # --- QA plots ---------------------------------------------------------------------
 images_dir = OUTPUT_ROOT / "images"
@@ -366,7 +366,7 @@ if MAKE_MOVIE:
     plt.close(figure)
 
 # --- artifact listing -------------------------------------------------------------
-print("\nGenerated artifacts")
+print("\nGenerated artifacts", flush=True)
 for label, path in {
     "input_file": input_path,
     "first_summary": first_paths["summary"],
@@ -385,5 +385,5 @@ for label, path in {
     "density_surface": surface_path,
     "density_movie": movie_path,
 }.items():
-    print(f"  {label}: {path}")
-print(f"total wall time: {time.perf_counter() - wall_start:.1f} s")
+    print(f"  {label}: {path}", flush=True)
+print(f"total wall time: {time.perf_counter() - wall_start:.1f} s", flush=True)

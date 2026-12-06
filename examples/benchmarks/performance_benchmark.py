@@ -69,12 +69,16 @@ def _seed_state(n, seed=0):
 
 
 def _timed(fn, *args, repeats):
+    print(f"{jax.default_backend()}: compile {fn.__name__}", flush=True)
     out = fn(*args)
     jax.block_until_ready(out)
+    print(f"{fn.__name__}: run {repeats} timed calls", flush=True)
     t0 = time.perf_counter()
     for _ in range(repeats):
-        out = fn(*args)
+        print(f"{jax.default_backend()}: compile {fn.__name__}", flush=True)
+    out = fn(*args)
     jax.block_until_ready(out)
+    print(f"{fn.__name__}: run {repeats} timed calls", flush=True)
     return (time.perf_counter() - t0) / repeats, out
 
 
@@ -82,6 +86,7 @@ def throughput_sweep(sizes, steps=THROUGHPUT_STEPS, repeats=THROUGHPUT_REPEATS):
     params = HasegawaWakataniParameters(adiabaticity=ALPHA, gradient=KAPPA0, hyperviscosity=NU)
     rows = []
     for n in sizes:
+        print(f"Build the {n} x {n} grid", flush=True)
         grid = hw_grid(n, LENGTH)
 
         @jax.jit
@@ -98,7 +103,7 @@ def throughput_sweep(sizes, steps=THROUGHPUT_STEPS, repeats=THROUGHPUT_REPEATS):
         per_step = per_run / steps
         mcups = (n * n) / per_step / 1.0e6  # million cell-updates / second
         rows.append({"n": int(n), "ms_per_step": per_step * 1e3, "mcups": mcups})
-        print(f"n={n:4d}: {per_step*1e3:8.3f} ms/step   {mcups:8.1f} Mcell-updates/s")
+        print(f"n={n:4d}: {per_step*1e3:8.3f} ms/step   {mcups:8.1f} Mcell-updates/s", flush=True)
     return rows
 
 
@@ -124,7 +129,7 @@ def differentiation_overhead(n=OVERHEAD_N, steps=OVERHEAD_STEPS, repeats=OVERHEA
     grad_time, grad_value = _timed(gradient, kappa, repeats=repeats)
     ratio = grad_time / fwd_time
     print(f"forward {fwd_time*1e3:.2f} ms | grad {grad_time*1e3:.2f} ms | ratio {ratio:.2f}x "
-          f"(steps={steps}, n={n})")
+          f"(steps={steps}, n={n})", flush=True)
     return {
         "n": n, "steps": steps,
         "forward_ms": fwd_time * 1e3, "grad_ms": grad_time * 1e3, "grad_over_forward": ratio,
@@ -158,11 +163,11 @@ def plot(sweep, overhead, output_path):
 # --- run the two measurements and save the artifacts ------------------------------
 OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
 print(f"throughput sweep over grid sizes {THROUGHPUT_SIZES} "
-      f"({THROUGHPUT_STEPS} steps per run, {THROUGHPUT_REPEATS} repeats)...")
+      f"({THROUGHPUT_STEPS} steps per run, {THROUGHPUT_REPEATS} repeats)...", flush=True)
 sweep = throughput_sweep(THROUGHPUT_SIZES)
-print(f"differentiation overhead at n={OVERHEAD_N} through {OVERHEAD_STEPS} steps...")
+print(f"differentiation overhead at n={OVERHEAD_N} through {OVERHEAD_STEPS} steps...", flush=True)
 overhead = differentiation_overhead()
 summary = {"throughput": sweep, "differentiation": overhead}
 (OUTPUT_DIR / "summary.json").write_text(json.dumps(summary, indent=2))
 plot(sweep, overhead, OUTPUT_DIR / "performance.png")
-print(f"wrote {OUTPUT_DIR / 'performance.png'} and summary.json")
+print(f"wrote {OUTPUT_DIR / 'performance.png'} and summary.json", flush=True)

@@ -28,7 +28,7 @@ def save(fig, name):
     fig.savefig(p, facecolor="white")
     im = Image.open(p).convert("RGB").quantize(colors=256, method=Image.Quantize.MEDIANCUT, dither=Image.Dither.NONE)
     im.save(p, optimize=True)
-    print(name, p.stat().st_size // 1024, "KB", Image.open(p).size)
+    print(name, p.stat().st_size // 1024, "KB", Image.open(p).size, flush=True)
 
 import numpy as np
 import jax; jax.config.update("jax_enable_x64", True)

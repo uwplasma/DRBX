@@ -66,7 +66,7 @@ for i in range(1, STEPS + 1):
     state, phi = step(state, phi)
     if i % 20 == 0 or i == 1:
         print(f"step {i:3d}  t={i * DT:.3f}  max|vorticity|={float(jnp.max(jnp.abs(state.omega))):.3e}  "
-              f"({time.perf_counter() - start:.1f}s)")
+              f"({time.perf_counter() - start:.1f}s)", flush=True)
 
 mid = SHAPE[2] // 2   # toroidal plane to draw
 OUTPUT.parent.mkdir(parents=True, exist_ok=True)
@@ -76,4 +76,4 @@ for ax, (name, field) in zip(axes, (("density", state.density), ("vorticity", st
     fig.colorbar(mesh, ax=ax)
     ax.set(title=name, xlabel="x index", ylabel="theta index")
 fig.savefig(OUTPUT, dpi=90)
-print(f"wrote {OUTPUT}")
+print(f"wrote {OUTPUT}", flush=True)

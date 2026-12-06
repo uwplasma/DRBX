@@ -622,7 +622,7 @@ class CoordinateNormalDerivativeConstructor3D(_DataclassPyTreeMixin):
             vandermonde = jnp.stack((nodes**0, nodes, nodes**2, nodes**3), axis=0)
             # Local coordinate s points inward from the wall towards computational domain. 
             #The returned first-derivative weights are already converted to the outward
-            # normal convention pointing away from the computational domain, 
+            # normal convention pointing away from the computational domain,
             #so d/dn = -d/ds is baked in once here.
             d1_weights = -jnp.linalg.solve(
                 vandermonde,

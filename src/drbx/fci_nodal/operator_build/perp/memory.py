@@ -34,7 +34,7 @@ def _sample_slab(options, layout, begin, end, provider, *, include_mms):
 
 
 def sample_perpendicular_slab(options, layout, begin, end, provider, *, include_mms=True):
-    """Evaluate one contiguous slab. MMS additionally uses tensor derivatives at its nodes."""
+    """Evaluate one contiguous slab. MMS also uses tensor derivatives at its nodes."""
     fields, _ = _sample_slab(options, layout, begin, end, provider, include_mms=include_mms)
     return fields
 

@@ -9,7 +9,7 @@ ellipse, shifted torus, Hasegawa-Wakatani flux tube).
 
 ![Open-field-line SOL flux tube](media/open_sol_flux_tube.png)
 
-## Geometry — open field lines
+## Geometry, open field lines
 
 [`drbx.geometry.build_open_slab_geometry`](../src/drbx/geometry/open_slab.py)
 builds a Cartesian flux tube whose field lines are **open**: the forward
@@ -23,7 +23,7 @@ sheath heat transmission, and a recycled-neutral source, and it closes exact
 particle-recycling, zero-current, and neutral-energy accounting identities to
 machine precision.
 
-## Model — reduced isothermal SOL transport
+## Model, reduced isothermal SOL transport
 
 [`drbx.native.sol_flux_tube`](../src/drbx/native/sol_flux_tube.py) evolves
 the parallel density `n` and momentum `m = n v` as an isothermal Euler system

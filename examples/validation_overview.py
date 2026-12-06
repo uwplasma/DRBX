@@ -95,9 +95,9 @@ d.set(xlabel=r"upstream density ($10^{19}$ m$^{-3}$)", ylabel="target temperatur
 d.legend(fontsize=8)
 summary["sd1d_err"] = np.max(np.abs(t_run / t_ref - 1))
 
-print(summary)
+print(summary, flush=True)
 OUT.parent.mkdir(parents=True, exist_ok=True)
 fig.savefig(OUT, dpi=100)
 im = Image.open(OUT).convert("RGB").quantize(colors=128, dither=Image.Dither.NONE)
 im.save(OUT, optimize=True)
-print(OUT, OUT.stat().st_size // 1024, "KB")
+print(OUT, OUT.stat().st_size // 1024, "KB", flush=True)

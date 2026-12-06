@@ -108,10 +108,10 @@ METHODS = {
 # ----------------------------------------------------------------------------
 # Timing loop: compile each method once (untimed), then average REPEATS calls.
 # ----------------------------------------------------------------------------
-print("== Differentiation methods on a Hasegawa-Wakatani rollout ==")
+print("== Differentiation methods on a Hasegawa-Wakatani rollout ==", flush=True)
 print(f"   grid {N} x {N}, {STEPS} RK4 steps, dt = {DT}, kappa = {KAPPA} "
-      f"(one scalar parameter)")
-print(f"   timing: 1 compile call + {REPEATS} timed calls per method")
+      f"(one scalar parameter)", flush=True)
+print(f"   timing: 1 compile call + {REPEATS} timed calls per method", flush=True)
 
 kappa = jnp.asarray(KAPPA)
 results = {}
@@ -125,7 +125,7 @@ for name, fn in METHODS.items():
     jax.block_until_ready(out)
     seconds = (time.perf_counter() - start) / REPEATS
     results[name] = {"seconds": seconds, "value": float(out)}
-    print(f"   {name:22s}  {seconds * 1e3:9.2f} ms / call   value = {float(out):.10e}")
+    print(f"   {name:22s}  {seconds * 1e3:9.2f} ms / call   value = {float(out):.10e}", flush=True)
 
 # ----------------------------------------------------------------------------
 # Agreement check and the "which method should I use" verdict.
@@ -134,17 +134,17 @@ gradient_names = ("reverse (grad)", "reverse + checkpoint", "forward (jacfwd)")
 gradients = [results[k]["value"] for k in gradient_names]
 spread = max(gradients) - min(gradients)
 fastest = min(gradient_names, key=lambda k: results[k]["seconds"])
-print("== Verdict ==")
+print("== Verdict ==", flush=True)
 print(f"   gradient agreement spread: {spread:.2e} "
-      "(all three methods compute the same derivative)")
+      "(all three methods compute the same derivative)", flush=True)
 print(f"   fastest gradient method for 1 parameter: {fastest} "
       f"({results[fastest]['seconds'] * 1e3:.1f} ms; "
-      f"forward eval alone costs {results['forward eval']['seconds'] * 1e3:.1f} ms)")
+      f"forward eval alone costs {results['forward eval']['seconds'] * 1e3:.1f} ms)", flush=True)
 
 (OUTPUT_DIR / "summary.json").write_text(json.dumps(
     {"n": N, "steps": STEPS, "results": results, "gradient_spread": spread, "fastest": fastest},
     indent=2))
-print(f"wrote {OUTPUT_DIR / 'summary.json'}")
+print(f"wrote {OUTPUT_DIR / 'summary.json'}", flush=True)
 
 # ----------------------------------------------------------------------------
 # Figure: wall-clock per call for the four transformations.
@@ -163,4 +163,4 @@ ax.grid(True, axis="y", ls=":", alpha=0.4)
 fig.tight_layout()
 fig.savefig(OUTPUT_DIR / "differentiation_methods.png", dpi=170)
 plt.close(fig)
-print(f"wrote {OUTPUT_DIR / 'differentiation_methods.png'}")
+print(f"wrote {OUTPUT_DIR / 'differentiation_methods.png'}", flush=True)

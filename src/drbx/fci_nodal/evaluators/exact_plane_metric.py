@@ -314,7 +314,7 @@ class ExactPlaneMetricEvaluator(MetricEvaluator):
 
     ``evaluate``/``position``/``jacobian_matrix``/``sample*``/``evaluate_regularized``/``evaluate_magnetic_field``
     keep the base class semantics (``u`` in ``[0, 1]``, the ``u = 0`` refusal of ``evaluate``, nonpositive-Jacobian
-    rejection).  An evaluation additionally raises when a point leaves the spline knot box or its level-set residual
+    rejection).  An evaluation also raises when a point leaves the spline knot box or its level-set residual
     ``|eta_hat(X) - eta|`` exceeds ``1e-9`` (a non-converged solve).
     """
 

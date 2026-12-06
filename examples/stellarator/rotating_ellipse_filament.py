@@ -111,14 +111,14 @@ def _physical_plane(geometry, z_index):
 
 # ------------------------------- Geometry -----------------------------------
 OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
-print("[geometry] building rotating-ellipse geometry...")
+print("[geometry] building rotating-ellipse geometry...", flush=True)
 geometry = build_rotating_ellipse_geometry(
     SHAPE, r0=R0, x_min=X_MIN, x_max=X_MAX, elongation=ELONGATION,
     n_field_periods=N_FIELD_PERIODS, iota=IOTA, c_phi=C_PHI,
 )
 
 # --------------- Four-field parameters and operator scaffold ----------------
-print("[setup] building four-field operator scaffold (stencils, curvature, phi solver)...")
+print("[setup] building four-field operator scaffold (stencils, curvature, phi solver)...", flush=True)
 parameters = Fci4FieldBlobParameters(rho_star=RHO_STAR, phi_inversion_tol=PHI_TOL,
                                      phi_inversion_maxiter=PHI_MAXITER,
                                      phi_inversion_restart=PHI_RESTART)
@@ -134,7 +134,7 @@ phi_solver = build_four_field_phi_solver(
 # --------------------------- Gaussian blob seed -----------------------------
 # Pure density blob: no vorticity and no parallel flow in the seed -- the
 # curvature drive must generate them (the interchange filament mechanism).
-print("[setup] seeding the Gaussian density blob...")
+print("[setup] seeding the Gaussian density blob...", flush=True)
 x = jnp.asarray(geometry.grid.x.centers, dtype=jnp.float64)[:, None, None]
 theta = jnp.asarray(geometry.grid.y.centers, dtype=jnp.float64)[None, :, None]
 zeta = jnp.asarray(geometry.grid.z.centers, dtype=jnp.float64)[None, None, :]
@@ -152,7 +152,7 @@ initial_state = Fci4FieldState(density=density, omega=zeros,
                                v_ion_parallel=zeros, v_electron_parallel=zeros)
 
 # ----------------------------- RK4 stepping ---------------------------------
-print(f"[run] stepping {N_STEPS} RK4 steps, dt={DT:g} (first step compiles)...")
+print(f"[run] stepping {N_STEPS} RK4 steps, dt={DT:g} (first step compiles)...", flush=True)
 state = initial_state
 phi_guess = None
 for step_index in range(1, N_STEPS + 1):
@@ -164,7 +164,7 @@ for step_index in range(1, N_STEPS + 1):
         phi_inverse_solver=phi_solver, phi_guess=phi_guess)
     fluct = np.asarray(state.density, dtype=np.float64) - BLOB_BACKGROUND
     energy = float(np.mean(fluct**2 + np.asarray(state.omega, dtype=np.float64) ** 2))
-    print(f"[run] step {step_index:3d}/{N_STEPS}  t={step_index * DT:.4f}  field energy={energy:.4e}")
+    print(f"[run] step {step_index:3d}/{N_STEPS}  t={step_index * DT:.4f}  field energy={energy:.4e}", flush=True)
 final_state = state
 
 # ------------------------------- Summary ------------------------------------
@@ -181,12 +181,12 @@ summary = {
     "v_ion_max_abs": float(np.max(np.abs(np.asarray(final_state.v_ion_parallel)))),
 }
 (OUTPUT_DIR / "summary.json").write_text(json.dumps(summary, indent=2))
-print(json.dumps(summary, indent=2))
+print(json.dumps(summary, indent=2), flush=True)
 
 # ------------------------------- Figure -------------------------------------
 # Bracket the blob's toroidal centre (zeta0 = pi) so each column shows the
 # filament in a differently-oriented cross-section.
-print("[figure] rendering the filament cross-sections...")
+print("[figure] rendering the filament cross-sections...", flush=True)
 z_indices = [SHAPE[2] // 3, SHAPE[2] // 2, (2 * SHAPE[2]) // 3]
 
 density0 = np.asarray(initial_state.density)
@@ -216,5 +216,5 @@ fig.suptitle("Seeded filament on the rotating ellipse: vorticity generated in ro
 fig.tight_layout()
 fig.savefig(OUTPUT_DIR / "rotating_ellipse_filament.png", dpi=170)
 plt.close(fig)
-print(f"[done] wrote {OUTPUT_DIR / 'rotating_ellipse_filament.png'}")
-print(f"[time] total wall-clock {time.perf_counter() - _T0:.1f} s")
+print(f"[done] wrote {OUTPUT_DIR / 'rotating_ellipse_filament.png'}", flush=True)
+print(f"[time] total wall-clock {time.perf_counter() - _T0:.1f} s", flush=True)

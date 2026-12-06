@@ -261,7 +261,7 @@ def divided_differences(lam, xp=np):
     return dd
 
 
-# ---------------- Robust closed-form characteristic API (zero-speed derivative convention) ----------------
+# ---------------- Closed-form characteristic API with root recovery (zero-speed derivative convention) ----------------
 def _contact_free(rs, ls, cI, cA, A, wts, xp):
     """cI*I + cA*A + sum_{k>=1} w_k r_k l_k^T.  Used with cA = 0: F(A) = f0 I + sum_{k>=1}
     (f_k - f0) P_k, i.e. the contact projector P0 is eliminated with sum_k P_k = I, so a

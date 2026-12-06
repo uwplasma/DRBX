@@ -90,6 +90,7 @@ def run(options, out, inputs, *, rank=None):
     from ..mms.restart import CHECKPOINT_DIR, Checkpoint, Paused
 
     runtime = options["runtime"]
+    log = print if rank is None or rank["owner"] == 0 else lambda *args, **kwargs: None
     with CaseReader(inputs["case"]) as reader:
         expected_id = rank["case_id"] if rank is not None else inputs.get("case_id")
         if expected_id is not None and expected_id != reader.case_id:
@@ -105,7 +106,10 @@ def run(options, out, inputs, *, rank=None):
             if ([d.process_index for d in devices]!=list(range(parts))
                     or jax.process_index()!=rank["owner"] or jax.local_device_count()!=1):
                 raise ValueError("Expected one CPU device per owner in global rank order")
+        platform = devices[0].platform if devices else "cpu"
+        log(f"MMS N={n}, {parts} owner(s), {platform}: load operators", flush=True)
         resolution = load_case_resolution(reader,runtime,devices=devices,mms=True)
+    log("MMS prepare manufactured data", flush=True)
     max_steps = options.get("max_steps")
     if max_steps is not None and max_steps<0:
         raise ValueError("max_steps must be nonnegative")
@@ -140,6 +144,7 @@ def run(options, out, inputs, *, rank=None):
     outputs.mkdir(exist_ok=True)
     stats = {"stages":[]}
     if options.get("capture_static_rhs"):
+        log("MMS compile and evaluate static RHS", flush=True)
         manufactured = stage(TARGET_TIMES[0])
         r,r_aux = jax.block_until_ready(raw(manufactured.exact,manufactured.wall))
         f,f_aux = jax.block_until_ready(force(manufactured.exact,manufactured))
@@ -155,6 +160,7 @@ def run(options, out, inputs, *, rank=None):
         if not bool(_local(check(u))):
             raise ArithmeticError("Nonfinite or nonpositive owner MMS state")
 
+    log("MMS compile timestep bound and prepare initial stage", flush=True)
     bound,dt = owner_timestep(resolution)
     dt = float(_local(dt))
     bound = {name:np.asarray(_local(value)).tolist() for name,value in bound.items()}
@@ -198,6 +204,8 @@ def run(options, out, inputs, *, rank=None):
     while t<targets[-1]-2e-15 and (max_steps is None or steps<max_steps):
         target = next(x for x in targets if x>t+2e-15)
         h = min(dt,target-t)
+        action = "compile and advance" if steps == start_step else "advance"
+        log(f"MMS step {steps + 1}: {action}, t={t:.6g}, dt={h:.6g}", flush=True)
         begin = perf_counter()
         u,info,m0 = owner_step(rhs,u,t,h,prepare=stage,project=project,observe=observe,m0=m0)
         report["seconds"].append(perf_counter()-begin)
@@ -205,8 +213,10 @@ def run(options, out, inputs, *, rank=None):
         cache_time = t
         steps += 1
         stats["stages"].append(info)
+        log(f"MMS step {steps} ready in {report['seconds'][-1]:.3f} s", flush=True)
         reached = abs(t-target)<2e-15
         if reached:
+            log(f"MMS evaluate milestone at t={target:.6g}", flush=True)
             milestone = m0 if t == target else stage(target)
             t = target
             _, aux = jax.block_until_ready(raw(u,milestone.wall))
