@@ -17,7 +17,7 @@ from .weights import build_fit_table, evaluate_rows
 from .vectors import DeviceVector, local_chunks
 
 
-def _routes(geometry, layout, rows=32000):
+def _routes(geometry, layout, rows=32000, *, with_pairs=False):
     used = np.zeros(layout.period_nodes, bool)
     wall_used = np.zeros_like(used)
     wall_planes = np.empty(geometry.shape('wall')[0],np.int32)
@@ -36,12 +36,17 @@ def _routes(geometry, layout, rows=32000):
         wall_used[ids % layout.period_nodes] = True
         wall_planes[lo:lo+len(ids)] = ids // layout.P
     by_plane = [[] for _ in range(layout.eta_planes)]
+    pairs = [[] for _ in by_plane]
     period = getattr(geometry,"face_period_planes",layout.eta_planes)
     for lo,own in owners("faces",(0,1)):
         used[own % layout.period_nodes] = True
         launch = own[:,0] // layout.P
         for plane in np.unique(launch):
-            by_plane[plane].append(lo + np.flatnonzero(launch == plane))
+            local = np.flatnonzero(launch == plane)
+            by_plane[plane].append(lo + local)
+            if with_pairs:
+                left, right = own[local].T
+                pairs[plane].append(np.unique(left * np.int64(layout.nodes) + right))
     routed = [np.concatenate(ids) if ids else np.empty(0,np.int64) for ids in by_plane]
     for ids in routed:
         if np.any(ids[1:]<ids[:-1]):
@@ -53,7 +58,16 @@ def _routes(geometry, layout, rows=32000):
         shifted = used.copy()
         for shift in range(period, layout.eta_planes, period):
             used |= np.roll(shifted,shift*layout.P)
-    return np.flatnonzero(used | wall_used),np.flatnonzero(wall_used),routed,wall_planes
+    result = np.flatnonzero(used | wall_used),np.flatnonzero(wall_used),routed,wall_planes
+    if not with_pairs:
+        return result
+    pairs = [np.column_stack(divmod(np.unique(np.concatenate(parts)), layout.nodes))
+             if parts else np.empty((0, 2), np.int64) for parts in pairs]
+    if period < layout.eta_planes and hasattr(geometry, "source_face_ranges"):
+        for plane in range(period, layout.eta_planes):
+            translated = (pairs[plane % period] + (plane - plane % period) * layout.P) % layout.nodes
+            pairs[plane] = translated[np.lexsort((translated[:, 1], translated[:, 0]))]
+    return (*result, pairs)
 
 
 def _routing_keys(geometry, ids, resolution):
@@ -363,8 +377,13 @@ def build_parallel(options, geometry, evaluator, edges, *, memory_budget_bytes):
     per_row = 128 if hasattr(geometry,"owner_windows") else 480
     budget.require(routing_bytes+per_row,"Face routing")
     available = budget.remaining("Face routing")-routing_bytes
+    with_pairs = 8*faces + per_row <= available
+    available -= 8*faces if with_pairs else 0
     row_limit = max(1,min(options.shard_rows,available//per_row))
-    used, wall_keys, routed, planes = _routes(geometry,layout,row_limit)
+    used, wall_keys, routed, planes, *pair_routes = _routes(
+        geometry, layout, row_limit, with_pairs=with_pairs)
+    face_pairs = pair_routes[0] if pair_routes else None
+    del pair_routes
     retained = sum(ix.nbytes for ix in routed)+used.nbytes+wall_keys.nbytes+planes.nbytes
     width = min(layout.P,max((*options.support_widths,*options.expand_widths)))
     fits = min(len(used),2*layout.P)
@@ -373,7 +392,10 @@ def build_parallel(options, geometry, evaluator, edges, *, memory_budget_bytes):
     table = build_fit_table(layout,used,wall_keys,options)
     retained += sum(v.nbytes for v in vars(table).values() if isinstance(v,np.ndarray))
     selection = _InterfaceSelections(layout, budget)
-    matrices,h0 = face_matrices(geometry,layout,table,routed,edges,budget,retained,selection=selection)
+    pair_bytes = sum(pairs.nbytes for pairs in face_pairs) if face_pairs is not None else 0
+    matrices,h0 = face_matrices(geometry,layout,table,routed,edges,budget,retained+pair_bytes,
+                               selection=selection,face_pairs=face_pairs)
+    del face_pairs
     retained += h0.nbytes + sum(m.nbytes for pair in matrices for m in pair)
     owners,selection_cache = [],{}
     for i,(a,b) in enumerate(zip(edges[:-1],edges[1:])):

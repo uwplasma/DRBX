@@ -133,7 +133,8 @@ def test_pair_cubature_preserves_quadratic_moments():
                                rtol=0., atol=64*np.finfo(float).eps)
 
 
-def test_projected_face_rows_preserve_periodic_operators_and_mass():
+@pytest.mark.parametrize("face_period", [1, 3])
+def test_projected_face_rows_preserve_periodic_operators_and_mass(face_period):
     from types import SimpleNamespace
 
     from drbx.fci_nodal.build_mesh import build_mesh
@@ -158,7 +159,7 @@ def test_projected_face_rows_preserve_periodic_operators_and_mass():
         part[:,9],part[:,10] = 1.+ids, .4*ids+.1
         faces.append(part)
     faces = np.vstack(faces)
-    geom = SimpleNamespace(face_period_planes=1, take=lambda name, at: faces[at])
+    geom = SimpleNamespace(face_period_planes=face_period, take=lambda name, at: faces[at])
     routes = [np.arange(p*width,(p+1)*width) for p in range(planes)]
     with build_mesh(1):
         owners, h = face_matrices(geom,layout,table,routes,[0,1,3],BuildBudget(32<<20),0)

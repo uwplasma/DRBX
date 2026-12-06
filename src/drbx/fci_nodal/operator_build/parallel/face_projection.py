@@ -274,7 +274,23 @@ def _rotate_columns(window, plane, layout):
     return ptr, jax.device_put(cols.astype(np.int32),device), values
 
 
-def face_matrices(geometry, layout, table, plane_ids, edges, budget, retained, *, selection=None):
+def face_matrices(geometry, layout, table, plane_ids, edges, budget, retained, *, selection=None,
+                  face_pairs=None):
+    from .destination_projection import NonAdjacentFaces, project_destinations
+
+    period = operator_period(geometry, layout, table)
+    if period > 1 and layout.eta_planes > 2:
+        try:
+            return project_destinations(geometry, layout, table, plane_ids, edges, budget,
+                                        retained, period, selection, face_pairs)
+        except (MemoryError, NonAdjacentFaces):
+            if selection is not None:
+                selection.clear()
+    return _merged_face_matrices(geometry, layout, table, plane_ids, edges, budget, retained,
+                                 selection=selection)
+
+
+def _merged_face_matrices(geometry, layout, table, plane_ids, edges, budget, retained, *, selection=None):
     """Coalesce in destination-node order, reusing the proven field-period copies."""
     period = operator_period(geometry, layout, table)
     partial = defaultdict(list)
@@ -358,26 +374,32 @@ def _joined(parts, mesh):
     return jax.make_array_from_single_device_arrays(shape,NamedSharding(mesh,P("work")),parts)
 
 
+def _pair_values(data, fit):
+    # Add the owner-preserving constant and its complementary polynomial
+    # coefficients here. Only the existing nine-term fits are routed.
+    variable = jnp.concatenate((-fit.sum(axis=-1,keepdims=True),fit),axis=-1)
+    pin = jnp.zeros_like(variable[:,:,:1]).at[:,:,0,0].set(1.)
+    coef = jnp.concatenate((pin,variable),axis=2)
+    moments = data[:,800:].reshape(-1,2,10)
+    sign = jnp.array([-1.,1.])
+    h = jnp.einsum('gai,gaix->gax',moments,coef)
+
+    def project(gram):
+        g = gram.reshape(-1,2,10,2,10)
+        return jnp.einsum('gaix,gaibj,gbjy->gaxby',coef,g,coef,optimize='optimal')
+
+    k = project(data[:,:400])*sign[None,:,None,None,None]*sign[None,None,None,:,None]
+    c = project(data[:,400:800])*(.5*sign)[None,None,None,:,None]
+    return k, c, .5*h
+
+
 @lru_cache(maxsize=8)
 def _assemble_blocks(mesh):
     def kernel(out_k,out_c,out_h,bank,groups,fit,slots,rows):
-        # Add the owner-preserving constant and its complementary polynomial
-        # coefficients here. Only the existing nine-term fits are routed.
-        variable = jnp.concatenate((-fit.sum(axis=-1,keepdims=True),fit),axis=-1)
-        pin = jnp.zeros_like(variable[:,:,:1]).at[:,:,0,0].set(1.)
-        coef = jnp.concatenate((pin,variable),axis=2)
-        data = bank[groups]
-        moments = data[:,800:].reshape(-1,2,10)
-        sign = jnp.array([-1.,1.])
-        h = jnp.einsum('gai,gaix->gax',moments,coef)
-        def project(gram):
-            g = gram.reshape(-1,2,10,2,10)
-            return jnp.einsum('gaix,gaibj,gbjy->gaxby',coef,g,coef,optimize='optimal')
-        k = project(data[:,:400])*sign[None,:,None,None,None]*sign[None,None,None,:,None]
-        c = project(data[:,400:800])*(.5*sign)[None,None,None,:,None]
+        k,c,h = _pair_values(bank[groups],fit)
         out_k = out_k.at[slots.ravel()].add(k.ravel(),mode='drop')
         out_c = out_c.at[slots.ravel()].add(c.ravel(),mode='drop')
-        out_h = out_h.at[rows.ravel()].add(.5*h.ravel(),mode='drop')
+        out_h = out_h.at[rows.ravel()].add(h.ravel(),mode='drop')
         return out_k,out_c,out_h
     if mesh is not None:
         kernel = jax.shard_map(kernel,mesh=mesh,in_specs=(P('work'),)*8,
@@ -385,17 +407,21 @@ def _assemble_blocks(mesh):
     return jax.jit(kernel,donate_argnums=(0,1,2))
 
 
-def _project_plane(geometry, ids, table, budget, retained, *, selection=None, plane=None):
-    if not len(ids):
-        return []
+def _interface_moments(geometry, ids, table, budget, retained, selection, plane):
     def moments(view, held):
         def project(owners, resident):
             return _make_bank(view, ids, table, budget, resident, owners=owners)
         if selection is not None and view is not geometry:
             return selection.project(plane, view, ids, held, project)
         return project(None, held)
+    return with_interface(geometry, ids, budget, retained, moments)
+
+
+def _project_plane(geometry, ids, table, budget, retained, *, selection=None, plane=None):
+    if not len(ids):
+        return []
     before = selection.nbytes if selection is not None else 0
-    bank,pairs,keys = with_interface(geometry,ids,budget,retained,moments)
+    bank,pairs,keys = _interface_moments(geometry,ids,table,budget,retained,selection,plane)
     if selection is not None:
         retained += selection.nbytes - before
     planes = np.unique(pairs//table.P)
