@@ -113,14 +113,3 @@ def test_gpu_selection_takes_one_visible_device_per_owner(monkeypatch):
     assert _mms_stages._gpus(jax, 2) == tuple(devices[:2])
     with pytest.raises(ValueError, match="4 owner.*need 4 visible GPU.*JAX sees 3"):
         _mms_stages._gpus(jax, 4)
-
-
-@pytest.mark.parametrize("launch, message", [
-    ("per_owner", "require local launch mode"),
-    ("scheduler", "require local launch mode"),
-])
-def test_run_mms_refuses_unsupported_gpu_layout(tmp_path, monkeypatch, launch, message):
-    initial = (dict(identity=dict(options=dict(owner_count=2))), {})
-    monkeypatch.setattr(driver, "verify_chain", lambda *_: {"owner_inputs": initial})
-    with pytest.raises(ValueError, match=message):
-        driver.run_mms(tmp_path, dict(runtime=RuntimeOptions(), device="gpu", launch_mode=launch))

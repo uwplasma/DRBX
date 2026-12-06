@@ -228,7 +228,7 @@ def _run_owner_mms(case, mms_options, *, stage_threads, controls):
     parts = binding(initial[0])["options"]["owner_count"]
     launch = mms_options.get("launch_mode", "local")
     device = mms_options.get("device", "cpu")
-    validate_mms_device(device, launch)
+    validate_mms_device(device)
     if controls and parts != 1:
         raise ValueError("MMS segment and checkpoint controls require one owner")
     requested = mms_options["runtime"]
@@ -294,7 +294,7 @@ def run_mms(case_dir, mms_options, *, stage_threads=2):
     if launch not in ("local","per_owner","scheduler"):
         raise ValueError("launch_mode must be local, per_owner or scheduler")
     device = mms_options.get("device", "cpu")
-    validate_mms_device(device, launch)
+    validate_mms_device(device)
     limits = any(mms_options.get(key) is not None
                  for key in ("rank_rss_limit_bytes", "run_timeout_seconds"))
     with _case_lock(case):

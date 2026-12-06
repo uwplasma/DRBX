@@ -165,8 +165,11 @@ created from the residual and exterior state for each stage.
 Set `mms.face_record_chunk` to a positive integer to control the number of face
 records evaluated in each scan step of the advance. When omitted, the run uses
 the value stored in the built operators. The override is part of the run receipt
-and checkpoint identity. Set `mms.device = "gpu"` to advance with local launch on
-the first visible GPUs, one per owner. CPU is the default, and build,
+and checkpoint identity. Set `mms.device = "gpu"` to advance on one GPU per
+owner: the first visible GPUs with local launch, and one GPU per rank in the
+ranked modes. A rank takes the GPU its task is bound to, or the GPU at its
+node-local index (`SLURM_LOCALID` under the scheduler, the owner index with
+`per_owner`); a node with more ranks than GPUs is refused. CPU is the default, and build,
 wall data and preparation run on CPU. GPU results agree with CPU results to
 round-off, with last-bit differences expected. Supply a GPU-enabled JAX
 installation matching the installed JAX version. DRBX does not install it.
@@ -190,7 +193,9 @@ By default the launcher reads the index from `SLURM_PROCID`. Set
 to let the collectives library choose.
 
 Run the driver in the batch script body, outside a scheduler step and on
-the host where rank 0 will run. All ranks need to reach that hostname and use
+the host where rank 0 will run. On Slurm GPU nodes, for example,
+`rank_command = ["srun", "-N", "2", "-n", "8", "--ntasks-per-node=4", "--gpu-bind=none"]`
+runs 8 GPU ranks, one per GPU. All ranks need to reach that hostname and use
 the same case path and Python environment. The parent verifies all rank
 outputs before writing the run receipt.
 In either ranked mode, optionally set
