@@ -227,5 +227,5 @@ def run(config, say):
     if result.get("paused"):
         say(f"paused after {result['steps']} steps at t={result['time']:.6g}; run again to resume")
         raise SystemExit(3)
-    stage = "mms_run"
-    say(f"advanced {result['steps']} MMS steps to t={result['time']:.6g} in {case_dir / stage}")
+    run_dir = Path(result["owner_state"]).parent
+    say(f"advanced {result['steps']} MMS steps to t={result['time']:.6g} in {run_dir}")

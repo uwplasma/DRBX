@@ -126,7 +126,7 @@ def test_owner_count_reaches_case_driver(tmp_path, monkeypatch, owner_setting, t
         calls["run"] = options
         calls["run_threads"] = stage_threads
         assert directory == tmp_path / "case"
-        return {"steps": 3, "time": 0.001}
+        return {"steps": 3, "time": 0.001, "owner_state": directory / "mms_run/owners"}
 
     monkeypatch.setattr(case, "build_case", build_case)
     monkeypatch.setattr(case, "run_mms", run_mms)
@@ -213,7 +213,7 @@ def test_deck_forwards_only_configured_run_settings(tmp_path, monkeypatch, setti
 
     def run_mms(directory, options, *, stage_threads, build_options):
         assert {key: options[key] for key in ("face_record_chunk", "device") if key in options} == expected
-        return {"steps": 1, "time": .001}
+        return {"steps": 1, "time": .001, "owner_state": directory / "mms_run/owners"}
 
     monkeypatch.setattr(case, "run_mms", run_mms)
     nodal_deck.run(config, lambda _: None)
@@ -243,7 +243,11 @@ def test_deck_forwards_ampere_solve_settings(tmp_path, monkeypatch):
     publication.touch()
     monkeypatch.setattr(nodal_deck, "_check_publication", lambda *_: None)
     seen = {}
-    monkeypatch.setattr(case, "run_mms", lambda _, options, **__: seen.update(options) or {"steps": 1, "time": .001})
+    def run_mms(directory, options, **kwargs):
+        seen.update(options)
+        return {"steps": 1, "time": .001, "owner_state": directory / "mms_run/owners"}
+
+    monkeypatch.setattr(case, "run_mms", run_mms)
     nodal_deck.run(config, lambda _: None)
     assert (seen["ampere_preconditioner"], seen["ampere_rtol"]) == ("plane", 1e-12)
 
