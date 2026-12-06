@@ -102,19 +102,19 @@ momentum = jnp.zeros(geometry.shape)
 dz = float(geometry.spacing.dz[0, 0, 0])
 dt = CFL * dz / (SOUND_SPEED + 1.0)  # fastest wave is |v| + c_s <= 2 c_s near the targets
 
-print("== Open-field-line SOL flux tube: setup ==")
-print(f"   grid: nx,ny,nz = {SHAPE},  L_parallel = {PARALLEL_LENGTH} (dz = {dz:.3f})")
-print(f"   dt = {dt:.4e} (CFL {CFL}),  {STEPS} RK4 steps = {STEPS * dt:.1f} sound times")
+print("== Open-field-line SOL flux tube: setup ==", flush=True)
+print(f"   grid: nx,ny,nz = {SHAPE},  L_parallel = {PARALLEL_LENGTH} (dz = {dz:.3f})", flush=True)
+print(f"   dt = {dt:.4e} (CFL {CFL}),  {STEPS} RK4 steps = {STEPS * dt:.1f} sound times", flush=True)
 print(f"   source: peak {SOURCE_AMPLITUDE}, width {SOURCE_WIDTH}, "
-      f"total {float(jnp.sum(source) * dz):.4f} particles / unit time")
-print(f"   Bohm sheath at both targets (|v| >= c_s = {SOUND_SPEED})")
+      f"total {float(jnp.sum(source) * dz):.4f} particles / unit time", flush=True)
+print(f"   Bohm sheath at both targets (|v| >= c_s = {SOUND_SPEED})", flush=True)
 
 # ----------------------------------------------------------------------------
 # Run loop: relax to steady state in chunks, printing the two-point diagnostics.
 # The steady-state residual is max |dn/dt| over the domain -- it should fall
 # toward zero as source input balances sheath loss.
 # ----------------------------------------------------------------------------
-print("== Relaxation to the two-point steady state ==")
+print("== Relaxation to the two-point steady state ==", flush=True)
 for start in range(0, STEPS, REPORT_EVERY):
     chunk = min(REPORT_EVERY, STEPS - start)
     previous_density = density
@@ -128,16 +128,16 @@ for start in range(0, STEPS, REPORT_EVERY):
     print(f"   step {start + chunk:6d}/{STEPS}:  Mach(targets) = "
           f"{mach_line[0]:+.4f} / {mach_line[-1]:+.4f},  "
           f"n_target/n_up = {n_line[-1] / upstream_density:.4f},  "
-          f"max|dn/dt| = {residual:.2e}")
+          f"max|dn/dt| = {residual:.2e}", flush=True)
 
 z = np.asarray(geometry.grid.z.centers)
 n = np.asarray(density)[0, 0, :]
 mach = (np.asarray(momentum)[0, 0, :] / n) / SOUND_SPEED
 upstream = n[len(n) // 2]
-print("== Two-point steady state reached ==")
+print("== Two-point steady state reached ==", flush=True)
 print(f"   last-cell-centre Mach = {mach[0]:+.4f}, {mach[-1]:+.4f}; the Bohm condition acts on the target face, "
-      f"where |v| = max(|v_cell|, c_s) = {max(abs(mach[0]), 1.0):.4f} c_s")
-print(f"   n_target / n_upstream = {n[-1] / upstream:.4f} (two-point prediction: 0.5)")
+      f"where |v| = max(|v_cell|, c_s) = {max(abs(mach[0]), 1.0):.4f} c_s", flush=True)
+print(f"   n_target / n_upstream = {n[-1] / upstream:.4f} (two-point prediction: 0.5)", flush=True)
 
 # ----------------------------------------------------------------------------
 # Sheath / recycling target diagnostics on the relaxed state.
@@ -149,13 +149,13 @@ ti = jnp.full(geometry.shape, TI)
 sheath = compute_fci_sheath_recycling(
     density, te, ti, geometry.maps, recycling_fraction=RECYCLING_FRACTION
 )
-print(f"== Target sheath accounting (recycling fraction {RECYCLING_FRACTION}) ==")
-print(f"   total target ion loss      = {float(sheath.total_ion_particle_loss):.4f} (particles / unit time)")
+print(f"== Target sheath accounting (recycling fraction {RECYCLING_FRACTION}) ==", flush=True)
+print(f"   total target ion loss      = {float(sheath.total_ion_particle_loss):.4f} (particles / unit time)", flush=True)
 print(f"   total recycled neutrals    = {float(sheath.total_recycled_particle_source):.4f} "
-      f"(= {RECYCLING_FRACTION} x ion loss)")
-print(f"   total target heat load     = {float(sheath.total_target_heat_load):.4f} (normalized power)")
-print(f"   particle recycling residual = {float(sheath.particle_recycling_residual):.2e} (identity, ~0)")
-print(f"   current balance residual    = {float(sheath.current_balance_residual):.2e} (identity, ~0)")
+      f"(= {RECYCLING_FRACTION} x ion loss)", flush=True)
+print(f"   total target heat load     = {float(sheath.total_target_heat_load):.4f} (normalized power)", flush=True)
+print(f"   particle recycling residual = {float(sheath.particle_recycling_residual):.2e} (identity, ~0)", flush=True)
+print(f"   current balance residual    = {float(sheath.current_balance_residual):.2e} (identity, ~0)", flush=True)
 
 # ----------------------------------------------------------------------------
 # Save the JSON summary and the two-panel figure.
@@ -172,7 +172,7 @@ summary = {
     "current_balance_residual": float(sheath.current_balance_residual),
 }
 (OUTPUT_DIR / "summary.json").write_text(json.dumps(summary, indent=2))
-print(f"wrote {OUTPUT_DIR / 'summary.json'}")
+print(f"wrote {OUTPUT_DIR / 'summary.json'}", flush=True)
 
 fig, axes = plt.subplots(1, 2, figsize=(12.5, 4.8))
 ax = axes[0]
@@ -201,5 +201,5 @@ fig.suptitle("Open-field-line SOL flux tube: parallel transport to sheath-bounde
 fig.tight_layout()
 fig.savefig(OUTPUT_DIR / "open_sol_flux_tube.png", dpi=180)
 plt.close(fig)
-print(f"wrote {OUTPUT_DIR / 'open_sol_flux_tube.png'}")
-print(f"[time] total wall-clock {time.perf_counter() - _T0:.1f} s")
+print(f"wrote {OUTPUT_DIR / 'open_sol_flux_tube.png'}", flush=True)
+print(f"[time] total wall-clock {time.perf_counter() - _T0:.1f} s", flush=True)

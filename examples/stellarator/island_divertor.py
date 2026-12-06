@@ -151,13 +151,13 @@ def connection_length_map(nx=CONNECTION_NX, ntheta=CONNECTION_NTHETA,
 
 # ------------------------- Magnetic topology views --------------------------
 OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
-print("[topology] tracing Poincare section...")
+print("[topology] tracing Poincare section...", flush=True)
 sections = poincare_section()
-print("[topology] computing connection-length map...")
+print("[topology] computing connection-length map...", flush=True)
 x_map, theta_map, transits, is_open = connection_length_map()
 
 # ------------------ Turbulence: closed reference vs divertor ----------------
-print("[geometry] building island-divertor geometries (closed reference + traced masks)...")
+print("[geometry] building island-divertor geometries (closed reference + traced masks)...", flush=True)
 closed_geometry = build_island_divertor_geometry(SHAPE, field=FIELD)
 open_geometry = build_island_divertor_geometry(SHAPE, field=FIELD, open_field_line_masks=True,
                                                mask_max_transits=MASK_MAX_TRANSITS)
@@ -166,7 +166,7 @@ runs = {}
 for name, geometry, use_sheath in (("closed", closed_geometry, False),
                                    ("open", open_geometry, True)):
     # Four-field model parameters and the operator scaffold, built explicitly.
-    print(f"[run:{name}] building four-field operator scaffold (stencils, curvature, phi solver)...")
+    print(f"[run:{name}] building four-field operator scaffold (stencils, curvature, phi solver)...", flush=True)
     parameters = Fci4FieldBlobParameters(rho_star=RHO_STAR, phi_inversion_tol=PHI_TOL,
                                          phi_inversion_maxiter=PHI_MAXITER,
                                          phi_inversion_restart=PHI_RESTART)
@@ -208,7 +208,7 @@ for name, geometry, use_sheath in (("closed", closed_geometry, False),
     # The stepping loop: classic RK4 on the four-field RHS (phi guess carried
     # between steps), then -- on the open geometry -- the explicit Bohm sheath
     # density sink on the emergent open-endpoint cells.
-    print(f"[run:{name}] stepping {STEPS} RK4 steps, dt={DT:g} (first step compiles)...")
+    print(f"[run:{name}] stepping {STEPS} RK4 steps, dt={DT:g} (first step compiles)...", flush=True)
     phi_guess = None
     for step_index in range(1, STEPS + 1):
         state, phi_guess = four_field_rk4_step(
@@ -232,7 +232,7 @@ for name, geometry, use_sheath in (("closed", closed_geometry, False),
         progress = f"[run:{name}] step {step_index:3d}/{STEPS}  t={step_index * DT:.4f}  field energy={energy:.4e}"
         if use_sheath:
             progress += f"  sheath loss={sheath_loss:.4e}"
-        print(progress)
+        print(progress, flush=True)
 
         times.append(step_index * DT)
         content.append(float(np.sum(np.asarray(state.density, dtype=np.float64) * jacobian)))
@@ -248,7 +248,7 @@ closed_times, closed_content, _closed_flux = runs["closed"]
 open_times, open_content, open_flux = runs["open"]
 
 # ------------------------------- Figure -------------------------------------
-print("[figure] rendering the three-panel island-divertor figure...")
+print("[figure] rendering the three-panel island-divertor figure...", flush=True)
 plt.rcParams.update({"font.size": 10})
 fig = plt.figure(figsize=(9.0, 6.6))
 gs = fig.add_gridspec(2, 2, height_ratios=[1.0, 0.85])
@@ -299,5 +299,5 @@ Image.open(buffer).convert("RGB").quantize(128, dither=Image.Dither.NONE).save(O
     "open_content_change": float(open_content[-1] - open_content[0]),
     "final_divertor_flux": float(open_flux[-1]),
 }, indent=2))
-print(f"[done] wrote {OUTPUT_DIR / 'island_divertor.png'} and summary.json")
-print(f"[time] total wall-clock {time.perf_counter() - _T0:.1f} s")
+print(f"[done] wrote {OUTPUT_DIR / 'island_divertor.png'} and summary.json", flush=True)
+print(f"[time] total wall-clock {time.perf_counter() - _T0:.1f} s", flush=True)

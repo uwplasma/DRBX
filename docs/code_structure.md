@@ -43,7 +43,7 @@ The command-line entry points are `src/drbx/cli.py` and
 The native solver families are:
 
 - `hasegawa_wakatani.py`
-  the JAX-native 2-D Hasegawa-Wakatani drift-wave turbulence flagship, with
+  the JAX-native 2-D Hasegawa-Wakatani drift-wave turbulence model, with
   differentiable inverse design
 - the FCI stack:
   `fci_operators.py` (parallel/perpendicular gradient and Laplacian stencils on
@@ -78,7 +78,7 @@ split cleanly on disk:
 
 The project planning notes keep the code focused on
 the accuracy-tested core: the compact native deck models, the Hasegawa-Wakatani
-flagship, the FCI operator stack on tokamak and non-axisymmetric geometry, the
+model, the FCI operator stack on tokamak and non-axisymmetric geometry, the
 linear dispersion solver, and the imported-geometry adapters. New physics is
 added by reusing the shared operator, mesh/metric, and geometry layers rather
 than by adding standalone solver paths, and each new branch is expected to land

@@ -38,7 +38,7 @@ for beta in BETAS:
     k_de = KX / np.sqrt(beta * MU)
     _, measured = measured_frequency(KX, 0.0, KZ, beta, MU, 0.0, None, SHEAR_SHAPE)
     shear.append((k_de, measured / (KZ / np.sqrt(beta))))
-    print(f"shear-Alfven k_perp d_e = {k_de:.2f}: measured / (kz vA) = {shear[-1][1]:.4f}, theory {1 / np.sqrt(1 + k_de**2):.4f}")
+    print(f"shear-Alfven k_perp d_e = {k_de:.2f}: measured / (kz vA) = {shear[-1][1]:.4f}, theory {1 / np.sqrt(1 + k_de**2):.4f}", flush=True)
 
 drift = []
 for kz in DRIFT_KZ:
@@ -46,7 +46,7 @@ for kz in DRIFT_KZ:
     analytic, measured = measured_frequency(*args, DRIFT_SHAPE)
     electrostatic = (1j * np.linalg.eigvals(dispersion_matrix(*args[:3], 1e-8, *args[4:]))).real.max()
     drift.append((kz, analytic, measured, electrostatic))
-    print(f"drift-Alfven kz = {kz}: analytic {analytic:.4f}, measured {measured:.4f}, electrostatic limit {electrostatic:.4f}")
+    print(f"drift-Alfven kz = {kz}: analytic {analytic:.4f}, measured {measured:.4f}, electrostatic limit {electrostatic:.4f}", flush=True)
 
 fig, (left, right) = plt.subplots(1, 2, figsize=(9.5, 3.8), constrained_layout=True)
 x = np.linspace(0.05, 1.6, 200)
@@ -64,4 +64,4 @@ right.set(xlabel=r"$k_\parallel$", ylabel=r"$\omega$", title=r"drift-Alfven wave
 right.legend(frameon=False)
 OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
 fig.savefig(OUTPUT_DIR / "alfven_dispersion.png", dpi=110)
-print(f"wrote {OUTPUT_DIR / 'alfven_dispersion.png'}")
+print(f"wrote {OUTPUT_DIR / 'alfven_dispersion.png'}", flush=True)

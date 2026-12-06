@@ -1,6 +1,6 @@
 # Differentiable FCI on a non-axisymmetric flux tube (stellarator)
 
-The stellarator-side Phase 6 flagship shows the paper's two core claims -- the
+The stellarator-side Phase 6 example demonstrates the paper's two core claims -- the
 flux-coordinate-independent (FCI) discretization *and* end-to-end
 differentiability -- on a non-axisymmetric flux-tube geometry, using the reduced
 drift-reduced two-field FCI model (`drbx.native.fci_2_field_rhs`):

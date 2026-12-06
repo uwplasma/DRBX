@@ -5,7 +5,7 @@ This page states the governing equations of every model that ships in
 unknowns, the normalization, the boundary conditions, the module that
 implements each equation set, and the tests that gate it. The equations below
 are transcribed from the module docstrings and RHS assembly code, not from a
-separate derivation — if this page and the code ever disagree, the code wins
+separate derivation, if this page and the code ever disagree, the code wins
 and this page should be fixed.
 
 For the numerical methods used to *solve* these systems (GMRES, multigrid,
@@ -14,8 +14,8 @@ tridiagonal solves, spectral inversion, RK4, sharding), see
 
 ## Hasegawa-Wakatani drift-wave turbulence
 
-**Module:** [`native/hasegawa_wakatani.py`](../src/drbx/native/hasegawa_wakatani.py) —
-the closed-field-line (periodic flux-tube) turbulence flagship.
+**Module:** [`native/hasegawa_wakatani.py`](../src/drbx/native/hasegawa_wakatani.py),
+the closed-field-line (periodic flux-tube) turbulence model.
 
 Two fields in the perpendicular plane, the vorticity \(\zeta\) and the density
 fluctuation \(n\):
@@ -46,7 +46,7 @@ scale it lets a fixed-step run reach a statistically steady saturated state.
   2/3-rule dealiasing of the bracket.
 - **Discretization:** dealiased pseudo-spectral RHS, classical RK4 stepping
   (`hw_step` / `hw_run`), all pure JAX (`jit`/`grad`/`vmap`).
-- **Gates:** `tests/test_hasegawa_wakatani.py` — single-mode growth reproduces
+- **Gates:** `tests/test_hasegawa_wakatani.py`, single-mode growth reproduces
   the `resistive_drift_wave_operator` eigenvalue (benchmark B2) to machine
   precision, ideal-invariant conservation, outward-transport sign, and a
   finite-difference-verified gradient of the final fluctuation energy with
@@ -57,7 +57,7 @@ scale it lets a fixed-step run reach a statistically steady saturated state.
 
 ## FCI 2-field reduced model
 
-**Module:** [`native/fci_2_field_rhs.py`](../src/drbx/native/fci_2_field_rhs.py) —
+**Module:** [`native/fci_2_field_rhs.py`](../src/drbx/native/fci_2_field_rhs.py),
 the smallest 3-D model on the flux-coordinate-independent (FCI) operator
 stack; also the model used by the multi-device `shard_map` lane.
 
@@ -96,7 +96,7 @@ field-aligned gradient \(b^i \partial_i\) (`grad_parallel_op_direct`).
 
 ## FCI 4-field interchange model
 
-**Module:** [`native/fci_4_field_rhs.py`](../src/drbx/native/fci_4_field_rhs.py) —
+**Module:** [`native/fci_4_field_rhs.py`](../src/drbx/native/fci_4_field_rhs.py),
 density, vorticity, and both parallel velocities, with the potential obtained
 by inverting the perpendicular Laplacian every RK4 stage.
 
@@ -220,7 +220,7 @@ identities.
 
 ## hermes-3 neutral system: recycling and detachment
 
-**Package:** [`native/neutrals/`](../src/drbx/native/neutrals) — a
+**Package:** [`native/neutrals/`](../src/drbx/native/neutrals), a
 self-contained, pure-JAX implementation of the hermes-3 hydrogenic
 plasma–neutral closure.
 
@@ -255,7 +255,7 @@ couples the plasma (ion density, parallel momentum on a *prescribed*
 hot-upstream/cold-target temperature profile) to a recycled neutral density:
 
 - neutrals recycled from the Bohm target flux (fraction \(R\)),
-- neutral parallel diffusion solved **implicitly** (solvax tridiagonal solve —
+- neutral parallel diffusion solved **implicitly** (solvax tridiagonal solve,
   unconditionally stable),
 - ionization/recombination applied as an operator-split, per-cell implicit
   update (stable against the stiff ionization source),
@@ -290,7 +290,7 @@ ledgers, grid convergence and gradient checks.
 - **Unknowns:** \(n_i\), \(m_i = A\, n_i v\), \(n_n\) (recycling model);
   \(N, NV, P, N_n, N_nV_n, P_n\) plus the source amplitude (detachment model,
   SD1D normalisation).
-- **Normalization:** hermes-3 units — density\(/N_{\mathrm{norm}}\),
+- **Normalization:** hermes-3 units, density\(/N_{\mathrm{norm}}\),
   temperature\(/T_{\mathrm{norm}}\) (eV), velocity over the reference sound
   speed; the atomic rates use physical units internally
   (`PlasmaNormalization`).
@@ -314,7 +314,7 @@ diffusion), with conservation gated in `tests/test_fci_neutrals_3d.py`.
 
 ## The linearized-DRB engine
 
-**Package:** [`src/drbx/linear/`](../src/drbx/linear) — growth rates
+**Package:** [`src/drbx/linear/`](../src/drbx/linear), growth rates
 and frequencies of the drift-reduced Braginskii family.
 
 Linearizing any model about an equilibrium \(u_0\),

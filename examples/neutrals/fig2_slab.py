@@ -29,7 +29,7 @@ def save(fig, name):
     fig.savefig(p, facecolor="white")
     im = Image.open(p).convert("RGB").quantize(colors=256, method=Image.Quantize.MEDIANCUT, dither=Image.Dither.NONE)
     im.save(p, optimize=True)
-    print(name, p.stat().st_size // 1024, "KB", Image.open(p).size)
+    print(name, p.stat().st_size // 1024, "KB", Image.open(p).size, flush=True)
 
 import numpy as np
 import jax, jax.numpy as jnp
@@ -61,7 +61,7 @@ def slab(Te_v, steps=121):
 
 runs = [slab(t) for t in (0.12, 0.03, 0.05, 0.08, 0.2, 0.35, 0.6, 1.0, 2.0)]
 d = dict(te=np.array([0.12, 0.03, 0.05, 0.08, 0.2, 0.35, 0.6, 1.0, 2.0]), **{k: np.array([r[k] for r in runs]) for k in runs[0]})
-for i, t in enumerate(d["te"]): print(f"Te={t}: Kn={d['kn'][i]:.3f} ratio={d['ratio'][i]:.4f}")
+for i, t in enumerate(d["te"]): print(f"Te={t}: Kn={d['kn'][i]:.3f} ratio={d['ratio'][i]:.4f}", flush=True)
 
 keep = d["te"] > 0.04
 i0 = int(np.where(d["te"] == 0.12)[0][0])

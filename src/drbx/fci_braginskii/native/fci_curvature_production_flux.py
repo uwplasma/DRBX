@@ -1,10 +1,10 @@
-"""Production-ready local curvature characteristic flux primitives.
+"""Local curvature characteristic flux primitives.
 
 This module intentionally contains no geometry or RHS wiring.  It provides the
 small, pure-JAX pieces used by the owner-face production curvature operator:
 
 * the strict DAE-reduced four-field curvature symbol;
-* a robust characteristic absolute action;
+* a characteristic absolute action with root recovery;
 * a canonical-face live characteristic fluctuation;
 * first- and third-order face reconstruction with explicit fallback metadata.
 
@@ -159,7 +159,7 @@ def curvature_characteristic_absolute_action(
     max_condition: float = 1.0e8,
     return_fallback: bool = False,
 ) -> Array | tuple[Array, Array]:
-    """Apply the robust characteristic absolute matrix to one/batched vectors."""
+    """Apply the characteristic absolute matrix with root recovery to one/batched vectors."""
 
     matrix = jnp.asarray(matrix, dtype=jnp.float64)
     vector = _require_state(vector, "vector")
@@ -184,7 +184,7 @@ def curvature_characteristic_absolute_matrix(
     matrix: Array,
     **kwargs,
 ) -> Array:
-    """Materialize the robust absolute action as a matrix (diagnostic helper)."""
+    """Materialize the characteristic absolute action as a matrix (diagnostic helper)."""
 
     matrix = jnp.asarray(matrix, dtype=jnp.float64)
     eye = jnp.broadcast_to(jnp.eye(STATE_SIZE, dtype=jnp.float64), matrix.shape)
@@ -196,7 +196,7 @@ def curvature_characteristic_absolute_matrix(
 
 
 def curvature_characteristic_metric(matrix: Array, **kwargs) -> Array:
-    """Return ``H=sum(P_j.T P_j)`` or identity on the robust fallback path."""
+    """Return ``H=sum(P_j.T P_j)`` or identity when the fallback applies."""
 
     matrix = jnp.asarray(matrix, dtype=jnp.float64)
     frozen = jax.lax.stop_gradient(matrix)

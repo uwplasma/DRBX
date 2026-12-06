@@ -32,7 +32,7 @@ def save(fig, name):
     fig.savefig(p, facecolor="white")
     im = Image.open(p).convert("RGB").quantize(colors=256, method=Image.Quantize.MEDIANCUT, dither=Image.Dither.NONE)
     im.save(p, optimize=True)
-    print(name, p.stat().st_size // 1024, "KB", Image.open(p).size)
+    print(name, p.stat().st_size // 1024, "KB", Image.open(p).size, flush=True)
 
 import re, numpy as np
 
@@ -79,7 +79,7 @@ vals = {}
 for key, (w, s, run) in R.items():
     t, tot, loss = totals(w, run)
     vals[key] = [run[-1, 1], abs(run[-1, 2]), abs(run[-1, 3]), abs(tot[-1])]
-    print(key, "particle closure", run[-1, 1], "W_e", run[-1, 2], "W_i", run[-1, 3], "total", tot[-1], "wall energy loss", loss[-1], "total/loss %", 100 * tot[-1] / loss[-1])
+    print(key, "particle closure", run[-1, 1], "W_e", run[-1, 2], "W_i", run[-1, 3], "total", tot[-1], "wall energy loss", loss[-1], "total/loss %", 100 * tot[-1] / loss[-1], flush=True)
 np.savez(DATA / "fig3_values.npz", **{k: np.array(v) for k, v in vals.items()})
 # energies in absolute normalised units, particles in fraction of wall loss -> two groups on separate axes
 x = np.arange(3); wd = 0.38

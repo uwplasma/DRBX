@@ -213,7 +213,7 @@ def build_rotating_ellipse_geometry(
 
     if limiter_radius is not None:
         # Toroidal limiter at the zeta = 0 plane: scrape-off-layer field lines
-        # (x > limiter_radius) strike it — forward traces exit on the last
+        # (x > limiter_radius) strike it, forward traces exit on the last
         # toroidal plane, backward traces on the first. The core stays closed.
         sol_mask = grid.x.centers > float(limiter_radius)
         forward_boundary = jnp.asarray(map_fields["forward_boundary"], dtype=bool)

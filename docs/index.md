@@ -40,7 +40,7 @@ drbx inspect examples/inputs/restartable_diffusion.toml
 drbx run examples/inputs/restartable_diffusion.toml --verbose
 ```
 
-Run the flagship examples (each is a flat, self-documenting script:
+Run the examples (each is a flat, self-documenting script:
 imports, a PARAMETERS block, explicit setup, a run loop with progress prints,
 then plotting):
 
@@ -79,12 +79,12 @@ The current release includes:
 | --- | --- |
 | Native runtime | TOML decks, CLI runs, restart artifacts, structured progress logs, and Python drivers |
 | 1D and compact reduced-fluid models | restartable diffusion, manufactured-solution convergence, electrostatic vorticity |
-| Drift-wave turbulence | JAX-native Hasegawa-Wakatani flagship with differentiable inverse design |
+| Drift-wave turbulence | JAX-native Hasegawa-Wakatani model with differentiable inverse design |
 | Linear stability | drift-wave, shear-Alfven, and interchange dispersion solver plus the general Jacobian engine |
 | Open-field-line SOL | open slab flux tube with Bohm sheath targets, two-point steady state, sheath/recycling closure |
 | Neutrals and detachment | hermes-3 AMJUEL atomic rates (packaged), recycling SOL, SD1D-matched 1D plasma-neutral model (13.6 eV scan reproduced to 0.35%), implicit-derivative target-temperature control |
 | 3D stellarator workflows | rotating-ellipse and island-divertor geometry, FCI 2-field/4-field/DRB models, closed vs limiter-open turbulence, imported ESSOS coil / VMEC / VMEX geometry |
-| Differentiability | `jax.grad` through every model — sensitivity, uncertainty, inverse design, detachment control |
+| Differentiability | `jax.grad` through every model, sensitivity, uncertainty, inverse design, detachment control |
 | Parallelism | multi-device `shard_map` FCI stepping with halo exchange, bit-exact vs single device |
 | Validation | manufactured-solution convergence, geometry and operator campaigns, and publication-ready plots |
 

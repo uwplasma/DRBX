@@ -2,13 +2,13 @@
 
 The four-field interchange model (density, vorticity, ion/electron parallel
 velocity) runs turbulence-type dynamics on the genuinely non-axisymmetric
-rotating-ellipse stellarator, on **closed** field lines and — with a toroidal
-limiter — on **open** ones. A random-phase multi-mode density seed (no initial
+rotating-ellipse stellarator, on **closed** field lines and, with a toroidal
+limiter, on **open** ones. A random-phase multi-mode density seed (no initial
 vorticity or flow) is amplified by the curvature drive into interchange
 dynamics that differ plane-by-plane because the flux surfaces rotate with the
 toroidal angle.
 
-In three dimensions — the cutaway torus colored by the evolving density
+In three dimensions, the cutaway torus colored by the evolving density
 fluctuation, and the field-line topology (closed core in blue, open
 scrape-off-layer lines ending on the limiter in red):
 
@@ -23,9 +23,9 @@ scrape-off-layer lines ending on the limiter in red):
 ## Open field lines: the limiter
 
 `build_rotating_ellipse_geometry(..., limiter_radius=r)` opens every field line
-with `x > r` on a toroidal limiter at the `zeta = 0` plane — their forward
+with `x > r` on a toroidal limiter at the `zeta = 0` plane, their forward
 field-line maps exit on the last toroidal plane and their backward maps on the
-first — while `x <= r` remains a closed core. The FCI endpoint masks then mark
+first, while `x <= r` remains a closed core. The FCI endpoint masks then mark
 exactly the scrape-off-layer surfaces, and the Bohm sheath closure
 (`compute_fci_sheath_recycling`) drains them at `n c_s` each step. The summary
 figure of the demo shows the consequence: with the same seed, the open run
@@ -43,7 +43,7 @@ pins, at reduced resolution:
 - the closed run stays finite and positive and the curvature drive generates
   interchange vorticity from the pure-density multi-mode seed; and
 - the open run has positive Bohm limiter flux and drains particle content
-  faster than the closed run with the same seed — the open-field-line channel
+  faster than the closed run with the same seed, the open-field-line channel
   isolated by construction.
 
 The shared driver lives in
@@ -63,7 +63,7 @@ surfaces, each opened by a resonant radial perturbation. The overlapping chains
 make the edge stochastic, and the open scrape-off layer **emerges from the
 field itself**: multi-transit field-line tracing
 (`island_divertor_connection_length`, pure JAX) marks a cell open when its line
-reaches the wall within a finite connection length — closed core, island
+reaches the wall within a finite connection length, closed core, island
 chains, stochastic SOL.
 
 ![Island divertor](media/island_divertor.png)
@@ -82,7 +82,7 @@ pytest -q tests/test_island_divertor.py
 ## Honest scope
 
 These are short, bounded, seeded runs showing turbulence-type interchange
-dynamics on non-axisymmetric closed and open field lines — not statistically
+dynamics on non-axisymmetric closed and open field lines, not statistically
 saturated stellarator turbulence, which needs longer implicit-stepped runs.
 
 ## Reproduce

@@ -55,10 +55,13 @@ from drbx.native import Fci2FieldRhsParameters, make_sharded_2field_step
 from tests.fci_sharded_2field_case import build_case_geometry, build_initial_state
 r = json.loads(REQUEST); n = r["device_count"]
 assert len(jax.devices()) >= n, f"requested {n} devices, JAX sees {len(jax.devices())}"
+print(f"{jax.default_backend()} worker {n} device(s): build geometry", file=sys.stderr, flush=True)
 geometry = build_case_geometry(tuple(r["grid"]))
 state = build_initial_state(geometry)
 step, _ = make_sharded_2field_step(geometry, tuple(r["shards"]), Fci2FieldRhsParameters(rho_star=1.0), None, dt=r["dt"])
+print(f"Worker {n} device(s): compile RK4", file=sys.stderr, flush=True)
 state = step(state); jax.block_until_ready(state.density)   # warmup / compile
+print(f"Worker {n} device(s): advance {r['steps']} timed steps", file=sys.stderr, flush=True)
 start = time.perf_counter()
 for _ in range(r["steps"]):
     state = step(state)
@@ -68,7 +71,7 @@ elapsed = time.perf_counter() - start
 checksum = float(np.abs(np.asarray(jax.device_get(state.density))).sum()
                  + np.abs(np.asarray(jax.device_get(state.v_parallel))).sum())
 print(json.dumps({"device_count": n, "shard_counts": r["shards"], "steps": r["steps"],
-                  "seconds_per_step": elapsed / r["steps"], "checksum": checksum}))
+                  "seconds_per_step": elapsed / r["steps"], "checksum": checksum}), flush=True)
 """
 
 
@@ -89,21 +92,21 @@ def launch_worker(n):
         env.pop("JAX_PLATFORMS", None)
     else:
         env["JAX_PLATFORMS"] = PLATFORM
-    done = subprocess.run(command, cwd=REPO_ROOT, capture_output=True, text=True, env=env)
+    done = subprocess.run(command, cwd=REPO_ROOT, stdout=subprocess.PIPE, text=True, env=env)
     lines = [line for line in done.stdout.splitlines() if line.startswith("{")]
     if done.returncode != 0 or not lines:
-        raise RuntimeError(f"worker for {n} devices failed:\n{done.stdout[-2000:]}\n{done.stderr[-4000:]}")
+        raise RuntimeError(f"worker for {n} devices failed:\n{done.stdout[-2000:]}")
     return json.loads(lines[-1])
 
 
 # --- sweep device counts --------------------------------------------------------------
 wall_start = time.perf_counter()
-print(f"FCI two-field sharded RK4 strong scaling: grid {GRID}, {STEPS} steps, dt {DT}, platform {PLATFORM}")
+print(f"FCI two-field sharded RK4 strong scaling: grid {GRID}, {STEPS} steps, dt {DT}, platform {PLATFORM}", flush=True)
 results = []
 for n in DEVICE_COUNTS:
     layout = SHARD_LAYOUTS.get(n)
     if layout is None or any(size % count for size, count in zip(GRID, layout)):
-        print(f"skipping {n} devices: no layout, or grid {GRID} not divisible by layout {layout}")
+        print(f"skipping {n} devices: no layout, or grid {GRID} not divisible by layout {layout}", flush=True)
         continue
     print(f"running worker with {n} device(s), layout {layout}...", flush=True)
     t0 = time.perf_counter()
@@ -117,7 +120,7 @@ reference = float(results[0]["checksum"])
 for entry in results:
     if abs(float(entry["checksum"]) - reference) > CHECKSUM_RTOL * max(1.0, abs(reference)):
         raise RuntimeError(f"checksum mismatch for {entry['device_count']} devices: {entry['checksum']!r} vs {reference!r}")
-print(f"all checksums agree to {CHECKSUM_RTOL:.1e} (reference {reference:.12e})")
+print(f"all checksums agree to {CHECKSUM_RTOL:.1e} (reference {reference:.12e})", flush=True)
 
 # --- save JSON and plot ---------------------------------------------------------------
 OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
@@ -141,6 +144,6 @@ fig.tight_layout()
 plot_path = OUTPUT_DIR / f"scaling_{PLATFORM}.png"
 fig.savefig(plot_path, dpi=100)
 plt.close(fig)
-print(f"wrote {scaling_path}")
-print(f"wrote {plot_path}")
-print(f"parallel efficiency at {devices[-1]} devices: {efficiency:.1%}; total wall {time.perf_counter() - wall_start:.1f} s")
+print(f"wrote {scaling_path}", flush=True)
+print(f"wrote {plot_path}", flush=True)
+print(f"parallel efficiency at {devices[-1]} devices: {efficiency:.1%}; total wall {time.perf_counter() - wall_start:.1f} s", flush=True)

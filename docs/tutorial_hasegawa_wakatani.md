@@ -1,7 +1,7 @@
 # Tutorial: From Zero to a Turbulence Movie (and a Gradient Through It)
 
-This tutorial walks through the closed-field-line turbulence flagship —
-the Hasegawa-Wakatani drift-wave model — from an empty Python file to a
+This tutorial walks through the closed-field-line turbulence model,
+the Hasegawa-Wakatani drift-wave model, from an empty Python file to a
 saturating turbulence run with a movie, and then differentiates *through* the
 whole nonlinear run. It follows
 [`examples/tokamak/drift_wave_turbulence.py`](../examples/tokamak/drift_wave_turbulence.py)
@@ -35,7 +35,7 @@ from drbx.native.hasegawa_wakatani import (
 
 `jax_enable_x64` must be set **before** any array is created: JAX defaults to
 float32, and the turbulence benchmarks (like all `drbx` validation gates)
-are run in float64. Everything the model needs is five names from one module —
+are run in float64. Everything the model needs is five names from one module,
 there is no solver object or input file to configure.
 
 ## 2. Parameters, and why these values
@@ -73,7 +73,7 @@ SEED = 0
   reaching deep saturation needs CFL-adaptive stepping.
 - **Blocks**: `hw_run` advances `STEPS_PER_BLOCK` jitted RK4 steps at a time;
   between blocks we come back to Python to record diagnostics and a movie
-  frame. This is the standard `drbx` pattern — hot loop on device,
+  frame. This is the standard `drbx` pattern, hot loop on device,
   diagnostics at the block boundary.
 
 ## 3. Grid, parameters, and the noise seed
@@ -93,7 +93,7 @@ density = jnp.array(seed.copy())
 The state lives in **Fourier space**: `zeta` and `density` are the complex
 spectral coefficients \(\hat\zeta_k, \hat n_k\). The initial condition is
 small white noise (amplitude \(10^{-2}\)) so the linear instability selects
-its own fastest-growing mode — nothing about the answer is put in by hand.
+its own fastest-growing mode, nothing about the answer is put in by hand.
 Zeroing the `[0, 0]` component removes the mean, which is unconstrained by
 the periodic dynamics.
 
@@ -110,15 +110,15 @@ for block in range(BLOCKS):
 
 Three diagnostics per block:
 
-- **fluctuation energy** \(E = \sum_k k^2|\hat\phi_k|^2 + |\hat n_k|^2\) —
+- **fluctuation energy** \(E = \sum_k k^2|\hat\phi_k|^2 + |\hat n_k|^2\),
   exponential growth during the linear phase (the slope is the B2-verified
   growth rate), then rollover at nonlinear saturation;
-- **particle flux** \(\langle n v_x\rangle\) — the physical payoff: positive
+- **particle flux** \(\langle n v_x\rangle\), the physical payoff: positive
   means density is transported outward, down the background gradient;
 - a real-space **vorticity frame** for the movie (`ifft2` back to the grid).
 
 The example then encodes the frames as a palette-compressed GIF
-(`_write_vorticity_gif`, plain Pillow — no external tools) and writes a
+(`_write_vorticity_gif`, plain Pillow, no external tools) and writes a
 three-panel PNG: final vorticity field, energy history (log scale), flux
 history. Run it:
 
@@ -149,8 +149,8 @@ def final_energy(kappa):
 d_energy_d_kappa = jax.grad(final_energy)(1.3)   # reverse mode through 240 steps
 ```
 
-`jax.grad` differentiates through the *entire* nonlinear rollout — every RK4
-stage, every dealiased bracket — and the example checks it against a central
+`jax.grad` differentiates through the *entire* nonlinear rollout, every RK4
+stage, every dealiased bracket, and the example checks it against a central
 finite difference. The inverse-design loop then recovers a hidden drive:
 
 ```python
@@ -165,8 +165,8 @@ for iteration in range(ITERATIONS):
 
 Choices that matter here:
 
-- the loss compares **log** energies — the energy varies over orders of
-  magnitude with \(\kappa\), and the log makes the landscape well-scaled for
+- the loss compares **log** energies, the energy varies over orders of
+  magnitude with \(\kappa\), and the log rescales the objective for
   a plain gradient step (`LEARNING_RATE = 0.15`);
 - `jax.value_and_grad` gets loss and gradient in one compiled evaluation;
 - the clip keeps \(\kappa\) inside the physically sensible range during early

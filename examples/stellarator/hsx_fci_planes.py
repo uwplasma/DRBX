@@ -99,4 +99,4 @@ fig.suptitle(f"Toroidal angle varies by {spread[list(PLANES)].mean():.0f} deg ac
              f"planes are {360 / cells.shape[2]:.2f} deg apart", fontsize=11)
 buf = io.BytesIO(); fig.savefig(buf, format="png", dpi=100); plt.close(fig)
 Image.open(buf).convert("RGB").quantize(160, dither=Image.Dither.NONE).save(OUTPUT, optimize=True)
-print(f"wrote {OUTPUT}")
+print(f"wrote {OUTPUT}", flush=True)

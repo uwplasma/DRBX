@@ -178,7 +178,7 @@ def render_turbulence_movie(run, geometry, path):
     movie = animation.FuncAnimation(fig, draw, frames=range(2, len(run.times), 2), interval=110, blit=False)
     movie.save(path, writer=animation.PillowWriter(fps=MOVIE_FPS), dpi=MOVIE_DPI)
     plt.close(fig)
-    print(f"[movie] wrote {path} ({Path(path).stat().st_size / 1e6:.1f} MB)")
+    print(f"[movie] wrote {path} ({Path(path).stat().st_size / 1e6:.1f} MB)", flush=True)
 
 
 def render_field_lines(path):
@@ -222,16 +222,16 @@ def render_field_lines(path):
     fig.subplots_adjust(left=0, right=1, bottom=-0.12, top=1.05)
     fig.savefig(path, dpi=170)
     plt.close(fig)
-    print(f"[figure] wrote {path}")
+    print(f"[figure] wrote {path}", flush=True)
 
 
 # ----------------------- Field-line geometry figure -------------------------
 OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
-print("[figure] rendering closed/open field-line figure...")
+print("[figure] rendering closed/open field-line figure...", flush=True)
 render_field_lines(OUTPUT_DIR / "stellarator_3d_field_lines.png")
 
 # --------------------- Turbulence run (or cached frames) --------------------
-print("[geometry] building rotating-ellipse geometry...")
+print("[geometry] building rotating-ellipse geometry...", flush=True)
 geometry = build_rotating_ellipse_geometry(
     SHAPE, r0=R0, x_min=X_MIN, x_max=X_MAX, elongation=ELONGATION,
     n_field_periods=NFP, iota=IOTA)
@@ -241,10 +241,10 @@ if cache.exists():
     data = np.load(cache)
     run = TurbulenceRun(data["density"], data["omega"], data["times"],
                         data["content"], data["flux"])
-    print(f"[run] loaded cached turbulence frames from {cache}")
+    print(f"[run] loaded cached turbulence frames from {cache}", flush=True)
 else:
     # Four-field model parameters and the operator scaffold, built explicitly.
-    print("[run] building four-field operator scaffold (stencils, curvature, phi solver)...")
+    print("[run] building four-field operator scaffold (stencils, curvature, phi solver)...", flush=True)
     parameters = Fci4FieldBlobParameters(rho_star=RHO_STAR, phi_inversion_tol=PHI_TOL,
                                          phi_inversion_maxiter=PHI_MAXITER,
                                          phi_inversion_restart=PHI_RESTART)
@@ -282,7 +282,7 @@ else:
 
     # The stepping loop: classic RK4 on the four-field RHS, phi guess carried
     # between steps to keep the GMRES inversion warm.
-    print(f"[run] stepping {STEPS} RK4 steps, dt={DT:g} (first step compiles)...")
+    print(f"[run] stepping {STEPS} RK4 steps, dt={DT:g} (first step compiles)...", flush=True)
     phi_guess = None
     for step_index in range(1, STEPS + 1):
         state, phi_guess = four_field_rk4_step(
@@ -294,7 +294,7 @@ else:
 
         fluct = np.asarray(state.density, dtype=np.float64) - 1.0
         energy = float(np.mean(fluct**2 + np.asarray(state.omega, dtype=np.float64) ** 2))
-        print(f"[run] step {step_index:3d}/{STEPS}  t={step_index * DT:.4f}  field energy={energy:.4e}")
+        print(f"[run] step {step_index:3d}/{STEPS}  t={step_index * DT:.4f}  field energy={energy:.4e}", flush=True)
 
         if step_index % FRAME_STRIDE == 0 or step_index == STEPS:
             density_frames.append(np.asarray(state.density, dtype=np.float32))
@@ -307,9 +307,9 @@ else:
                         np.asarray(times), np.asarray(content), np.asarray(flux))
     np.savez_compressed(cache, density=run.density_frames, omega=run.omega_frames,
                         times=run.times, content=run.particle_content, flux=run.target_flux)
-    print(f"[run] turbulence run done; cached frames in {cache}")
+    print(f"[run] turbulence run done; cached frames in {cache}", flush=True)
 
 # ------------------------------ Cutaway movie -------------------------------
-print("[movie] rendering cutaway turbulence movie...")
+print("[movie] rendering cutaway turbulence movie...", flush=True)
 render_turbulence_movie(run, geometry, OUTPUT_DIR / "stellarator_3d_turbulence.gif")
-print(f"[time] total wall-clock {time.perf_counter() - _T0:.1f} s")
+print(f"[time] total wall-clock {time.perf_counter() - _T0:.1f} s", flush=True)

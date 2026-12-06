@@ -1,4 +1,4 @@
-# Tutorial: Stellarator FCI Turbulence — Closed vs Open Field Lines
+# Tutorial: Stellarator FCI Turbulence, Closed vs Open Field Lines
 
 This tutorial goes from a genuinely non-axisymmetric analytic geometry to
 4-field interchange turbulence movies, closed and limiter-open. It follows
@@ -14,7 +14,7 @@ solver), and [Models and Governing Equations](models_and_equations.md) (the
 ## 1. The rotating-ellipse geometry
 
 The classical rotating-ellipse (`l = 2`) stellarator is a torus whose
-elliptical cross-section rotates as you follow it toroidally — the canonical
+elliptical cross-section rotates as you follow it toroidally, the canonical
 *minimal* non-axisymmetric field: its metric depends on all three logical
 coordinates. In `drbx` you never derive that metric by hand:
 
@@ -49,19 +49,19 @@ one full ellipse rotation per toroidal turn.
 ## 2. Verifying the FCI operators before doing physics
 
 FCI parallel operators follow field lines between neighboring toroidal
-planes and interpolate — no field-aligned coordinates, hence no coordinate
+planes and interpolate, no field-aligned coordinates, hence no coordinate
 singularities. Before running turbulence, verify the operator order on the
 target geometry.
 [`rotating_ellipse_fci.py`](../examples/stellarator/rotating_ellipse_fci.py)
 does a manufactured-solution refinement over `RESOLUTIONS = (16, 24, 32, 48)`
-with the test field \(\cos(m\theta - n\zeta)\) (`MMS_M, MMS_N = 2, 1` — a
+with the test field \(\cos(m\theta - n\zeta)\) (`MMS_M, MMS_N = 2, 1`, a
 low-order helical mode the coarsest grid still resolves), comparing
 
 - the direct operator \(b^i \partial_i f\) (`grad_parallel_op_direct`), and
 - the traced-field-line operator (`grad_parallel_op_fci`,
   `MAP_SUBSTEPS = 8` tracer substeps between planes)
 
-against the analytic parallel gradient. Both converge at second order — the
+against the analytic parallel gradient. Both converge at second order, the
 right panel of the figure above. Run:
 
 ```bash
@@ -72,7 +72,7 @@ PYTHONPATH=src python examples/stellarator/rotating_ellipse_fci.py
 
 [`stellarator_turbulence.py`](../examples/stellarator/stellarator_turbulence.py)
 runs the interchange model (density, vorticity, ion/electron parallel
-velocity — equations on
+velocity, equations on
 [Models and Governing Equations](models_and_equations.md)) twice on the same
 rotating ellipse:
 
@@ -86,7 +86,7 @@ open_geometry = build_rotating_ellipse_geometry(SHAPE, r0=R0,
 
 `limiter_radius` is the only difference: beyond `x = 0.6` a toroidal limiter
 opens the outer flux surfaces into a scrape-off layer, and the FCI maps grow
-target endpoints there. `SHAPE = (20, 32, 12)` is a laptop-sized grid — the
+target endpoints there. `SHAPE = (20, 32, 12)` is a laptop-sized grid, the
 poloidal direction gets the most cells because the seeded modes are poloidal.
 
 ### The operator scaffold, built once
@@ -108,8 +108,8 @@ phi_solver = build_four_field_phi_solver(
     conservative_stencil_builder=conservative_builder, face_projectors=projectors)
 ```
 
-Everything expensive — stencil builders, curvature coefficients, face
-projectors, the GMRES phi solver with its cached jitted closure — is built
+Everything expensive, stencil builders, curvature coefficients, face
+projectors, the GMRES phi solver with its cached jitted closure, is built
 **once per geometry** and reused every stage ("build once, solve many", see
 [Solvers and Design Decisions](solvers_and_design.md)). The phi tolerance
 `5e-5` is loose enough to be fast and tight enough that the movie-scale
@@ -129,7 +129,7 @@ state = Fci4FieldState(
 
 Only the **density** is perturbed (8% peak, several helical modes with random
 phases, a radial sine envelope vanishing at the walls): the curvature drive
-must generate the vorticity itself — that is the interchange mechanism, and
+must generate the vorticity itself, that is the interchange mechanism, and
 it makes the early frames physically meaningful rather than an artifact of a
 hand-crafted flow.
 
@@ -155,7 +155,7 @@ Two things to notice:
   Laplacian inversion warm-starts from the previous solution, cutting the
   GMRES iteration count substantially.
 - On the open geometry the **Bohm sheath sink** `n c_s` is applied explicitly
-  on the limiter endpoint cells after each step — open field lines *drain*.
+  on the limiter endpoint cells after each step, open field lines *drain*.
   The run records total particle content and total limiter flux, and the
   summary figure shows exactly the expected contrast: closed content is
   conserved, open content decays into the sheath.
@@ -180,7 +180,7 @@ PYTHONPATH=src python examples/stellarator/stellarator_turbulence.py
 
 - **Island divertor**: replace the geometry with
   [`examples/stellarator/island_divertor.py`](../examples/stellarator/island_divertor.py)
-  — a resonant perturbation creates a chain of islands and an emergent
+, a resonant perturbation creates a chain of islands and an emergent
   stochastic SOL.
 - **3-D rendering**: [`examples/stellarator/stellarator_3d_render.py`](../examples/stellarator/stellarator_3d_render.py)
   draws the turbulence on the traced flux surfaces

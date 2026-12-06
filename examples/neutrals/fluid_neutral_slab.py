@@ -103,8 +103,8 @@ window = (x > length - 4 * lam) & (x < length - 0.5 * lam)
 line = np.asarray(nn[:, 0, 0])
 fitted = 1.0 / np.polyfit(x[window], np.log(line[window]), 1)[0]
 balance = nu_iz * float(jnp.sum(nn[:, 0, 0])) * length / NX / flux
-print(f"nu_cx = {nu_cx:.3f}, nu_iz = {nu_iz:.3f} (normalized); analytic penetration length = {lam:.4f}")
-print(f"fitted / analytic penetration length = {fitted / lam:.4f}; ionization sink / wall influx = {balance:.4f}")
+print(f"nu_cx = {nu_cx:.3f}, nu_iz = {nu_iz:.3f} (normalized); analytic penetration length = {lam:.4f}", flush=True)
+print(f"fitted / analytic penetration length = {fitted / lam:.4f}; ionization sink / wall influx = {balance:.4f}", flush=True)
 
 OUTPUT.mkdir(parents=True, exist_ok=True)
 fig, ax = plt.subplots(figsize=(5.5, 3.5))

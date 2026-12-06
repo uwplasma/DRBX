@@ -396,24 +396,24 @@ def render_markdown(deck_summaries: tuple[DeckSummary, ...]) -> str:
 
 
 def print_mapping(title: str, mapping: dict[str, str]) -> None:
-    print(f"\n{title}")
-    print("-" * len(title))
+    print(f"\n{title}", flush=True)
+    print("-" * len(title), flush=True)
     for key, value in mapping.items():
-        print(f"{key}: {value}")
+        print(f"{key}: {value}", flush=True)
 
 
 def print_model_guide() -> None:
-    print("\nDRBX Model Selection")
-    print("======================")
+    print("\nDRBX Model Selection", flush=True)
+    print("======================", flush=True)
     for family in MODEL_FAMILIES:
-        print(f"\n{family.name}")
-        print("-" * len(family.name))
-        print(family.use_when)
-        print("Equations:")
+        print(f"\n{family.name}", flush=True)
+        print("-" * len(family.name), flush=True)
+        print(family.use_when, flush=True)
+        print("Equations:", flush=True)
         for equation in family.equations:
-            print(f"  {equation}")
-        print(f"Start from: {', '.join(family.starting_points)}")
-        print(f"Caution: {family.caution}")
+            print(f"  {equation}", flush=True)
+        print(f"Start from: {', '.join(family.starting_points)}", flush=True)
+        print(f"Caution: {family.caution}", flush=True)
 
     print_mapping("Dimension choice", DIMENSION_GUIDE)
     print_mapping("Fluid closure choice", FLUID_GUIDE)
@@ -432,11 +432,11 @@ def print_api_discovery(output_root: Path, deck_summaries: tuple[DeckSummary, ..
     print_mapping("API discovery and use", examples)
 
     if deck_summaries:
-        print("\nParsed starter deck metadata")
-        print("----------------------------")
+        print("\nParsed starter deck metadata", flush=True)
+        print("----------------------------", flush=True)
         for summary in deck_summaries:
-            print(f"{summary.path}")
-            print(indent(json.dumps(asdict(summary), indent=2), "  "))
+            print(f"{summary.path}", flush=True)
+            print(indent(json.dumps(asdict(summary), indent=2), "  "), flush=True)
 
 
 def maybe_run_tiny_diffusion(deck_path: Path) -> dict[str, Any]:
@@ -452,11 +452,11 @@ def maybe_run_tiny_diffusion(deck_path: Path) -> dict[str, Any]:
 # --- write starter decks, print the guide, optionally run the tiny deck -----------
 wall_start = time.perf_counter()
 DECK_SUMMARIES = write_starter_artifacts(OUTPUT_ROOT)
-print(f"wrote starter decks, model_selection_summary.json and model_selection_guide.md under {OUTPUT_ROOT}")
+print(f"wrote starter decks, model_selection_summary.json and model_selection_guide.md under {OUTPUT_ROOT}", flush=True)
 print_model_guide()
 print_api_discovery(OUTPUT_ROOT, DECK_SUMMARIES)
 if RUN_TINY_DIFFUSION_SMOKE:
-    print(f"running the tiny diffusion deck {OUTPUT_ROOT / 'diffusion_start.toml'} (1 output step)...")
+    print(f"running the tiny diffusion deck {OUTPUT_ROOT / 'diffusion_start.toml'} (1 output step)...", flush=True)
     RESULT = maybe_run_tiny_diffusion(OUTPUT_ROOT / "diffusion_start.toml")
     print_mapping("Tiny diffusion smoke result", {key: str(value) for key, value in RESULT.items()})
-print(f"\ntotal wall time: {time.perf_counter() - wall_start:.2f} s")
+print(f"\ntotal wall time: {time.perf_counter() - wall_start:.2f} s", flush=True)

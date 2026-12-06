@@ -54,9 +54,10 @@ _, es_kw, *_ = slab(LIMIT_SHAPE, LIMIT_LENGTHS, beta=1.0, mu=MU, te=1.0, em=Fals
 reference = rhs(state, es_kw)[0]
 differences = []
 for beta in BETAS:
+    print(f"Evaluate the electromagnetic RHS at beta={beta:g}", flush=True)
     result = rhs(state, slab(LIMIT_SHAPE, LIMIT_LENGTHS, beta=beta, mu=MU, te=1.0)[1])[0]
     differences.append(max(float(jnp.max(jnp.abs(getattr(result, f) - getattr(reference, f)))) for f in FIELDS) / peak(reference))
-    print(f"beta = {beta:g}: relative RHS difference {differences[-1]:.2e}")
+    print(f"beta = {beta:g}: relative RHS difference {differences[-1]:.2e}", flush=True)
 
 # energy over one period
 lengths = (np.pi / WAVE_KX, 2 * np.pi / WAVE_KY, 2 * np.pi / WAVE_KZ)
@@ -75,7 +76,7 @@ for _ in range(STEPS + 1):
     history.append([float(e) for e in em_energies(closure, state, potential, apar, g.cell_metric.J)[:3]])
     state = step(state)
 history = np.array(history)
-print(f"energy drift over one period: {np.ptp(history.sum(1)) / history[0].sum():.2e}")
+print(f"energy drift over one period: {np.ptp(history.sum(1)) / history[0].sum():.2e}", flush=True)
 
 # manufactured solution
 a_f = lambda x, y, z: 0.1 * jnp.sin(x) * jnp.cos(z)  # noqa: E731
@@ -90,6 +91,7 @@ gpar = lambda f: (lambda x, y, z: d(f, 2)(x, y, z) + bracket(a_f, f)(x, y, z))  
 dw_f = lambda x, y, z: -bracket(phi_f, ve_f)(x, y, z) + MMS_MU * (gpar(phi_f)(x, y, z) - gpar(n_f)(x, y, z) / n_f(x, y, z))  # noqa: E731
 errors = []
 for n in MMS_SIZES:
+    print(f"Evaluate the manufactured solution on a {n}³ grid", flush=True)
     g, kw, _, bcs = slab((n, n, n), (np.pi, 2 * np.pi, 2 * np.pi), beta=MMS_BETA, mu=MMS_MU, te=1.0, iterations=12)
     cx, cy, cz = (jnp.asarray(a.centers) for a in (g.grid.x, g.grid.y, g.grid.z))
     field = lambda f: jax.vmap(jax.vmap(jax.vmap(f, (None, None, 0)), (None, 0, None)), (0, None, None))(cx, cy, cz)  # noqa: E731
@@ -97,7 +99,7 @@ for n in MMS_SIZES:
                            v_ion_parallel=field(vi_f), v_electron_parallel=field(w_f))
     a_num = kw["electromagnetic"].solve_apar(state.density, state.v_ion_parallel, state.v_electron_parallel, face_bc=bcs.v_electron_parallel_face_bc)
     errors.append((float(jnp.max(jnp.abs(a_num - field(a_f)))), float(jnp.max(jnp.abs(rhs(state, kw)[0].v_electron_parallel - field(dw_f))))))
-    print(f"N = {n}: error of A_par {errors[-1][0]:.2e}, of dw/dt {errors[-1][1]:.2e}")
+    print(f"N = {n}: error of A_par {errors[-1][0]:.2e}, of dw/dt {errors[-1][1]:.2e}", flush=True)
 errors = np.array(errors)
 
 fig, (left, middle, right) = plt.subplots(1, 3, figsize=(12, 3.6), constrained_layout=True)
@@ -118,4 +120,4 @@ right.set(xlabel="N (cells per direction)", ylabel="max error", title="manufactu
 right.legend(frameon=False)
 OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
 fig.savefig(OUTPUT_DIR / "electromagnetic_verification.png", dpi=100)
-print(f"wrote {OUTPUT_DIR / 'electromagnetic_verification.png'}")
+print(f"wrote {OUTPUT_DIR / 'electromagnetic_verification.png'}", flush=True)

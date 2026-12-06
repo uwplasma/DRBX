@@ -36,7 +36,7 @@ for name, physics in (("electrostatic", {"electromagnetic": False}), ("electroma
     runs[name] = dict(np.load(result["paths"][1]))
 es, em = runs["electrostatic"], runs["electromagnetic"]
 t = em["times"]
-print("final energies (ExB, magnetic, electron, ion):", np.round(em["energies"][-1], 4))
+print("final energies (ExB, magnetic, electron, ion):", np.round(em["energies"][-1], 4), flush=True)
 
 OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
 fig, axes = plt.subplots(1, 4, figsize=(13, 3.2), constrained_layout=True)
@@ -77,4 +77,4 @@ def update(i):
 
 movie = animation.FuncAnimation(fig, update, frames=len(t), interval=100)
 movie.save(OUTPUT_DIR / "electromagnetic_turbulence.gif", writer=animation.PillowWriter(fps=8), dpi=60)
-print(f"wrote {OUTPUT_DIR}/electromagnetic_turbulence.png and .gif")
+print(f"wrote {OUTPUT_DIR}/electromagnetic_turbulence.png and .gif", flush=True)

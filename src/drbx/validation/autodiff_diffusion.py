@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from collections.abc import Callable
+
 from dataclasses import dataclass
 from typing import Any
 
@@ -239,6 +241,7 @@ def optimize_inverse_design(
     beta1: float = 0.9,
     beta2: float = 0.999,
     epsilon: float = 1.0e-8,
+    progress: Callable[[int, float], None] | None = None,
 ) -> dict[str, Any]:
     theta = jnp.asarray(theta0, dtype=jnp.float64)
     m = jnp.zeros_like(theta)
@@ -257,6 +260,8 @@ def optimize_inverse_design(
         theta = theta - learning_rate * m_hat / (jnp.sqrt(v_hat) + epsilon)
         loss_history.append(float(loss_value))
         theta_history.append(np.asarray(theta))
+        if progress is not None:
+            progress(iteration, loss_history[-1])
 
     final_loss = float(objective_only_fn(theta))
     return {
