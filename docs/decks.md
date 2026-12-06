@@ -419,6 +419,8 @@ The example is `examples/inputs/fci_nodal_mms.toml`. See [FCI nodal manufactured
 | `mms.checkpoint_interval_seconds` | `float | None` | `None` | Checkpoint interval for local single-owner runs. The effective default is 600 seconds. |
 | `mms.face_record_chunk` | `int | None` | `None` | Positive number of face records per scan step in the manufactured advance. When omitted, use the value stored in the built operators. |
 | `mms.device` | `str` | `'cpu'` | Advance on CPU or select `gpu` for the first visible GPU, with local launch and one owner. Supply a GPU-enabled JAX installation. |
+| `mms.ampere_rtol` | `float` | `1e-10` | Relative residual of the Ampère solve. The default changes the manufactured-solution errors at t = 5e-3 by less than 1e-9 relative to 2e-13. |
+| `mms.ampere_preconditioner` | `str` | `'diagonal'` | `diagonal` divides by the shift beta mu n H; `plane` applies the plane factors of the Laplacian. At the manufactured beta_hat = 19.29 the diagonal one is 1.8x faster per solve; below beta_hat of about 1 the plane factors take far fewer iterations. |
 
 With scheduler launch, run the driver outside a scheduler step on the host where
 task 0 will run. The command starts exactly one task per owner, forwards the

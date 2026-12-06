@@ -120,14 +120,15 @@ def run(options, out, inputs, *, rank=None):
     switches = Switches(em="on",wall=wall_law,limiter="afc")
     chunk = options.get("face_record_chunk")
     optimistic = options.get("device") == "gpu"
+    solve = {key: options[key] for key in ("ampere_rtol", "ampere_preconditioner") if key in options}
     raw,force,project = owner_actions(
-        resolution, switches=switches, face_record_chunk=chunk, optimistic_recovery=optimistic,
+        resolution, switches=switches, face_record_chunk=chunk, optimistic_recovery=optimistic, **solve,
     )
     recoveries = 0
     if optimistic:
         @cache
         def full_actions():
-            return owner_actions(resolution, switches=switches, face_record_chunk=chunk)
+            return owner_actions(resolution, switches=switches, face_record_chunk=chunk, **solve)
 
         def recover(index, *args):
             nonlocal recoveries

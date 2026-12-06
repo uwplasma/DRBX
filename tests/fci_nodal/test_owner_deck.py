@@ -142,6 +142,8 @@ def test_owner_count_reaches_case_driver(tmp_path, monkeypatch, owner_setting, t
         ("", '[mms]\ndevice = "gpu"\nlaunch_mode = "per_owner"', "GPU runs require local"),
         ("", '[mms]\ndevice = "gpu"\nlaunch_mode = "scheduler"', "GPU runs require local"),
         ("owners = 2", '[mms]\ndevice = "gpu"', "GPU runs require exactly one owner"),
+        ("", '[mms]\nampere_preconditioner = "lu"', "ampere_preconditioner"),
+        ("", "[mms]\nampere_rtol = 0.0", "ampere_rtol"),
         ("", "[mms]\nrank_rss_limit_bytes = 1024", "require launch_mode"),
         ("", "[mms]\nrun_timeout_seconds = 120", "require launch_mode"),
         ("owners = 2", '[mms]\nlaunch_mode = "scheduler"', "rank_command must"),
@@ -192,3 +194,16 @@ def test_owner_deck_rejects_retired_geometry_key(tmp_path, key, value):
     expected = rf"unknown \[geometry\] key\(s\): \['{key}'\]"
     with pytest.raises(SystemExit, match=expected):
         main(["inspect", str(deck)])
+
+
+def test_deck_forwards_ampere_solve_settings(tmp_path, monkeypatch):
+    deck = write_deck(tmp_path, tables='[mms]\nampere_preconditioner = "plane"\nampere_rtol = 1e-12')
+    _, config = load_deck(deck)
+    publication = tmp_path / "case/owner_inputs/receipt.json"
+    publication.parent.mkdir(parents=True)
+    publication.touch()
+    monkeypatch.setattr(nodal_deck, "_check_publication", lambda *_: None)
+    seen = {}
+    monkeypatch.setattr(case, "run_mms", lambda _, options, **__: seen.update(options) or {"steps": 1, "time": .001})
+    nodal_deck.run(config, lambda _: None)
+    assert (seen["ampere_preconditioner"], seen["ampere_rtol"]) == ("plane", 1e-12)

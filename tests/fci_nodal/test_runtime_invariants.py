@@ -142,3 +142,26 @@ def test_owner_pcg_honours_maxit(runtime_module):
     x, info = sbp._solve(matvec, rhs, lambda r: r, norm, 1e-5, slabs, 50)
     assert bool(info['converged']) and int(info['iterations']) <= size
     assert float(norm(matvec(x) - rhs)) <= 1e-5*float(norm(rhs))
+
+
+def test_ampere_diagonal_preconditioner_solves_the_same_system(runtime_module, monkeypatch):
+    import jax.numpy as jnp
+    import numpy as np
+
+    sbp = runtime_module('operators.perp.sbp_owner')
+    slabs, shape = sbp.SlabLayout(4, 1), (4, 3)
+    L = 2*jnp.eye(12) - jnp.eye(12, k=1) - jnp.eye(12, k=-1)
+    monkeypatch.setattr(sbp, 'laplacian_owner', lambda lp, a, slabs, **_: (L @ a.reshape(-1)).reshape(a.shape))
+    monkeypatch.setattr(sbp, 'precondition_owner', lambda factors, r, slabs: r)
+    lp = SimpleNamespace(Hp=jnp.full((4 + 2*sbp.PLAN_HALO, 3), .5), structure=SimpleNamespace(deta=.25))
+    n, vi = jnp.linspace(.5, 2., 12).reshape(shape), jnp.cos(jnp.arange(12.)).reshape(shape)
+    H = .125
+    solved = {}
+    for diagonal in (False, True):
+        A, _, _, info = sbp.ampere_owner(lp, None, slabs, n, vi, jnp.zeros(shape), beta=1., mu=1836.,
+                                         rtol=1e-13, maxit=50, diagonal=diagonal)
+        residual = L @ A.reshape(-1) + (H*1836.*n*A - H*n*vi).reshape(-1)
+        assert bool(info['converged']) and float(jnp.linalg.norm(residual)) < 1e-12*float(jnp.linalg.norm(H*n*vi))
+        solved[diagonal] = A, int(info['iterations'])
+    np.testing.assert_allclose(solved[True][0], solved[False][0], rtol=1e-11)
+    assert solved[True][1] < solved[False][1]
