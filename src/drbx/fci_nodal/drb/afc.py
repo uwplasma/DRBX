@@ -119,6 +119,8 @@ def owner_action(graph,u,chi,mass):
 
     def finish(i,j,u,rejected,received,alpha,valid):
         correction=jnp.zeros_like(u).at[i[0]].add(-rejected,mode='drop').at[j[0]].add(received,mode='drop')
+        # Diagnostics only: pmin has no JVP rule, so keep them out of jax.jvp/grad through the RHS.
+        alpha=jax.lax.stop_gradient(alpha)
         count=jnp.concatenate((jnp.sum((alpha<1.)&valid[0,:,None],axis=0),jnp.sum(valid[0])[None]))
         counts=jax.lax.all_gather(count,'records')
         sums=jax.lax.fori_loop(0,mesh.size,lambda p,s:s+counts[p],jnp.zeros_like(count))
