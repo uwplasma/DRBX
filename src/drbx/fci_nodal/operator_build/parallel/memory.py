@@ -108,9 +108,9 @@ def _pack_stencil(data, cols, valid, keep_zeros):
     return ptr,cols.ravel()[positions],data.ravel()[positions]
 
 
-def _stencil_windows(table, owners, feet, start, keep_zeros, owner_chunks=None):
+def _stencil_windows(prepared, owners, start, keep_zeros, owner_chunks=None):
     """Sort and pack on each producing device before passing its window to the writer."""
-    values, cols, valid = evaluate_rows(table,owners,feet)
+    values, cols, valid = prepared
     for shard in sorted(values.addressable_shards,key=lambda s:s.index[0].start or 0):
         at = shard.index[0]
         first = at.start or 0
@@ -216,7 +216,9 @@ def _build_records(geometry, layout, table, by_plane, first_plane, cache, budget
         ell.extend(local_chunks(f[:,6],len(at)))
         for side in range(2):
             col = 2+2*side
-            sides[side].extend(_stencil_windows(table,f[:len(at),side],f[:len(at),col:col+2],first,True,owner_chunks[side]))
+            owners = f[:len(at),side]
+            prepared = evaluate_rows(table,owners,f[:len(at),col:col+2])
+            sides[side].extend(_stencil_windows(prepared,owners,first,True,owner_chunks[side]))
     shape = (len(selected),layout.nodes)
     index,columns,lengths = table.index,table.ids,table.ncol
     period_nodes,plane_nodes = layout.period_nodes,table.P
@@ -238,10 +240,19 @@ def _walls(geometry, table, layout, evaluator, a, b, planes, h0, budget, retaine
     budget.require(per_row, "One wall observation", retained=retained)
     room = min(budget.remaining("Wall observations"),budget.limit-retained)
     chunk = max(1,min(2048,room//per_row))
+    # Packing drops zeros and sorts columns. The factor needs the original
+    # dense values in fit-table order, so retain them only when they fit.
+    cache_bytes = len(ids) * table.width * np.dtype(np.float64).itemsize
+    cubic = (np.empty((len(ids), table.width), np.float64)
+             if cache_bytes and cache_bytes + chunk*per_row <= room else None)
     for start in range(0,len(ids),chunk):
         at = ids[start:start+chunk]
         f = take_columns(geometry,'wall',at,tuple(range(10)))
-        windows.extend(_stencil_windows(table,f[:len(at),0],f[:len(at),4:6],start,False))
+        owners = f[:len(at),0]
+        prepared = evaluate_rows(table,owners,f[:len(at),4:6])
+        windows.extend(_stencil_windows(prepared,owners,start,False))
+        if cubic is not None:
+            cubic[start:start+len(at)] = np.asarray(prepared[0])[:len(at)]
         area = wall_area(evaluator,layout,f)
         fields["flux"].extend(local_chunks(f[:,6],len(at)))
         fields["leg"].extend(local_chunks(f[:,7]*f[:,8],len(at)))
@@ -250,15 +261,29 @@ def _walls(geometry, table, layout, evaluator, a, b, planes, h0, budget, retaine
     # Physical wall blocks are complete within each launch plane. Preserve
     # original hit IDs as the eventual on-disk observation order.
     grams = {}
+    mesh = current_mesh()
+    devices = mesh.devices.flat if mesh is not None else jax.local_devices()[:1]
+
+    def factor(p, ind, cubic, retained):
+        values_bytes = len(ind) * table.width * np.dtype(np.float64).itemsize if cubic is not None else 0
+        held = retained if cubic is None else retained + cubic.nbytes
+        budget.require(len(ind)*160 + values_bytes, "Wall plane routing",retained=held)
+        f = take_columns(geometry,'wall',ind,tuple(range(10)))
+        positions = np.searchsorted(ids,ind)
+        area = ratio.take(positions,devices[p%len(devices)])
+        values = cubic[positions] if cubic is not None else None
+        return wall_factor(table,layout,p,f,area,h0[p*layout.P:(p+1)*layout.P],
+                           budget,held+values_bytes,count=len(ind),values=values)
+
     for p in range(a,b):
         ind = np.flatnonzero(planes==p)
-        mesh = current_mesh()
-        device = mesh.devices.flat[p%mesh.size] if mesh is not None else jax.local_devices()[0]
-        budget.require(len(ind)*160, "Wall plane routing",retained=retained)
-        f = take_columns(geometry,'wall',ind,tuple(range(10)))
-        area = ratio.take(np.searchsorted(ids,ind),device)
-        m, block, gram = wall_factor(table,layout,p,f,area,h0[p*layout.P:(p+1)*layout.P],
-                                     budget,retained,count=len(ind))
+        if cubic is not None:
+            try:
+                m, block, gram = factor(p, ind, cubic, retained)
+            except MemoryError:
+                cubic = None
+        if cubic is None:
+            m, block, gram = factor(p, ind, None, retained)
         h.append(m)
         if block is not None:
             active,lu,piv = block

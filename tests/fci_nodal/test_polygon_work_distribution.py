@@ -239,6 +239,25 @@ def test_periodic_faces_and_wall_merge_keep_seam_and_row_order():
     assert state[out/f'merge_N{n}']['merged_targets']==4
 
 
+def test_wall_merge_preserves_target_ties_and_source_order():
+    from drbx.fci_nodal.operator_build.parallel import merge
+
+    rows = np.zeros((8, 10))
+    rows[:, 0] = [0, 0, 0, 1, 1, 0, 0, 1]
+    rows[:, 4] = [0., -1., 1., 0., 0., 0., 0., 0.]
+    rows[:, 8] = [.02, .5, .5, .02, .02, .5, .5, .02]
+    rows[6, 9] = 1
+    side = np.array([1, 1, 1, 1, 1, -1, 1, 1])
+    ids = np.array([9, 3, 2, 8, 4, 7, 0, 6])
+    targets = merge._targets(rows, side, ids, np.ones(2), np.arange(2), .1)
+    np.testing.assert_array_equal(targets, [2, 1, 2, 4, 4, 5, 6, 4])
+
+    flux = np.array([.25, .5, 1., 1e16, 1., .25, .3, 1.])
+    _, sums, counts = merge._combine(rows, flux, targets, ids)
+    np.testing.assert_array_equal(sums, [0., .5, 1.25, 0., 1e16+2., .25, .3, 0.])
+    np.testing.assert_array_equal(counts, [0, 1, 2, 0, 3, 1, 1, 0])
+
+
 def test_face_intersections_stay_on_the_producing_devices():
     import jax.numpy as jnp
     from drbx.fci_nodal.operator_build.parallel.field_quadrature import FieldQuadrature

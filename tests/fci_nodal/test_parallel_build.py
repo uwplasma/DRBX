@@ -219,6 +219,51 @@ def test_q_router_budgets_the_full_canonical_index_before_allocating():
                        geometry, None, (0, 16), memory_budget_bytes=4 << 20)
 
 
+@pytest.mark.parametrize("fallback", [False, True])
+def test_wall_build_routes_saved_cubic_values_and_can_release_them(monkeypatch, fallback):
+    from types import SimpleNamespace
+    import jax
+    import jax.numpy as jnp
+    from drbx.fci_nodal.operator_build.parallel import memory
+
+    layout = SimpleNamespace(P=2, nodes=4)
+    rows = np.zeros((4, 10))
+    rows[:, 0] = [2, 0, 3, 1]
+    rows[:, 4] = [.12, .25, .34, .49]
+    rows[:, 6:9] = 1.
+    planes = rows[:, 0].astype(int) // layout.P
+    geometry = SimpleNamespace(take=lambda name, ids: jnp.asarray(rows[ids]))
+    table = SimpleNamespace(width=2)
+    device = jax.local_devices()[0]
+    seen = []
+    evaluations = []
+
+    def evaluate(table, owners, feet):
+        evaluations.append(np.asarray(feet))
+        coeff = jnp.column_stack((jnp.zeros(len(feet)), feet[:, 0]))
+        return coeff, np.tile([0, 1], (len(feet), 1)), np.ones((len(feet), 2), bool)
+
+    def factor(table, layout, plane, walls, area, h0, budget, retained, *, count, values):
+        seen.append((plane, values is not None))
+        if fallback and plane == 1 and values is not None:
+            raise MemoryError("fixture constrained the second solve")
+        if values is None:
+            values = evaluate(table, walls[:, 0], walls[:, 4:6])[0]
+        np.testing.assert_array_equal(values[:, 0], np.zeros(count))
+        np.testing.assert_array_equal(values[:, 1], rows[planes == plane, 4])
+        return jax.device_put(h0, device), None, None
+
+    monkeypatch.setattr(memory, "evaluate_rows", evaluate)
+    monkeypatch.setattr(memory, "wall_area", lambda ev, layout, rows: jnp.ones(len(rows)))
+    monkeypatch.setattr(memory, "wall_factor", factor)
+    budget = SimpleNamespace(limit=1 << 24, remaining=lambda stage: 1 << 24,
+                             require=lambda size, stage, retained: None)
+    result = memory._walls(geometry, table, layout, None, 0, 2, planes, jnp.ones(4), budget, 0)
+    np.testing.assert_array_equal(result["wall_ids"], np.arange(4))
+    assert seen == [(0, True), (1, True)] + ([(1, False)] if fallback else [])
+    assert len(evaluations) == (2 if fallback else 1)
+
+
 def test_quadrature_budget_keeps_interleaved_pairs_together():
     from types import SimpleNamespace
     from drbx.fci_nodal.operator_build.parallel.memory import _pair_batches

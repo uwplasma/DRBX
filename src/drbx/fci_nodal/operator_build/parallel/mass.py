@@ -58,7 +58,7 @@ def _wall_moments(values, weight, dirichlet):
     gram = jnp.swapaxes(values, 1, 2) @ (values * weight[...,None])
     moment = jnp.einsum('gij,gi->gj', values, weight)
     stiffness = jnp.swapaxes(values, 1, 2) @ (values * dirichlet[...,None])
-    return gram, moment, stiffness
+    return gram, moment, stiffness, jnp.any(values != 0, axis=1)
 
 
 @jax.jit
@@ -70,7 +70,7 @@ def _factor(mass, gram):
     return lu, piv, jnp.all(jnp.isfinite(chol)) & jnp.all(jnp.isfinite(lu))
 
 
-def wall_factor(table, layout, plane, wall, ratio, h0, budget, retained, *, count=None):
+def wall_factor(table, layout, plane, wall, ratio, h0, budget, retained, *, count=None, values=None):
     """Accumulate within each identical stencil before routing to its solve block."""
     count = len(wall) if count is None else count
     if not count:
@@ -105,7 +105,10 @@ def wall_factor(table, layout, plane, wall, ratio, h0, budget, retained, *, coun
             count = sizes[group]
             take = order[offset[group,None]+np.minimum(np.arange(width),count[:,None]-1)]
             at = take.ravel()
-            vals,_,_ = evaluate_rows(table,owners[at],wall[at,4:6])
+            if values is None:
+                vals,_,_ = evaluate_rows(table,owners[at],wall[at,4:6])
+            else:
+                vals = values[at]
             vals = vals[:len(at)].reshape(len(group),width,table.width)
             rows = wall[at].reshape(len(group),width,wall.shape[1])
             padded = size*_power_capacity((len(group)+size-1)//size)
@@ -116,13 +119,12 @@ def wall_factor(table, layout, plane, wall, ratio, h0, budget, retained, *, coun
             valid_rows = _placed(np.arange(width) < count[which,None],mesh)
             wt = jnp.where(valid_rows,flux*length,0.)
             dc = jnp.where(valid_rows,flux*scale/length,0.)
-            g, m, d = _wall_moments(_placed(vals[which],mesh),wt,dc)
+            g, m, d, touched = _wall_moments(_placed(vals[which],mesh),wt,dc)
             ind = jax.device_put(loc[group],device)
             gram = gram.at[ind[:,:,None],ind[:,None,:]].add(jax.device_put(g[:len(group)],device))
             stiffness = stiffness.at[ind[:,:,None],ind[:,None,:]].add(jax.device_put(d[:len(group)],device))
             moment = moment.at[ind].add(jax.device_put(m[:len(group)],device))
-            touched = jax.device_put(jnp.any(vals != 0,axis=1),device)
-            occupied = occupied.at[ind].max(touched)
+            occupied = occupied.at[ind].max(jax.device_put(touched[:len(group)],device))
     mass = jax.device_put(h0,device).at[possible].add(moment)
     if not bool(jnp.all(jnp.isfinite(mass) & (mass>0))):
         raise ArithmeticError("Parallel mass must be finite and positive")
