@@ -41,3 +41,21 @@ def test_interrupted_replacement_preserves_published_case(tmp_path):
     with CaseReader(path) as reader:
         assert reader.read("value") == 1
         assert reader.case_id == writer.case_id
+
+
+def test_column_shards_preserve_disk_order(tmp_path):
+    import jax
+    from jax.sharding import Mesh, NamedSharding, PartitionSpec
+
+    devices = jax.local_devices()[:2]
+    if len(devices) < 2:
+        pytest.skip("requires two local devices")
+    mesh = Mesh(np.asarray(devices), ("columns",))
+    data = np.arange(1025 * 2048, dtype=np.int32).reshape(1025, 2048)
+    array = jax.device_put(data, NamedSharding(mesh, PartitionSpec(None, "columns")))
+    path = tmp_path / "case.nc"
+    with CaseWriter(path) as writer:
+        writer.write("columns", array)
+    with CaseReader(path) as reader:
+        reader.verify_all()
+        np.testing.assert_array_equal(reader.read("columns"), data)

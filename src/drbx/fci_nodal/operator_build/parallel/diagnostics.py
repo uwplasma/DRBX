@@ -3,6 +3,7 @@
 """
 from ._classes import MIDPOINT_WALL_CLASSES, PLANE_WALL_STEM, REACH_CLASSES, REACH_OUTPUT_STEMS
 import numpy as np
+import jax.numpy as jnp
 import collections
 import time
 
@@ -55,8 +56,9 @@ def bind(context):
         for geometry in planes:
             for side, column in ((1, 0), (0, 1)):
                 owners = geometry['faces'][:, column].astype(int) % (NP * gu.P)
-                np.add.at(face.reshape(-1, 2), (owners, side), geometry['face_flux'])
-                hasface.reshape(-1, 2)[owners, side] = True
+                count = NP * gu.P
+                face[:,:,side] += np.asarray(jnp.bincount(owners,weights=geometry['face_flux'],length=count)).reshape(NP,-1)
+                hasface[:,:,side] |= np.asarray(jnp.bincount(owners,length=count)).reshape(NP,-1) != 0
             for kind, flux in ((1, midpoint), (2, seeded)):
                 rows = geometry['wall_kind'] == kind
                 owners = geometry['wall'][rows, 0].astype(int) % (NP * gu.P)

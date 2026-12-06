@@ -43,7 +43,7 @@ def bind(context, midpoint_mesh, plane_mesh, midpoint_observe, clip_class, clip_
             del observations
 
         seeds, weights, sign, delta = wall_quad_requests(k, ev)
-        wall_quad = trace_cached(ev, seeds, delta, f'base polygon and wall classification wall quad strip{k}')
+        wall_quad = trace_cached(ev, seeds, delta, f'base polygon and wall classification wall quad strip{k}', wall_quadrature=True)
         save(OUT / f'plane_data/wall_quad_{k}', **wall_quad, weight=np.asarray(weights), sign=sign)
         log(f'Plane {k} traced in {time.monotonic()-started:.1f}s, midpoint class counts {counts.tolist()}')
 
@@ -53,7 +53,7 @@ def bind(context, midpoint_mesh, plane_mesh, midpoint_observe, clip_class, clip_
       for j in range(6):
        for a,wa in zip(x,w):
         for b,wb in zip(x,w):q.append([1-1e-10,(i+a)*TAU/nt,(k+.5+(j+b)/6)*HOP]);ww.append(TAU/nt*HOP/6*wa*wb)
-     q=np.asarray(q);met=gu.metric(ev,q,False);sg=-np.sign(met['B'][:,0]/met['B'][:,2]);delta=(k+.5+(sg>0))*HOP-q[:,2]
+     q=np.asarray(q);met=context.metric_chunks(ev,q);sg=-np.sign(met['B'][:,0]/met['B'][:,2]);delta=(k+.5+(sg>0))*HOP-q[:,2]
      return q,ww,sg,delta
 
     return {'main': main, 'wall_quad_requests': wall_quad_requests}

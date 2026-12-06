@@ -824,7 +824,7 @@ class _SplineFitSystem:
         self.diag: dict[str, Any] = {}
 
     # -- scaling -----------------------------------------------------------------------------------------------------
-    def set_scale(self, Bs: float) -> None:
+    def set_scale(self, Bs: float, *, rows=None) -> None:
         """Fold ``1/Bs``, the square-root weights and ``1/R`` into the 1-D matrices."""
 
         self.Bs = float(Bs)
@@ -851,8 +851,14 @@ class _SplineFitSystem:
         self._d_idx = jnp.asarray(self.d_glob.astype(np.int32))
         self._p_idx = jnp.asarray(self.p_glob.astype(np.int32))
         self._act = jnp.asarray(self.act_idx.astype(np.int32))
-        self.matvec = jax.jit(self._matvec)
-        self.rmatvec = jax.jit(self._rmatvec)
+        from ..build_mesh import current_mesh
+        from ._spline_rows import SplineRows
+        mesh = current_mesh()
+        self.rows = rows if rows is not None else (SplineRows(self,mesh) if mesh is not None else None)
+        if self.rows is not None:
+            self.rows.bind_scale()
+        self.matvec = self.rows.matvec if self.rows is not None else jax.jit(self._matvec)
+        self.rmatvec = self.rows.rmatvec if self.rows is not None else jax.jit(self._rmatvec)
 
     # -- phi stage (banded, periodic) ---------------------------------------------------------------------------------
     def _phi_forward(self, k: int, Y):
@@ -865,12 +871,12 @@ class _SplineFitSystem:
             for m in range(1, p + 1):
                 acc = acc + L[a, m] * Yp[:, m:m + nphi]
             planes.append(acc)
-        return jnp.stack(planes, axis=2).reshape(self.nRg, self.nPg, -1)
+        return jnp.stack(planes, axis=2).reshape(Y.shape[0], self.nPg, -1)
 
     def _phi_adjoint(self, k: int, Gf):
         p, g, nphi = self.p, self.g, self.nphi
         L = self.LP[k]
-        G4 = Gf.reshape(self.nRg, nphi, g, -1)
+        G4 = Gf.reshape(Gf.shape[0], nphi, g, -1)
         result = None
         for m in range(p + 1):
             T = L[0, m] * G4[:, :, 0]
@@ -886,11 +892,10 @@ class _SplineFitSystem:
             x[:-1], indices_are_sorted=True, unique_indices=True)
         return flat.reshape(self.nRf, self.nphi, self.nZf)
 
-    def _matvec(self, x):
-        nRg, nphi, nZg, nZf = self.nRg, self.nphi, self.nZg, self.nZf
-        G = x[-1]
+    def grid_forward(self, x, rs):
+        nRg, nphi, nZg, nZf = len(rs)//5, self.nphi, self.nZg, self.nZf
         C = self._dense(x)
-        T = (self.RS @ C.reshape(self.nRf, nphi * nZf)).reshape(5, nRg * nphi, nZf)
+        T = (rs @ C.reshape(self.nRf, nphi * nZf)).reshape(5, nRg * nphi, nZf)
         Ra, Rb, Rd, Rc, Rp = T[0], T[1], T[2], T[3], T[4]
         shape = (nRg, nphi, nZg)
         A = (Ra @ self.Z0.T).reshape(shape)
@@ -898,12 +903,14 @@ class _SplineFitSystem:
         Cl = (Rc @ self.Z0.T).reshape(shape)
         Xd = (Rd @ self.Z1.T).reshape(shape)
         Bq = (Rp @ self.Z0.T + Rd @ self.Z2.T).reshape(shape)
-        take = lambda arr, idx: jnp.take(arr.reshape(-1), idx, indices_are_sorted=True)  # noqa: E731
-        y1 = take(self._phi_forward(0, A), self._d_idx)
-        y2 = take(self._phi_forward(1, B2), self._d_idx) + G * self.gcol
-        y3 = take(self._phi_forward(0, Xd), self._d_idx)
-        y4 = take(self._phi_forward(0, Bq) + self._phi_forward(2, Cl), self._p_idx)
-        return jnp.concatenate([y1, y2, y3, y4])
+        return (self._phi_forward(0,A),self._phi_forward(1,B2),self._phi_forward(0,Xd),
+                self._phi_forward(0,Bq)+self._phi_forward(2,Cl))
+
+    def _matvec(self, x):
+        a, b, c, p = self.grid_forward(x,self.RS)
+        take = lambda arr, idx: jnp.take(arr.reshape(-1),idx,indices_are_sorted=True)
+        return jnp.concatenate((take(a,self._d_idx), take(b,self._d_idx)+x[-1]*self.gcol,
+                                take(c,self._d_idx), take(p,self._p_idx)))
 
     def _rmatvec(self, y):
         nRg, nphi, nZg = self.nRg, self.nphi, self.nZg
@@ -919,6 +926,10 @@ class _SplineFitSystem:
         g1, g2, g3 = scatter(self._d_idx, y[:Nd]), scatter(self._d_idx, y2), scatter(self._d_idx, y[2 * Nd:3 * Nd])
         gp = scatter(self._p_idx, y[3 * Nd:])
         dG = jnp.dot(self.gcol, y2)
+        return self.grid_transpose(g1,g2,g3,gp,self.RST,dG)
+
+    def grid_transpose(self, g1, g2, g3, gp, rst, dG):
+        nRg, nphi, nZg = g1.shape[0], self.nphi, self.nZg
         gA, gB2, gD = self._phi_adjoint(0, g1), self._phi_adjoint(1, g2), self._phi_adjoint(0, g3)
         gBq, gCl = self._phi_adjoint(0, gp), self._phi_adjoint(2, gp)
         r2 = lambda arr: arr.reshape(nRg * nphi, nZg)  # noqa: E731
@@ -928,7 +939,7 @@ class _SplineFitSystem:
         Rp = r2(gBq) @ self.Z0
         Rd = r2(gD) @ self.Z1 + r2(gBq) @ self.Z2
         stacked = jnp.stack([Ra, Rb, Rd, Rc, Rp]).reshape(5 * nRg, nphi * self.nZf)
-        Ct = self.RST @ stacked
+        Ct = rst @ stacked
         return jnp.concatenate([Ct.reshape(-1)[self._act], dG[None]])
 
     # -- exact diag(A^T A) ----------------------------------------------------------------------------------------
@@ -951,11 +962,23 @@ class _SplineFitSystem:
         data = jnp.asarray(self._dm, dtype=jnp.float64)
         pen = jnp.asarray(self._pm, dtype=jnp.float64)
 
-        @jax.jit
-        def chain(W, MR, MP, MZ):
+        def local_chain(W, MR, MP, MZ):
             X = jnp.einsum("abc,ck->abk", W, MZ)
             X = jnp.einsum("abk,bj->ajk", X, MP)
             return jnp.einsum("ajk,ai->ijk", X, MR)
+
+        if self.rows is None:
+            chain = jax.jit(local_chain)
+        else:
+            from jax.sharding import PartitionSpec as P
+            rows = self.rows
+            data, pen = rows.radial(self._dm), rows.radial(self._pm)
+            def local(W,MR,MP,MZ):
+                return jax.lax.psum(local_chain(W,MR,MP,MZ),rows.mesh.axis_names[0])
+            run = jax.jit(jax.shard_map(local,mesh=rows.mesh,
+                            in_specs=(rows.work,rows.work,P(),P()),out_specs=P(),check_vma=False))
+            def chain(W,MR,MP,MZ):
+                return run(W,rows.radial(MR),MP,MZ)
 
         passes = [
             (data, T1R * T1R, P0 * P0, Z0 * Z0, 1.0), (data, T2R * T2R, P1 * P1, Z0 * Z0, 1.0),
@@ -978,9 +1001,7 @@ class _SplineFitSystem:
         ir, ip, iz = np.unravel_index(self.d_glob, (self.nRg, self.nPg, self.nZg))
         return np.column_stack((self.Rg[ir], self.Pg[ip], self.Zg[iz]))
 
-    def assemble_rhs(self, bfield: Any, wall: Any) -> None:
-        """``B`` at the data points -> ``Bs = median |B|``, the scaled operator and right-hand side ``b``."""
-
+    def _sample_host_rhs(self, bfield):
         points = self.data_points()
         B = np.empty((points.shape[0], 3))
         for start in range(0, points.shape[0], _B_CHUNK):
@@ -992,11 +1013,29 @@ class _SplineFitSystem:
         self.set_scale(Bs)
         ir, ip, iz = np.unravel_index(self.d_glob, (self.nRg, self.nPg, self.nZg))
         sw = self._sR[ir] * self._sP[ip] * self._sZ[iz] / Bs
-        b = np.zeros(self.m)
-        for c in range(3):
-            b[c * self.Nd:(c + 1) * self.Nd] = sw * B[:, c]
-        self.b = jnp.asarray(b)
-        del B, points, b
+        if self.rows is not None:
+            self.b = self.rows.rhs(sw[:,None] * B)
+        else:
+            b = np.zeros(self.m)
+            for c in range(3):
+                b[c * self.Nd:(c + 1) * self.Nd] = sw * B[:, c]
+            self.b = jnp.asarray(b)
+        return Bs
+
+    def assemble_rhs(self, bfield: Any, wall: Any) -> None:
+        """Scale the operator and RHS by the median measured field magnitude."""
+        from ..build_mesh import current_mesh
+        from ._spline_rows import SplineRows
+        from .magnetic_field_evaluator import ComponentSplineBFieldEvaluator
+
+        mesh = current_mesh()
+        if mesh is not None and isinstance(bfield, ComponentSplineBFieldEvaluator) and bfield._coefficients is not None:
+            rows = SplineRows(self, mesh)
+            Bs, rhs = rows.normalized_rhs(*rows.sample_coils(bfield))
+            self.set_scale(Bs, rows=rows)
+            self.b = rhs
+        else:
+            Bs = self._sample_host_rhs(bfield)
         # G check: circulation along the vessel reference axis (R_a(phi), phi, Z_a(phi)) over the table planes of
         # one period, (1/N) sum [R B_phi + B_R dR_a/dphi + B_Z dZ_a/dphi] = G when B = grad(G phi + Phi~).
         planes = np.asarray(getattr(bfield, "phi", self.phi0 + self.period * np.arange(90) / 90), dtype=np.float64)
@@ -1009,6 +1048,15 @@ class _SplineFitSystem:
         self.diag.update(Bs=Bs, G_loop=G_loop, G_loop_kind="circulation along the vessel reference axis")
 
     # -- misfit monitor ---------------------------------------------------------------------------------------------
+    def angle_stats_kernel(self, sample):
+        if self.rows is not None:
+            return self.rows.angle_stats(sample)
+        angles = self.misfit_kernel(sample)
+        def stats(x):
+            angle = angles(x)
+            return jnp.sqrt(jnp.mean(angle**2)),angle.max()
+        return jax.jit(stats)
+
     def misfit_kernel(self, sample: np.ndarray | None = None) -> Callable:
         """``x -> tan angle(grad chi, B)`` at the data points ``sample`` (indices into the data rows; all if None).
 
@@ -1053,17 +1101,17 @@ def _lsmr_kernels(system: _SplineFitSystem, dn):
 
     @jax.jit
     def mv(y):
-        return system._matvec(y / dnj)
+        return system.matvec(y / dnj)
 
     @jax.jit
     def rmv(z):
-        return system._rmatvec(z) / dnj
+        return system.rmatvec(z) / dnj
 
     def _bidiag(u, v, alpha):
-        u = system._matvec(v / dnj) - alpha * u
+        u = system.matvec(v / dnj) - alpha * u
         beta = jnp.linalg.norm(u)
         u = jnp.where(beta > 0, u * (1.0 / beta), u)
-        vv = system._rmatvec(u) / dnj - beta * v
+        vv = system.rmatvec(u) / dnj - beta * v
         alpha_new = jnp.linalg.norm(vv)
         vv = jnp.where((beta > 0) & (alpha_new > 0), vv * (1.0 / alpha_new), jnp.where(beta > 0, vv, v))
         alpha_new = jnp.where(beta > 0, alpha_new, alpha)
@@ -1185,12 +1233,11 @@ class _MisfitMonitor:
         count = min(int(sample_size), system.Nd)
         self.sample = np.unique(np.round(np.linspace(0, system.Nd - 1, count)).astype(np.int64))
         self._dn = jnp.asarray(dn)
-        self._kernel = system.misfit_kernel(self.sample)
+        self._kernel = system.angle_stats_kernel(self.sample)
         self.history: list[dict[str, float]] = []
 
     def stats(self, y) -> tuple[float, float]:
-        angle = np.asarray(self._kernel(jnp.asarray(y) / self._dn))
-        return float(np.sqrt(np.mean(angle ** 2))), float(np.max(angle))
+        return tuple(map(float,self._kernel(jnp.asarray(y)/self._dn)))
 
     def __call__(self, itn, y_fn, normr, normar, normA, condA) -> bool:
         if self.every <= 0 or itn % self.every:
@@ -1267,10 +1314,10 @@ def _solve_system(system: _SplineFitSystem, *, y0_from: Callable | None, atol: f
 
 def _residual_stats(system: _SplineFitSystem, x) -> dict[str, float]:
     r = system.matvec(x) - system.b
-    nd3 = 3 * system.Nd
+    nd3 = 3 * (system.rows.dwidth if system.rows is not None else system.Nd)
     b = system.b
-    return {"weighted_relative_l2_error": float(jnp.sqrt(jnp.sum(r[:nd3] ** 2) / jnp.sum(b[:nd3] ** 2))),
-            "penalty_residual_norm": float(jnp.sqrt(jnp.sum(r[nd3:] ** 2)))}
+    return {"weighted_relative_l2_error":float(jnp.sqrt(jnp.sum(r[...,:nd3]**2)/jnp.sum(b[...,:nd3]**2))),
+            "penalty_residual_norm":float(jnp.sqrt(jnp.sum(r[...,nd3:]**2)))}
 
 
 def spline_scalar_potential_evaluator_from_bfield(
@@ -1402,12 +1449,12 @@ def spline_scalar_potential_evaluator_from_bfield(
     x, info = _solve_system(fine, y0_from=y0_from, atol=atol, btol=btol, conlim=conlim, maxiter=int(maxiter),
                             monitor=monitor, dn=dn)
     G = float(x[-1])
-    angle_all = np.asarray(fine.misfit_kernel(None)(x))
+    angle_rms, angle_max = map(float,fine.angle_stats_kernel(None)(x))
     stats = _residual_stats(fine, x)
     coef = np.asarray(fine._dense(x))
     say(f"[spline-eta] fine fit: {info['iterations']} iterations ({info['stop_reason']}) in {info['seconds']:.1f} s; "
-        f"G {G:.10g} (G_loop {G_loop:.10g}); misfit rms {np.sqrt(np.mean(angle_all ** 2)):.3e} "
-        f"max {angle_all.max():.3e}")
+        f"G {G:.10g} (G_loop {G_loop:.10g}); misfit rms {angle_rms:.3e} "
+        f"max {angle_max:.3e}")
     diagnostics = {
         "method": "uniform tensor-product B-spline least squares of grad(chi) vs B, interior Laplacian penalty",
         "degree": p, "h": float(h), "nphi": nphi, "gauss": gauss, "rho_data": float(rho_data), "lam": float(lam),
@@ -1423,7 +1470,7 @@ def spline_scalar_potential_evaluator_from_bfield(
                                                  "min_iterations": int(monitor_min_iterations),
                                                  "sample_points": int(monitor.sample.size),
                                                  "history": monitor.history},
-        "misfit_tan_angle_all_data": {"rms": float(np.sqrt(np.mean(angle_all ** 2))), "max": float(angle_all.max())},
+        "misfit_tan_angle_all_data": {"rms": float(angle_rms), "max": float(angle_max)},
         **stats,
         "seconds": float(time.perf_counter() - total_start),
     }

@@ -63,8 +63,8 @@ class BuildBudget:
             raise MemoryError(f"{stage} requires approximately {workspace} additional bytes, available {available}")
 
 
-def field_workspace_bytes(options):
-    """Estimate the fitting high-water mark from input dimensions before reading field arrays."""
+def field_workspace_bytes(options, *, checkpoint_bytes=None):
+    """Estimate the fresh fit or checkpoint restore before reading field arrays."""
     import math
     from netCDF4 import Dataset
     import numpy as np
@@ -81,6 +81,9 @@ def field_workspace_bytes(options):
     # Summed B_R, B_phi, B_Z and all three padded cubic coefficient tables, including
     # a prefiltering output while the other coefficient arrays are still live.
     field = 8 * (3 * field_cells + 4 * padded_cells)
+    if checkpoint_bytes is not None:
+        # Keep the original NPZ, unpacked fit and device representation in scope.
+        return int(field + 3 * checkpoint_bytes)
 
     wall = parse_kisslinger(options.vessel_path)["RZ"]
     h, pad = SPLINE_FIT["h"], SPLINE_FIT["pad"]

@@ -34,6 +34,16 @@ class EtaFilterArm:
         #: metric used to sample the table grid (beyond ``u = 1``, which ``MetricEvaluator`` rejects); ``None``: the JAX
         #: metric of ``reference.metric_evaluator``
         self.table_metric: Any = None
+        self._sampler = None
+
+    def build_sampler(self):
+        from ...build_mesh import current_mesh
+        from ...evaluators.build_coil_field import BuildFieldSampler
+
+        if self._sampler is None:
+            self._sampler = BuildFieldSampler(self.metric_evaluator, self.column_field.bfield_evaluator,
+                                              current_mesh())
+        return self._sampler
 
     @property
     def eta_filter(self) -> dict:
@@ -47,8 +57,18 @@ class EtaFilterArm:
         """Construct the shared table once on the build owner."""
         if self._table is None:
             nu, ntheta, u_max = self.table_grid
-            table = EtaFilterTable.from_column_field(self.column_field, nu=nu, ntheta=ntheta, u_max=u_max,
-                                                     sample_metric=self._table_metric())
+            from ...build_mesh import current_mesh
+            if current_mesh() is None:
+                table = EtaFilterTable.from_column_field(self.column_field, nu=nu, ntheta=ntheta, u_max=u_max,
+                                                         sample_metric=self._table_metric())
+            else:
+                from ...evaluators.eta_filtered_field import _U_AXIS
+                u = np.maximum(np.linspace(0., u_max, nu), _U_AXIS)
+                theta = np.arange(ntheta) * (2 * np.pi / ntheta)
+                columns = np.column_stack((np.repeat(u, ntheta), np.tile(theta, nu)))
+                coefficients = self.build_sampler().coefficients(columns, self.spec)
+                table = EtaFilterTable(coefficients.reshape(nu, ntheta, self.spec.n_coefficients, 3),
+                                       self.spec, u_max, metric_evaluator=self.column_field.metric_evaluator)
             rng = np.random.default_rng(20261004)
             points = np.column_stack((rng.uniform(.02, 1., EQUIVALENCE_POINTS),
                                       rng.uniform(0., 2 * np.pi, EQUIVALENCE_POINTS),

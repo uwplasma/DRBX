@@ -393,17 +393,16 @@ The example is `examples/inputs/fci_nodal_mms.toml`. See [FCI nodal manufactured
 | `fci_nodal.owners` | `int` | `1` | Number of owner slabs for the build and MMS. Each slab requires at least four eta planes. |
 | `fci_nodal.threads` | `int` | `2` | Positive numerical library thread limit per process. |
 | `fci_nodal.memory_budget_bytes` | `int | None` | `None` | Total build memory budget in bytes. With the default, the build uses 80% of the available host or job allocation. |
+| `fci_nodal.build_devices` | `int` | `1` | Number of local CPU devices in the build mesh. Independent of MMS owner count. |
 | `geometry.makegrid_path` | `Path` | `required` | MAKEGRID magnetic field archive. |
 | `geometry.vessel_path` | `Path` | `required` | Material vessel data. |
 | `geometry.makegrid_currents` | `tuple[float, ...]` | `required` | Currents in the archive's coil-group order. |
 | `geometry.rings` | `int` | `required` | Number of rings in the polygon band. |
 | `geometry.resolution` | `tuple[int, int, int]` | `required` | Cell-centre grid for the reference magnetic field normalization. |
-| `geometry.workers` | `int` | `1` | Local geometry build workers. |
 | `field_filter.max_harmonic_per_period` | `int` | `required` | Retained field-table harmonic cutoff. |
 | `field_filter.samples_per_period` | `int` | `required` | Samples of each column per field period. |
 | `field_filter.table_grid` | `tuple[int, int, float]` | `required` | Radial samples, poloidal samples and maximum logical radius. |
 | `field_filter.filter_map` | `bool` | `False` | Also low-pass the solved map in eta for filtered verification geometry. |
-| `parallel.workers` | `int` | `1` | Local workers for indexed parallel construction. |
 | `mms.field_profile` | `str` | `'wall_flat_temperature'` | Manufactured field profile `wall_flat_temperature` or `prescribed_wall_heat_flux`. |
 | `mms.wall_law` | `str` | `'floating_wall'` | Wall law `conducting_wall` or `floating_wall`. |
 | `mms.max_steps` | `int | None` | `None` | Positive step cap. With the cap omitted, advance to the native final milestone. |

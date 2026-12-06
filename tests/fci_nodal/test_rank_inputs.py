@@ -112,29 +112,33 @@ def test_ids_and_identical_nodal_patterns_share_storage(tmp_path):
         np.testing.assert_array_equal(read_csr(reader,names[1],0,3).toarray(),2*A.toarray())
 
 
-def test_destination_owner_transpose_canonical_across_batches(tmp_path,monkeypatch):
+@pytest.mark.parametrize("pattern", ["shared", "distinct", "different_windows"])
+def test_destination_owner_transpose_canonical_across_batches(tmp_path,monkeypatch,pattern):
     from drbx.fci_nodal.case import _nodal_transpose
     # Unequal owners, empty rows, and several incoming entries for a destination
     # in different source batches exercise both destination counts and cursors.
     C = sparse.csr_matrix([[0.,2.,0.,-1.,0.], [0.,0.,0.,0.,0.], [2.,3.,1.,4.,5.],
                            [0.,0.,0.,0.,-2.], [-3.,2.,3.,0.,0.]])
-    K = C.copy()
+    K = C[:,::-1].tocsr() if pattern == "distinct" else C.copy()
+    K.sort_indices()
     K.data = np.arange(1, C.nnz+1, dtype=float)
     mass = np.array([7.,13.,29.,17.,11.])
     cuts = (0,2,5)
-    parallel = [dict(C=C[a:b],K_N=K[a:b],H=mass[a:b]) for a,b in zip(cuts[:-1],cuts[1:])]
+    from drbx.fci_nodal.build_mesh import build_mesh
+    from drbx.fci_nodal.operator_build.parallel.row_csr import RowCSR
     filename = tmp_path/"case.nc"
     budget = BuildBudget(1800)
     monkeypatch.setattr(budget, "remaining", lambda stage: budget.limit)
-    chosen = []
-    owner_rows = _nodal_transpose._owner_rows
-    def record_batch(*args):
-        chosen.append(args[-1])
-        return owner_rows(*args)
-    monkeypatch.setattr(_nodal_transpose, "_owner_rows", record_batch)
-    with CaseWriter(filename) as writer:
-        _nodal_transpose.write_nodal_transposes(writer,parallel,cuts,{},budget,0)
-    assert 1 <= max(chosen) < max(q["C"].nnz for q in parallel)
+    with build_mesh(min(2, len(jax.local_devices(backend="cpu")))):
+        parallel = []
+        for a, b in zip(cuts[:-1], cuts[1:]):
+            piece = {key: RowCSR.from_blocks(5, [matrix[i:i+1] for i in range(a, b)])
+                     for key, matrix in (("C", C), ("K_N", K))}
+            if pattern == "different_windows":
+                piece["K_N"] = RowCSR.from_blocks(5, [K[a:b]])
+            parallel.append(dict(piece, H=mass[a:b]))
+        with CaseWriter(filename) as writer:
+            _nodal_transpose.write_nodal_transposes(writer,parallel,cuts,{},budget,0)
     with CaseReader(filename) as reader:
         for name, matrix in (("CT", C), ("BT", sparse.diags(1/mass) @ K)):
             expected = matrix.T.tocsr()
@@ -143,6 +147,29 @@ def test_destination_owner_transpose_canonical_across_batches(tmp_path,monkeypat
                 stored = read_csr(reader,"parallel/nodal/"+name,owner,5)
                 for field in ("indptr","indices","data"):
                     np.testing.assert_array_equal(getattr(stored,field),getattr(expected[a:b],field))
+
+
+def test_transpose_partitions_incoming_graph_and_checks_sparse_workspace(monkeypatch):
+    from drbx.fci_nodal.case._nodal_transpose import _destinations, write_nodal_transposes
+    from drbx.fci_nodal.operator_build.parallel.row_csr import RowCSR
+    from drbx.fci_nodal.build_mesh import build_mesh
+
+    # All the edges end on the final two nodes. Splitting at forward nnz counts
+    # would leave both high-degree transpose rows in the same receiving window.
+    matrix = sparse.coo_matrix((np.ones(12), (np.arange(12), [10,11]*6)), shape=(12,12)).tocsr()
+    cuts = (0, 0, 12)
+    budget = BuildBudget(64)
+    monkeypatch.setattr(budget, "remaining", lambda stage: budget.limit)
+    with build_mesh(1):
+        empty = RowCSR.from_blocks(12, [])
+        data = RowCSR.from_blocks(12, [matrix[:6], matrix[6:]])
+        bounds, owners, degree = _destinations([empty, data], cuts, 3)
+        assert owners == [1, 1, 1]
+        np.testing.assert_array_equal(bounds, [0, 10, 11, 12])
+        assert degree == 6
+        q = [dict(C=m, K_N=m, H=np.ones(m.shape[0])) for m in (empty, data)]
+        with pytest.raises(MemoryError, match="Routing nodal transpose"):
+            write_nodal_transposes(None, q, cuts, {}, budget, 0)
 
 
 @pytest.mark.parametrize("new_wall_coupling",[False,True])
@@ -163,13 +190,16 @@ def test_dirichlet_stiffness_and_wall_load_use_perpendicular_mass(tmp_path,new_w
     owners = []
     for p,(a,b) in enumerate(zip(cuts[:-1],cuts[1:])):
         hits = (wall[:,0]//2)==p
-        owners.append(dict(K_N=K[a:b],Rwall=R[hits],wall=wall[hits],area_ratio=ratio[hits],
-                           blocks=[(np.arange(2),np.eye(2),np.arange(2))]))
+        local = R[hits, a:b]
+        coef = wall[hits, 6] * ratio[hits] / wall[hits, 8]
+        gram = (local.T @ sparse.diags(coef) @ local).toarray()
+        owners.append(dict(K_N=K[a:b], dirichlet_grams={p:(np.arange(2), gram)}))
     filename = tmp_path/"case.nc"
     with CaseWriter(filename) as writer:
         patterns = {}
         write_matrix(writer,"parallel/nodal/stiffness",[o["K_N"] for o in owners],cuts,patterns=patterns)
-        _write_dirichlet(writer,owners,cuts,2,patterns,BuildBudget(1<<20),0)
+        with jax.enable_x64():
+            _write_dirichlet(writer,owners,cuts,2,patterns,BuildBudget(256<<20),0)
     coef = wall[:,6]*ratio/wall[:,8]
     with CaseReader(filename) as reader:
         KD = sparse.vstack([read_csr(reader,"parallel/nodal/dirichlet_stiffness",p,n) for p in range(2)])
@@ -186,3 +216,116 @@ def test_dirichlet_stiffness_and_wall_load_use_perpendicular_mass(tmp_path,new_w
         mass = np.array([.4,1.,.5,.9])[:,None]
         rhs = (R.T@(coef[:,None]*g)-KD@u)/mass
         np.testing.assert_allclose(rhs,(-K@u + R.T@(coef[:,None]*(g-R@u)))/mass)
+
+
+@pytest.mark.parametrize("known_supports", [False, True])
+def test_stencil_codes_preserve_first_occurrence_across_shards_and_hash_collisions(tmp_path, known_supports):
+    from drbx.fci_nodal.build_mesh import build_mesh
+    from drbx.fci_nodal.case.storage import CaseArrays
+    from drbx.fci_nodal.operator_build.parallel.row_csr import RowCSR
+    from drbx.fci_nodal.operators.parallel.case_sparse import read_ids, write_ids
+
+    # The first two rows deliberately collide under the device grouping hash.
+    supports = ((0, 100), (64, 73), (), (5,))
+    def matrix(ids):
+        groups = [np.asarray(supports[i], np.int32) for i in ids]
+        ptr = np.r_[0, np.cumsum([len(row) for row in groups])]
+        cols = np.concatenate(groups)
+        return sparse.csr_matrix((np.ones(len(cols)), cols, ptr), shape=(len(ids), 101))
+
+    left, right = [0, 1, 0, 2, 1], [2, 3, 0, 3]
+    devices = min(2, len(jax.local_devices()))
+    with build_mesh(devices) as mesh:
+        arrays = CaseArrays({})
+        matrices = {side: RowCSR.from_blocks(101, (matrix(ids[:3]), matrix(ids[3:])))
+                    for side, ids in (("L", left), ("R", right))}
+        if known_supports:
+            for side, ids in (("L", left), ("R", right)):
+                matrix = matrices[side]
+                matrix.stencil_supports = lambda owner: supports[owner]
+                matrix.stencil_owner_chunks = tuple(jax.device_put(np.asarray(ids[a:b], np.int32), col.device)
+                                                    for a, b, _, col, _ in matrix.device_windows())
+        write_stencils(arrays, 0, matrices)
+        codes = arrays.arrays[path(0, "parallel/faces/L/stencil")][2]
+        assert len(codes) == 2 and all(isinstance(x, jax.Array) for x in codes)
+        assert tuple(x.device for x in codes) == tuple(mesh.devices.flat[k % devices] for k in range(2))
+        samples = jax.device_put(np.asarray([3, 4, 4, 6], np.int32), jax.sharding.NamedSharding(mesh, jax.P("work")))
+        write_ids(arrays, "samples", samples)
+        write_ids(arrays, "ordered", range(17, 29))
+        filename = tmp_path / "stencils.nc"
+        with CaseWriter(filename, arrays.metadata) as writer:
+            arrays.export(writer)
+    with CaseReader(filename) as reader:
+        np.testing.assert_array_equal(reader.read(path(0, "parallel/faces/L/stencil")), left)
+        np.testing.assert_array_equal(reader.read(path(0, "parallel/faces/R/stencil")), right)
+        ptr, index = read_stencils(reader, 0)
+        np.testing.assert_array_equal(ptr, [0, 2, 4, 4, 5])
+        np.testing.assert_array_equal(index, [0, 100, 64, 73, 5])
+        np.testing.assert_array_equal(read_ids(reader, "samples"), [3, 4, 4, 6])
+        np.testing.assert_array_equal(read_ids(reader, "ordered"), np.arange(17, 29))
+
+
+def test_limiter_diagonal_handles_asymmetric_windows_and_repeated_packets(monkeypatch):
+    from drbx.fci_nodal.build_mesh import build_mesh
+    from drbx.fci_nodal.case.storage import CaseArrays
+    from drbx.fci_nodal.operator_build.parallel.row_csr import RowCSR
+
+    # The lower triangle deliberately differs. An incoming edge must use the
+    # positive weight from the upper triangle, even across device/owner cuts.
+    n = 271
+    rng = np.random.default_rng(713)
+    raw = rng.normal(size=(n, n))
+    raw[16] = 0
+    raw[89, 90:] = 0
+    K = sparse.csr_matrix(raw)
+    cuts = np.array([0, 89, n])
+    expected_diagonal = K.diagonal().copy()
+    left, right = np.where(np.triu(raw, 1) > 0)
+    for endpoint in (left, right):
+        np.add.at(expected_diagonal, endpoint, raw[left, right])
+    budget = BuildBudget(2 << 20)
+    # Keep packet sizing deterministic even on a cold JAX process.
+    monkeypatch.setattr(budget, "remaining", lambda stage: budget.limit)
+    with build_mesh(min(4, len(jax.local_devices(backend="cpu")))):
+        matrices = [RowCSR.from_blocks(n, (K[a:min(a + 73, stop)] for a in range(start, stop, 73)))
+                    for start, stop in zip(cuts[:-1], cuts[1:])]
+        arrays = CaseArrays({})
+        _limiter(arrays, matrices, cuts, budget)
+        for p, (a, b) in enumerate(zip(cuts[:-1], cuts[1:])):
+            def read(key):
+                return np.concatenate(arrays.arrays[path(p, "limiter/" + key)][2])
+            upper = sparse.triu(K, k=1, format="csr")[a:b]
+            want = upper.indices[upper.data > 0]
+            local = K[a:b]
+            positions = read("entries")
+            np.testing.assert_array_equal(local.indices[positions], want)
+            np.testing.assert_array_equal(read("right"), right[(right >= a) & (right < b)] - a)
+            np.testing.assert_allclose(read("diagonal"), expected_diagonal[a:b], rtol=5e-14, atol=1e-14)
+
+
+@pytest.mark.parametrize("limit,direction", [(15_000, "forward"), (22_200, "reverse")])
+def test_limiter_exchange_routes_respect_memory_budget(monkeypatch, limit, direction):
+    from drbx.fci_nodal.build_mesh import build_mesh
+    from drbx.fci_nodal.case.storage import CaseArrays
+    from drbx.fci_nodal.operator_build.parallel.row_csr import RowCSR
+
+    # Every left-owner row references the same right-owner nodes. The forward
+    # route shares those node keys, while the reverse route has one per edge.
+    n = 16
+    dense = np.eye(2 * n)
+    dense[:n, n:] = 1.
+    matrix = sparse.csr_matrix(dense)
+    cuts = np.array([0, n, 2 * n])
+    budget = BuildBudget(limit)
+    # Isolate the workspace estimates from RSS changes during JAX compilation.
+    monkeypatch.setattr(budget, "remaining", lambda stage: limit)
+    arrays = CaseArrays({})
+
+    with build_mesh(1):
+        matrices = [RowCSR.from_blocks(2 * n, [matrix[a:b]]) for a, b in zip(cuts[:-1], cuts[1:])]
+        with pytest.raises(MemoryError, match=f"Limiter {direction} exchange routes"):
+            _limiter(arrays, matrices, cuts, budget)
+
+    assert path(0, "limiter/entries") in arrays.arrays
+    assert (path(0, "limiter/forward/slots") in arrays.arrays) == (direction == "reverse")
+    assert path(1, "limiter/reverse/slots") not in arrays.arrays

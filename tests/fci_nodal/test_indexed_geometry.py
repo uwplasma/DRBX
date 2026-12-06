@@ -4,7 +4,7 @@ import pytest
 
 from drbx.fci_nodal.evaluators.eta_filtered_field import EtaFilterSpec
 from drbx.fci_nodal.geometry_build.indexed import IndexedGeometry
-from drbx.fci_nodal.geometry_build.numerics import face_quadrature
+from drbx.fci_nodal.geometry_build.indexed_kernels import quadrature_values
 from drbx.fci_nodal.geometry_build.options import GeometryOptions
 
 
@@ -42,12 +42,126 @@ def test_canonical_geometry_reads_preserve_caller_order(symmetry, nfp):
 
 
 def test_metric_face_quadrature_preserves_area_and_field_projection():
-    records = np.zeros((2, 9))
+    import jax
+    records = np.zeros((2, 10))
+    records[:, -1] = [3., 2.]
     records[:, 2:4] = [[0, .5], [-.75, 0]]
     def field(q):
         A = np.broadcast_to(np.diag([2., 3., 4.]), (len(q), 3, 3))
         B = np.broadcast_to([1., 0., -2.], (len(q), 3))
-        return B, np.full(len(q), 4.), A, q
-    q, mu = face_quadrature(dict(HOP=.25), field, 2, dict(records=records, areas=np.array([3., 2.])))
+        return q, A, B, np.full(len(q), 4.)
+    with jax.enable_x64():
+        q, mu, valid = quadrature_values(records, np.ones(2, bool), .75, field)
+    assert np.all(valid)
     np.testing.assert_allclose(q, [[.5, np.pi/2, .75], [.75, np.pi, .75]])
     np.testing.assert_allclose(mu, [72., 32.])
+
+
+def test_indexed_quadrature_is_identical_when_neighbor_tiles_have_more_faces():
+    import jax
+    import jax.numpy as jnp
+    from types import SimpleNamespace
+    from drbx.fci_nodal.geometry_build.indexed_kernels import IndexedKernels
+
+    def evaluate(q):
+        jac = jnp.broadcast_to(jnp.eye(3), (len(q), 3, 3))
+        field = jnp.column_stack((jnp.cos(q[:, 1]), q[:, 0], jnp.sin(q[:, 0]) + 1.))
+        return q, jac, field, jnp.linalg.norm(field, axis=1)
+
+    rng = np.random.default_rng(177)
+    rows = rng.uniform(.1, .6, size=(101, 10))
+    context = SimpleNamespace(evaluator=SimpleNamespace(fn=evaluate))
+    with jax.enable_x64():
+        inputs = (jnp.asarray(rows), jnp.arange(len(rows)), jnp.ones(len(rows), bool),
+                  jnp.asarray(rows[:, -1]), .71)
+        kernel = jax.jit(lambda size, *args: IndexedKernels._quadrature(context, size, *args),
+                         static_argnums=0)
+        expected, counts = kernel(128, *inputs)
+        actual, other_counts = kernel(2048, *inputs)
+        np.testing.assert_array_equal(counts, [len(rows), 0, 0])
+        np.testing.assert_array_equal(other_counts, counts)
+        np.testing.assert_array_equal(actual[:len(rows)], expected[:len(rows)])
+
+
+def test_tile_query_counts_overflow_and_keeps_canonical_ids():
+    import jax
+    import jax.numpy as jnp
+    from drbx.fci_nodal.geometry_build.tile_candidates import TileCandidates
+
+    centers = np.random.default_rng(9).uniform(-1, 1, (120, 2))
+    corners = centers - .12, centers + .12
+    lows = np.array([[-1., -1.], [-.25, -.25], [2., 2.], corners[1][11]])
+    highs = np.array([[1., 1.], [.25, .25], [3., 3.], corners[1][11]])
+    with jax.enable_x64():
+        index = TileCandidates(*corners)
+        for capacity in (2, 120):
+            ids, counts = jax.jit(jax.vmap(lambda a, b: index.query(a, b, capacity)))(
+                jnp.asarray(lows), jnp.asarray(highs))
+            for i, (lo, hi) in enumerate(zip(lows, highs, strict=True)):
+                expected = np.flatnonzero(((corners[1] >= lo-1e-13) & (corners[0] <= hi+1e-13)).all(1))
+                assert counts[i] == len(expected)
+                if len(expected) <= capacity:
+                    np.testing.assert_array_equal(ids[i, :len(expected)], expected)
+
+
+@pytest.mark.parametrize("steps", [3, 4])
+def test_compact_midpoint_matches_dense_hit_and_hermite_sample(steps):
+    import jax
+    import jax.numpy as jnp
+    from types import SimpleNamespace
+    from drbx.fci_nodal.geometry_build.compiled_fieldline_tracer import _make
+
+    def field(q):
+        B = jnp.broadcast_to(jnp.array([.5, .1, 1.]), q.shape)
+        return q, jnp.broadcast_to(jnp.eye(3), (len(q), 3, 3)), B, jnp.linalg.norm(B, axis=1)
+
+    with jax.enable_x64():
+        ev = SimpleNamespace(_evaluate=field)
+        seeds = jnp.array([[.3, .4, 6.2], [.99, .8, 6.2], [.94, .3, 0.]])
+        delta = jnp.array([-.2, .2, .2])
+        args = seeds, delta, jnp.inf, -jnp.inf, 0., 6.
+        dense, checks = _make(ev, steps)(*args)
+        (valid, point), compact_checks = _make(ev, steps, midpoint=True)(*args)
+        np.testing.assert_array_equal(compact_checks, checks)
+        segment = steps // 2
+        frac = steps * .5 - segment
+        expected = np.einsum('c,ncd->nd', np.array([1., frac, frac**2, frac**3]),
+                             dense['history'][:, segment])
+        np.testing.assert_allclose(point, expected, rtol=0., atol=2e-15)
+        t = abs((dense['wall'][:, 2]-seeds[:, 2]+np.pi) % (2*np.pi)-np.pi)/abs(delta)
+        np.testing.assert_array_equal(valid, np.where(dense['hit'], t, 1.) >= .5)
+        assert valid.any() and not valid.all()
+
+
+def test_sharded_index_reads_virtual_periods_without_reordering():
+    import jax
+    from types import SimpleNamespace
+    from drbx.fci_nodal.build_mesh import build_mesh
+    from drbx.fci_nodal.operator_build.parallel.assemble_joint import PeriodicPolygonFaces
+
+    d = min(len(jax.local_devices()), 2)
+    options = GeometryOptions(planes=4, resolution=4, symmetry="nfp", field_periods=2,
+                              field_filter=EtaFilterSpec(nfp=2))
+    source = [np.ones((2, 11)), np.ones((3, 11))]
+    context = SimpleNamespace(copies=2, period_angle=np.pi, gu=SimpleNamespace(P=10), N=4, NP=2)
+    with jax.enable_x64(), build_mesh(d):
+        poly = PeriodicPolygonFaces([jax.device_put(np.arange(22.).reshape(2, 11))], context)
+        index = IndexedGeometry(options, 10, poly, np.empty((0, 10)), source)
+        assert index.face_period_planes == 2
+        assert list(index.source_face_ranges(rows=2)) == [(0, 2), (4, 6), (8, 10), (10, 11)]
+        base = np.array([0, 4, 8, 1, 5, 10, 8])
+        rotated = index.period_face_ids(base, 1)
+        np.testing.assert_array_equal(rotated, [2, 6, 11, 3, 7, 13, 11])
+        rows = index.take_sharded("faces", rotated)
+        assert len(rows.addressable_shards) == d
+        expected = np.asarray(index.take("faces", base))
+        actual = np.asarray(rows)[:len(base)]
+        np.testing.assert_array_equal(actual[:, :2], (expected[:, :2] + 20) % 40)
+        np.testing.assert_allclose(actual[:, 4], (expected[:, 4] + np.pi) % (2*np.pi))
+
+        for columns in ((0, 1, 4), (5, 6, 7, 8, 9, 10), (4, 0, 4)):
+            subset = index.take_columns("faces", rotated, columns)
+            np.testing.assert_array_equal(subset, np.asarray(rows)[:, columns])
+            assert len(subset.addressable_shards) == d
+        empty = index.take_columns("wall", [], (0, 2))
+        assert empty.shape == (0, 2)

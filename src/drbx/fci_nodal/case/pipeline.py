@@ -39,12 +39,21 @@ def field_identity(science, digests):
 
 
 def assemble(options, directory):
+    from ..build_mesh import build_mesh
+
+    with build_mesh(options.build_devices) as mesh:
+        print(f"Build mesh: {mesh.size} local CPU devices, {options.stage_threads} native threads", flush=True)
+        return _assemble(options, directory)
+
+
+def _assemble(options, directory):
     import jax
     import numpy as np
 
     from .budget import BuildBudget, available_budget, field_workspace_bytes
-    from .fields import build_fields
-    from .storage import CaseWriter
+    from .fields import build_fields, checkpoint_fields, pack_fields
+    from ..operator_build.parallel._ray_journal import RayJournal
+    from .storage import CaseArrays, CaseWriter
     from ..operators.nodal.nodal_layout_specs import build_zernike_core_ring_layout
     from ..operator_build.parallel.driver import build_polygon
     from ..geometry_build import build_indexed_geometry
@@ -53,15 +62,20 @@ def assemble(options, directory):
 
     jax.config.update("jax_enable_x64", True)
     budget = BuildBudget(available_budget(options.memory_budget_bytes))
-    budget.require(field_workspace_bytes(options.metric), "Metric and field fitting")
     science, digests = settings(options), source_hashes(options)
     identity = field_identity(science, digests)
-    print("Fitting the metric and filtered field", flush=True)
-    fields = build_fields(options.metric, identity)
+    tracing = directory / "tracing"
+    fields = checkpoint_fields(options.metric, identity, tracing, budget)
+    if fields is None:
+        budget.require(field_workspace_bytes(options.metric), "Metric and field fitting")
+        print("Fitting the metric and filtered field", flush=True)
+        fields = build_fields(options.metric, identity)
+    else:
+        print("Restored the fitted metric and field from the tracing checkpoint", flush=True)
     layout = build_zernike_core_ring_layout(options.geometry.resolution, n_eta=options.geometry.planes)
     edges = SlabLayout(layout.n_eta, options.owners).edges
     print("Tracing and assembling polygons", flush=True)
-    faces, wall = build_polygon(options.polygon, checkpoint_dir=directory/"tracing",
+    faces, wall = build_polygon(options.polygon, checkpoint_dir=tracing, make_fit=lambda: pack_fields(fields),
             metric_evaluator=fields.metric, field_table=fields.table, input_identity=identity,
             memory_budget_bytes=budget.remaining("polygon"))
     print("Building indexed geometry", flush=True)
@@ -86,14 +100,21 @@ def assemble(options, directory):
     gc.collect()
     from ._wall_data import write_operators
 
-    metadata = dict(scientific_settings=science, sources=digests, owners=options.owners,
+    metadata = dict(scientific_settings=science, sources=digests, fitted_field_sha256=RayJournal.fit_digest_at(tracing),
+                    owners=options.owners,
                     resolution=layout.n, eta_planes=layout.n_eta, nodes_per_plane=layout.P,
                     nfp=options.geometry.field_periods, symmetry=options.geometry.symmetry,
                     owner_plane_offsets=list(map(int, edges)), tau=options.runtime.tau, mu=options.runtime.mu,
                     reference_magnetic_field=reference_field)
+    print("Finalizing operator layouts", flush=True)
+    arrays = CaseArrays(metadata)
+    arrays.write("grid/owner_plane_offsets", np.asarray(edges, np.int32))
+    write_operators(arrays, options=options.runtime, layout=layout, edges=edges, parallel=parallel,
+                    perp=perp, evaluator=evaluator, memory_budget_bytes=budget.remaining("layouts"))
+    arrays.wait()
+    del parallel, perp, evaluator
+    gc.collect()
     print("Writing case.nc", flush=True)
     with CaseWriter(directory/"case.nc", metadata, locked=True) as writer:
-        writer.write("grid/owner_plane_offsets", np.asarray(edges, np.int32))
-        write_operators(writer, options=options.runtime, layout=layout, edges=edges, parallel=parallel,
-                        perp=perp, evaluator=evaluator, memory_budget_bytes=budget.remaining("export"))
+        arrays.export(writer)
     return directory/"case.nc"

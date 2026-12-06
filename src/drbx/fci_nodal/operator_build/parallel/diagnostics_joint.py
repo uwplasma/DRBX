@@ -29,11 +29,8 @@ def bind(context, repaired_tiling_audit_stats):
 
 
     def main():
-     source=ROOT/('base_polygon');base=load(source/'arrays/polygon_flux_residuals');phi=base['phi'][:NP];scope=base['scope'][:NP];cells=gu.build()[1];P=gu.P;geo=load(OUT/f'arrays/polygon_geometry_N{N}');a=load(OUT/f'arrays/wall_rows_N{N}');fp=load(OUT/f'arrays/face_flux_N{N}')['psi'];face=np.zeros((N,P,2));midpoint_wall_flux=np.zeros_like(face);plane_seeded_wall_flux=np.zeros_like(face)
-     for s,j in [(1,0),(0,1)]:np.add.at(face.reshape(-1,2),(geo['faces'][:,j].astype(int),s),fp)
-     for kind,out in [(1,midpoint_wall_flux),(2,plane_seeded_wall_flux)]:
-      mask=a['kind']==kind;np.add.at(out.reshape(-1,2),(a['wall'][mask,0].astype(int),((a['side'][mask]+1)//2).astype(int)),a['psi'][mask])
-     face=face[:NP];midpoint_wall_flux=midpoint_wall_flux[:NP];plane_seeded_wall_flux=plane_seeded_wall_flux[:NP];assert np.allclose(plane_seeded_wall_flux,base['plane_seeded_wall_rows'][:NP],atol=1e-15,rtol=1e-12);comp=phi[:,:,None]-face-midpoint_wall_flux;delta=comp-plane_seeded_wall_flux;rd=delta/phi[:,:,None];has_plane_seeded_wall=plane_seeded_wall_flux>0;negative=scope&(comp<0);floor=np.minimum(phi[:,:,None]-face,0)/phi[:,:,None]
+     source=ROOT/('base_polygon');base=load(source/'arrays/polygon_flux_residuals');phi=base['phi'][:NP];scope=base['scope'][:NP];cells=gu.build()[1];P=gu.P;joint=load(OUT/f'arrays/joint_flux_N{N}')
+     face,midpoint_wall_flux,plane_seeded_wall_flux=(joint[name] for name in ('face','midpoint','seeded'));assert np.allclose(plane_seeded_wall_flux,base['plane_seeded_wall_rows'][:NP],atol=1e-15,rtol=1e-12);comp=phi[:,:,None]-face-midpoint_wall_flux;delta=comp-plane_seeded_wall_flux;rd=delta/phi[:,:,None];has_plane_seeded_wall=plane_seeded_wall_flux>0;negative=scope&(comp<0);floor=np.minimum(phi[:,:,None]-face,0)/phi[:,:,None]
      groups=dict(global_=np.ones(P,bool),core=cells[:,0]<gu.build()[0].blocks[0].R_c-1e-12,interface=(cells[:,0]>=gu.build()[0].blocks[0].R_c-1e-12)&(cells[:,0]<gu.build()[0].blocks[0].R_c+3/N-1e-12),interior=(cells[:,0]>=gu.build()[0].blocks[0].R_c+3/N-1e-12)&(cells[:,0]<(N-4)/N-1e-12),outer_three=(cells[:,0]>=(N-4)/N-1e-12)&(cells[:,1]<1-1e-12),wall_ring=cells[:,1]==1);groups['global']=groups.pop('global_');rows=[]
      for region,reg in groups.items():
       for s,label in enumerate(['backward','forward']):
@@ -44,7 +41,7 @@ def bind(context, repaired_tiling_audit_stats):
         rows.append(dict(N=N,eta_planes=N,BC='no PDE BC',measurement='static geometry',region=region,side=label,group=group,cells_full=COPIES*int(mask.sum()),residual=repaired_tiling_audit_stats(rd[:,:,s][mask]),prior=repaired_tiling_audit_stats(base['delta_over_phi'][:NP,:,s][mask]),face_only_floor=repaired_tiling_audit_stats(floor[:,:,s][mask])))
      save(OUT/f'arrays/delta_N{N}',phi=phi,face=face,midpoint_wall_rows=midpoint_wall_flux,plane_seeded_wall_rows=plane_seeded_wall_flux,delta=delta,delta_over_phi=rd,scope=scope,with_plane_seeded_wall_rows=has_plane_seeded_wall,negative_complement=negative,complement=comp,face_overcoverage_floor=floor,**{'G_'+k:v for k,v in groups.items()})
      dump(OUT/f'balance_N{N}',dict(complete=True,N=N,metric='Unweighted cell RMS of signed delta/Phi; full-torus counts, original complete geometric scope retained; merge preserves every owner-side wall flux.',rows=rows,negative_complements_full=COPIES*int(negative.sum()),negative_rows=[dict(plane=int(k),cell=int(j),side=int(2*s-1),complement=float(comp[k,j,s]),delta_over_phi=float(rd[k,j,s])) for k,j,s in np.argwhere(negative)],face_floor_definition='min(Phi-G,0)/Phi',new_rays=0))
-     cov=context.report(source/'coverage');total=float(a['psi'][a['kind']<3].sum());gap=cov['reference']-total;account={};support=[]
+     cov=context.report(source/'coverage');total=float(joint['total']);gap=cov['reference']-total;account={};support=[]
      refsum=0.
      for k in range(NP):
       z=load(ROOT/f'base_polygon/arrays/wall_reference_{k}');old=load(ROOT/f'base_polygon/arrays/reference_support_{k}');ids=np.flatnonzero(~z['hit']);q=z['endpoint'][ids];xy=q[:,0,None]*np.c_[np.cos(q[:,1]),np.sin(q[:,1])];cat=old['category'].astype('<U64');eligible=old['plane_seeded_wall_rows_eligible']

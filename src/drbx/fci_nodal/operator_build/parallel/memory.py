@@ -1,150 +1,67 @@
-"""Construct owner-local parallel operators from in-memory indexed geometry."""
-from collections import deque
-from concurrent.futures import ThreadPoolExecutor
-
+"""Build canonical parallel operators with one shared numerical mesh."""
+import jax
+import jax.numpy as jnp
 import numpy as np
-from scipy import sparse
-from scipy.linalg import lu_factor
 
+from ...build_mesh import current_mesh
+from ...geometry_build.face_bank import with_interface
 from ...case.budget import BuildBudget
 from ...operators.parallel.geometry_io import Layout
-from ...operators.parallel.weights import FitTable, POWERS
-from .face_operators import csr_rows, face_leaf
-from .indexed_partials import Tree
-from .jump_records import group_keys, select
-from .mass import wall_batch
-from .weights import WallExpandedBlockFit
+from ...operators.parallel.weights import POWERS
+from .face_projection import face_matrices, operator_period, take_columns
+from .jump_records import select
+from .mass import wall_area, wall_factor
+from .row_csr import RowCSR
+from .selected_faces import COLUMNS, SelectedFaces, capture
+from .weights import build_fit_table, evaluate_rows
+from .vectors import DeviceVector, local_chunks
 
 
-def _array_bytes(value):
-    if sparse.issparse(value):
-        return value.data.nbytes + value.indices.nbytes + value.indptr.nbytes
-    if isinstance(value, dict):
-        return sum(_array_bytes(array) for array in value.values())
-    if isinstance(value, (list, tuple)):
-        return sum(_array_bytes(array) for array in value)
-    return value.nbytes
-
-
-def _routes(geometry, layout):
+def _routes(geometry, layout, rows=32000):
     used = np.zeros(layout.period_nodes, bool)
-    wall = geometry.wall
-    wall_keys = np.unique(wall[:, 0].astype(np.int64) % len(used))
-    used[wall_keys] = True
+    wall_used = np.zeros_like(used)
+    wall_planes = np.empty(geometry.shape('wall')[0],np.int32)
+    def owners(name,columns):
+        if hasattr(geometry,"owner_windows"):
+            yield from geometry.owner_windows(name,rows)
+            return
+        ranges = (geometry.source_face_ranges(rows) if name=="faces" and hasattr(geometry,"source_face_ranges")
+                  else geometry.ranges(name,rows))
+        for lo,hi in ranges:
+            values = take_columns(geometry,name,np.arange(lo,hi),columns)
+            yield lo,np.asarray(values,np.int64)[:hi-lo]
+
+    for lo,values in owners("wall",(0,)):
+        ids = values[:,0]
+        wall_used[ids % layout.period_nodes] = True
+        wall_planes[lo:lo+len(ids)] = ids // layout.P
     by_plane = [[] for _ in range(layout.eta_planes)]
-    for lo, hi in geometry.ranges("faces"):
-        own = geometry.read("faces", lo, hi)[:, :2].astype(np.int64)
+    period = getattr(geometry,"face_period_planes",layout.eta_planes)
+    for lo,own in owners("faces",(0,1)):
         used[own % layout.period_nodes] = True
-        planes = own[:, 0] // layout.P
-        for plane in np.unique(planes):
-            by_plane[plane].append(lo + np.flatnonzero(planes == plane))
-    return np.flatnonzero(used), wall_keys, [
-        np.concatenate(ids) if ids else np.empty(0, np.int64) for ids in by_plane]
+        launch = own[:,0] // layout.P
+        for plane in np.unique(launch):
+            by_plane[plane].append(lo + np.flatnonzero(launch == plane))
+    routed = [np.concatenate(ids) if ids else np.empty(0,np.int64) for ids in by_plane]
+    for ids in routed:
+        if np.any(ids[1:]<ids[:-1]):
+            ids.sort()
+    if period < layout.eta_planes and hasattr(geometry, "source_face_ranges"):
+        for plane in range(period, layout.eta_planes):
+            routed[plane] = geometry.period_face_ids(routed[plane%period], plane//period)
+        # Independent parallel fit periods can span several geometry periods.
+        shifted = used.copy()
+        for shift in range(period, layout.eta_planes, period):
+            used |= np.roll(shifted,shift*layout.P)
+    return np.flatnonzero(used | wall_used),np.flatnonzero(wall_used),routed,wall_planes
 
 
-class _Faces:
-    def __init__(self, geometry):
-        self.geometry = geometry
-
-    def __getitem__(self, selection):
-        return self.geometry.read("faces", selection.start, selection.stop)
-
-
-def _face_matrices(geometry, layout, options, table, budget, retained):
-    # Preserve the binary reduction order of numerical shards independently of
-    # worker completion order. At most one outstanding shard per worker.
-    workspace = min(geometry.shape("faces")[0], options.face_chunk) * table.width * 512
-    budget.require(workspace, "One face assembly batch", retained=retained)
-    headroom = min(budget.limit - retained, budget.remaining("Face assembly"))
-    workers = min(options.workers, max(1, headroom // max(1, workspace)))
-    windows = [(a, min(a + 256, b)) for first, b in zip(layout.plane_offsets[:-1], layout.plane_offsets[1:])
-               for a in range(first, b, 256)]
-    reducers = [{name: Tree() for name in ("C", "K", "H0")} for _ in windows]
-    faces = _Faces(geometry)
-
-    def assemble(bounds):
-        return face_leaf(*bounds, options, faces, table)
-
-    tree_bytes = largest_tree = 0
-    def reduce_leaf(leaf):
-        nonlocal tree_bytes, largest_tree
-        leaf_bytes = sum(value.nbytes for value in leaf.values())
-        # Subsetting and a CSR addition can each create remapped copies of a window.
-        budget.require(4 * (leaf_bytes + largest_tree), "Face reduction",
-                       retained=retained + tree_bytes + leaf_bytes)
-        for (a, b), block in zip(windows, reducers, strict=True):
-            for key, value in leaf.items():
-                loc = np.searchsorted(value.rows, [a, b])
-                tree = block[key]
-                prior = tree.nbytes
-                tree.push(value.subset(a, b) if loc[1] > loc[0] else None)
-                tree_bytes += tree.nbytes - prior
-                largest_tree = max(largest_tree, tree.nbytes)
-
-    tasks = geometry.ranges("faces", options.shard_rows)
-    if workers == 1:
-        for bounds in tasks:
-            budget.require(workspace, "Next face assembly batch", retained=retained + tree_bytes)
-            reduce_leaf(assemble(bounds))
-    else:
-        with ThreadPoolExecutor(workers) as pool:
-            pending = deque()
-            for bounds in tasks:
-                # A prior shard may have filled a reduction tree. Drain pending work
-                # in canonical order and shrink concurrency as those trees grow.
-                while pending and (len(pending) == workers or
-                        (len(pending) + 1) * workspace > budget.limit - retained - tree_bytes):
-                    reduce_leaf(pending.popleft().result())
-                budget.require(workspace, "Next face assembly batch", retained=retained + tree_bytes)
-                pending.append(pool.submit(assemble, bounds))
-            while pending:
-                reduce_leaf(pending.popleft().result())
-    budget.require(4 * largest_tree + layout.nodes * 8, "Face matrix assembly",
-                   retained=retained + tree_bytes)
-    c, k = [], []
-    h = np.zeros(layout.nodes)
-    for (a, b), block in zip(windows, reducers, strict=True):
-        for key, dest in (("C", c), ("K", k)):
-            part = block.pop(key).total()
-            dest.append(sparse.csr_matrix((b - a, layout.nodes)) if part is None
-                        else csr_rows(part, a, b, layout.nodes))
-        mass = block.pop("H0").total()
-        if mass is not None:
-            h[mass.rows] = mass.value
-    stack_bytes = _array_bytes(c) + _array_bytes(k)
-    budget.require(stack_bytes, "Stacked face matrices", retained=retained + stack_bytes + h.nbytes)
-    return sparse.vstack(c, format="csr"), sparse.vstack(k, format="csr"), h
-
-
-def _wall_plane(evaluator, table, layout, plane, wall, h0, budget, retained):
-    begin, size = int(layout.plane_offsets[plane]), layout.P
-    rows = []
-    # Wall interpolation rows and their stack coexist until the local mass is formed.
-    budget.require(2 * len(wall) * (table.width * 12 + 8)
-                   + min(1024, len(wall)) * table.width * 224,
-                   "Wall interpolation", retained=retained)
-    ratio = np.empty(len(wall))
-    for lo in range(0, len(wall), 1024):
-        sl = slice(lo, lo + 1024)
-        r, ratio[sl] = wall_batch(evaluator, table, layout, wall[sl], begin, size)
-        rows.append(r)
-    r = sparse.vstack(rows, format="csr") if rows else sparse.csr_matrix((0, size))
-    weights = wall[:, 6] * wall[:, 8]
-    mass = h0 + r.T @ weights
-    if np.any(mass <= 0) or not np.isfinite(mass).all():
-        raise ArithmeticError("Parallel mass must be finite and positive")
-    active = np.unique(r.indices[r.data != 0])
-    block = None
-    if active.size:
-        budget.require(64 * len(active)**2, "Wall mass factor",
-                       retained=retained + _array_bytes(r) + _array_bytes(rows))
-        m = (sparse.diags(mass) - r.T @ sparse.diags(weights) @ r).tocsr()
-        dense = m[active][:, active].toarray()
-        np.linalg.cholesky(dense / np.sqrt(mass[active, None] * mass[None, active]))
-        lu, piv = lu_factor(dense)
-        block = (active, lu, piv)
-    global_rows = sparse.csr_matrix((r.data, r.indices + begin, r.indptr), shape=(len(wall), layout.nodes))
-    return mass, global_rows, ratio, block
+def _routing_keys(geometry, ids, resolution):
+    values = take_columns(geometry, "faces", ids, (0,1,4))
+    interface = jnp.rint(values[:,2]*resolution/(2*jnp.pi)).astype(jnp.int64)%resolution
+    keys = np.asarray(jnp.column_stack((values[:,:2].astype(jnp.int64),interface)))[:len(ids)]
+    provenance = np.asarray(geometry.take("face_splice_provenance",ids))
+    return np.column_stack((keys,provenance))
 
 
 def _pair_batches(geometry, layout, ids, budget, retained):
@@ -162,8 +79,7 @@ def _pair_batches(geometry, layout, ids, budget, retained):
     for first in range(0, len(ids), tile):
         sl = slice(first, first + tile)
         idx = ids[sl]
-        keys[sl] = group_keys(geometry.take("faces", idx),
-                               geometry.take("face_splice_provenance", idx), layout.N)
+        keys[sl] = _routing_keys(geometry, idx, layout.N)
     order = np.lexsort((ids, *keys.T[::-1]))
     ordered = keys[order]
     boundaries = np.r_[0, np.flatnonzero(np.any(ordered[1:] != ordered[:-1], axis=1)) + 1, len(ids)]
@@ -181,104 +97,211 @@ def _pair_batches(geometry, layout, ids, budget, retained):
         group = last_group
 
 
-def _records(geometry, layout, table, plane_ids, budget, retained):
-    selected, mus = [], []
+@jax.jit
+def _pack_stencil(data, cols, valid, keep_zeros):
+    sort_key = jnp.where(valid,cols,jnp.iinfo(jnp.int32).max)
+    order = jnp.argsort(sort_key,axis=1,stable=True)
+    cols,data,valid = (jnp.take_along_axis(x,order,axis=1) for x in (cols,data,valid))
+    keep = valid & (keep_zeros | (data != 0))
+    ptr = jnp.r_[jnp.int32(0),jnp.cumsum(keep.sum(axis=1),dtype=jnp.int32)]
+    positions = jnp.nonzero(keep.ravel(),size=data.size,fill_value=0)[0]
+    return ptr,cols.ravel()[positions],data.ravel()[positions]
+
+
+def _stencil_windows(table, owners, feet, start, keep_zeros, owner_chunks=None):
+    """Sort and pack on each producing device before passing its window to the writer."""
+    values, cols, valid = evaluate_rows(table,owners,feet)
+    for shard in sorted(values.addressable_shards,key=lambda s:s.index[0].start or 0):
+        at = shard.index[0]
+        first = at.start or 0
+        stop = min(at.stop or len(owners),len(owners))
+        if stop <= first or shard.replica_id:
+            continue
+        data = shard.data[:stop-first]
+        local_cols = jax.device_put(cols[first:stop].astype(np.int32),shard.device)
+        mask = jax.device_put(valid[first:stop],shard.device)
+        ptr,ordered_cols,weights = _pack_stencil(data,local_cols,mask,keep_zeros)
+        nnz = int(ptr[-1])
+        if owner_chunks is not None:
+            owner_chunks.append(jax.device_put(owners[first:stop].astype(np.int32),shard.device))
+        yield start+first,start+stop,ptr,ordered_cols[:nnz],weights[:nnz]
+
+
+def _records(geometry, layout, table, by_plane, first_plane, cache, budget, retained, face_chunk):
+    args = geometry, layout, table, by_plane, first_plane
+    if getattr(geometry, "mesh", None) is not None and hasattr(geometry, "interface_blocks"):
+        # A failed owner can have filled some independent planes' selection cache.
+        # Release those weights before retrying, keeping earlier owners' entries.
+        trial_cache = cache.copy()
+        try:
+            records = _build_records(*args, trial_cache, budget, retained, face_chunk, columns=SelectedFaces())
+        except MemoryError:
+            pass
+        else:
+            cache.update(trial_cache)
+            return records
+        del trial_cache
+    return _build_records(*args, cache, budget, retained, face_chunk, columns=None)
+
+
+def _build_records(geometry, layout, table, by_plane, first_plane, cache, budget, retained, face_chunk, columns):
+    selected, weights = [], []
     kept = 0
-    for plane in plane_ids:
-        for ids in _pair_batches(geometry, layout, plane, budget, retained + kept):
-            faces = geometry.take("faces", ids)
-            keys = group_keys(faces, geometry.take("face_splice_provenance", ids), layout.N)
-            chosen, mu, _ = select(faces, keys, ids, 2)
-            selected.append(chosen)
-            mus.append(mu)
-            kept += chosen.nbytes + mu.nbytes
-    budget.require(3 * kept, "Ordered quadrature rows", retained=retained + kept)
-    selected, mus = np.concatenate(selected), np.concatenate(mus)
+    period = operator_period(geometry,layout,table)
+    for p,plane in enumerate(by_plane,first_plane):
+        source = p % period
+        held = retained + kept + (columns.nbytes if columns is not None else 0)
+        def select_rows(view, held):
+            plane_ids,plane_mu = [],[]
+            for ids in _pair_batches(view,layout,plane,budget,held):
+                keys = _routing_keys(view,ids,layout.N)
+                def gather(at):
+                    return take_columns(view,"faces",ids[at],(2,3,10))
+                mesh = current_mesh()
+                device = mesh.devices.flat[p%mesh.size] if mesh is not None else jax.local_devices()[0]
+                room = min(budget.remaining("Face pair cubature"),budget.limit-held)
+                chosen,mu,_ = select(None,keys,ids,2,output_device=device,gather=gather,
+                                     batch_rows=max(1,room//512))
+                plane_ids.append(chosen)
+                plane_mu.append(mu)
+                held += chosen.nbytes+mu.nbytes
+            chosen = np.concatenate(plane_ids)
+            rows = capture(view, chosen) if columns is not None else None
+            return chosen, DeviceVector(plane_mu), rows
+
+        if p < period:
+            chosen, mu, rows = with_interface(geometry, plane, budget, held, select_rows)
+            if period < layout.eta_planes:
+                cache[p] = (chosen, mu)
+        else:
+            originals, mu = cache[source]
+            chosen = geometry.period_face_ids(originals, p//period)
+            rows = None
+            if columns is not None and source not in columns.sources and len(chosen):
+                # This owner's first image can belong to a different owner's source period.
+                rows = with_interface(geometry, plane, budget, held, lambda view, _: capture(view, chosen))
+        if columns is not None and len(chosen):
+            if rows is None and source not in columns.sources:
+                columns = None
+            else:
+                columns.append(source, p, len(chosen), rows)
+        del rows
+        kept += chosen.nbytes + mu.nbytes
+        selected.append(chosen)
+        weights.append(mu)
+    column_bytes = columns.nbytes if columns is not None else 0
+    budget.require(3*kept + column_bytes, 'Ordered quadrature rows',retained=retained+kept)
+    selected = np.concatenate(selected)
+    weights = DeviceVector(chunk for group in weights for chunk in group.chunks)
     order = np.argsort(selected)
-    selected = selected[order]
-    # Both interpolation sides and their final CSR stacks may coexist.
-    stencil_bytes = len(selected) * (table.width * 12 + 8)
-    per_row = table.width * 224
-    budget.require(4 * stencil_bytes + min(len(selected), 1) * per_row,
-                   "Face interpolation stencils", retained=retained + 3 * kept)
-    space = min(budget.remaining("Face interpolation"), budget.limit - retained - 3 * kept)
-    chunk = max(1, min(8192, (space - 4 * stencil_bytes) // max(1, per_row)))
-    sides = ([], [])
-    ell = np.empty(len(selected))
-    for first in range(0, len(selected), chunk):
-        sl = slice(first, first + chunk)
-        faces = geometry.take("faces", selected[sl])
-        ell[sl] = faces[:, 9]
-        for side, foot in enumerate((slice(5, 7), slice(7, 9))):
-            _, values, cols, valid = table.evaluate(faces[:, side].astype(np.int64), faces[:, foot])
-            matrix = sparse.csr_matrix((values[valid], cols[valid], np.r_[0, np.cumsum(valid.sum(1))]),
-                                       shape=(len(faces), layout.nodes))
-            matrix.sum_duplicates()
-            matrix.sort_indices()
-            sides[side].append(matrix)
-    left, right = (sparse.vstack(rows, format="csr") if rows else sparse.csr_matrix((0, layout.nodes))
-                   for rows in sides)
-    return dict(face_ids=selected, mu=mus[order], ell=ell, L=left, R=right)
+    selected, weights = selected[order],weights.permute(order,face_chunk)
+    if columns is not None and len(selected):
+        columns.order(order, layout, budget, retained+kept)
+        kept += columns.nbytes
+    ell = []
+    sides = ([],[])
+    owner_chunks = ([],[])
+    per_row = 2*table.width*12 + 16
+    budget.require(len(selected)*per_row, 'Face interpolation stencils',retained=retained+kept)
+    room = min(budget.limit-retained-kept-len(selected)*per_row,budget.remaining('Face interpolation'))
+    budget.require(table.width*256, "One face interpolant",retained=retained+kept+len(selected)*per_row)
+    chunk = max(1,min(face_chunk,room//(table.width*256)))
+    for first in range(0,len(selected),chunk):
+        sl = slice(first,first+chunk)
+        at = selected[sl]
+        if columns is None:
+            f = take_columns(geometry, 'faces', at, COLUMNS)
+        else:
+            f = columns.read(sl, budget, retained+kept+len(selected)*per_row)
+        ell.extend(local_chunks(f[:,6],len(at)))
+        for side in range(2):
+            col = 2+2*side
+            sides[side].extend(_stencil_windows(table,f[:len(at),side],f[:len(at),col:col+2],first,True,owner_chunks[side]))
+    shape = (len(selected),layout.nodes)
+    index,columns,lengths = table.index,table.ids,table.ncol
+    period_nodes,plane_nodes = layout.period_nodes,table.P
+    def support(owner):
+        key = index[owner % period_nodes]
+        return np.sort(columns[key,:lengths[key]].astype(np.int32) + owner//plane_nodes*plane_nodes)
+    left,right = (RowCSR(shape,windows) for windows in sides)
+    for matrix,chunks in zip((left,right),owner_chunks,strict=True):
+        matrix.stencil_owner_chunks = tuple(chunks)
+        matrix.stencil_supports = support
+    return dict(face_ids=selected,mu=weights,ell=DeviceVector(ell),L=left,R=right)
+
+
+def _walls(geometry, table, layout, evaluator, a, b, planes, h0, budget, retained):
+    ids = np.flatnonzero((planes>=a)&(planes<b))
+    h,blocks,windows = [],[],[]
+    fields = {name:[] for name in ("flux","leg","area_ratio")}
+    per_row = 224*table.width + 4096
+    budget.require(per_row, "One wall observation", retained=retained)
+    room = min(budget.remaining("Wall observations"),budget.limit-retained)
+    chunk = max(1,min(2048,room//per_row))
+    for start in range(0,len(ids),chunk):
+        at = ids[start:start+chunk]
+        f = take_columns(geometry,'wall',at,tuple(range(10)))
+        windows.extend(_stencil_windows(table,f[:len(at),0],f[:len(at),4:6],start,False))
+        area = wall_area(evaluator,layout,f)
+        fields["flux"].extend(local_chunks(f[:,6],len(at)))
+        fields["leg"].extend(local_chunks(f[:,7]*f[:,8],len(at)))
+        fields["area_ratio"].extend(local_chunks(area,len(at)))
+    ratio = DeviceVector(fields["area_ratio"])
+    # Physical wall blocks are complete within each launch plane. Preserve
+    # original hit IDs as the eventual on-disk observation order.
+    grams = {}
+    for p in range(a,b):
+        ind = np.flatnonzero(planes==p)
+        mesh = current_mesh()
+        device = mesh.devices.flat[p%mesh.size] if mesh is not None else jax.local_devices()[0]
+        budget.require(len(ind)*160, "Wall plane routing",retained=retained)
+        f = take_columns(geometry,'wall',ind,tuple(range(10)))
+        area = ratio.take(np.searchsorted(ids,ind),device)
+        m, block, gram = wall_factor(table,layout,p,f,area,h0[p*layout.P:(p+1)*layout.P],
+                                     budget,retained,count=len(ind))
+        h.append(m)
+        if block is not None:
+            active,lu,piv = block
+            grams[p] = gram
+            blocks.append((active+(p-a)*layout.P,lu,piv))
+            retained += active.nbytes+lu.nbytes+piv.nbytes
+    return dict(H=DeviceVector(h), wall_ids=ids, blocks=blocks, wall_fields=fields,
+                Rwall=RowCSR((len(ids),layout.nodes),windows),dirichlet_grams=grams)
 
 
 def build_parallel(options, geometry, evaluator, edges, *, memory_budget_bytes):
     layout = Layout.from_options(options)
     budget = BuildBudget(memory_budget_bytes)
-    face_count = geometry.shape("faces")[0]
-    budget.require(16 * face_count + 480 * min(face_count, 32000) + 24 * len(geometry.wall)
-                   + layout.period_nodes * 24, "Face routing")
-    used, wall_keys, routed = _routes(geometry, layout)
-    allowed = np.broadcast_to(True, (layout.symmetry_period_planes, layout.P))
-    route_bytes = _array_bytes(routed) + used.nbytes + wall_keys.nbytes
-    width = min(layout.P, max((*options.support_widths, *options.expand_widths)))
-    # Live per-key fit coefficients and trees coexist with the padded C and Vt tables.
-    fit_peak = len(used) * (8 * width * (3 * len(POWERS) + 2) + 1536)
-    budget.require(fit_peak + 8 * layout.period_nodes, "Cubic fit table", retained=route_bytes)
-    fit = WallExpandedBlockFit(layout, allowed, options.support_widths, options.expand_widths,
-                               trace_owners=[divmod(int(k), layout.P) for k in wall_keys])
-    table = FitTable(fit, used)
-    del fit
-    retained = route_bytes + sum(array.nbytes for array in vars(table).values()
-                                 if isinstance(array, np.ndarray))
-    c, k, h0 = _face_matrices(geometry, layout, options, table, budget, retained)
-    retained += _array_bytes((c, k, h0))
-    wall = geometry.wall
-    wall_planes = wall[:, 0].astype(np.int64) // layout.P
-    retained += wall_planes.nbytes
-    owners = []
-    for a, b in zip(edges[:-1], edges[1:]):
-        nodes = slice(a * layout.P, b * layout.P)
-        out = _records(geometry, layout, table, routed[a:b], budget, retained)
-        plane_bytes = _array_bytes(out)
-        masses, rows, ratios, order, blocks = [], [], [], [], []
-        for plane in range(a, b):
-            ids = np.flatnonzero(wall_planes == plane)
-            offset = plane * layout.P
-            mass, rw, ratio, block = _wall_plane(evaluator, table, layout, plane, wall[ids],
-                    h0[offset:offset + layout.P], budget, retained + plane_bytes)
-            if block is not None:
-                active, lu, piv = block
-                blocks.append((active + (plane - a) * layout.P, lu, piv))
-            plane_bytes += _array_bytes((mass, rw, ratio, ids)) + (_array_bytes(block) if block is not None else 0)
-            masses.append(mass)
-            rows.append(rw)
-            ratios.append(ratio)
-            order.append(ids)
-        matrix_bytes = sum(int(m.indptr[nodes.stop] - m.indptr[nodes.start]) * (m.data.itemsize + m.indices.itemsize)
-                           + (nodes.stop - nodes.start + 1) * m.indptr.itemsize for m in (c, k))
-        budget.require(2 * _array_bytes(rows) + matrix_bytes + sum(map(len, order)) * 128,
-                       "Owner parallel output", retained=retained + plane_bytes)
-        ids = np.concatenate(order)
-        perm = np.argsort(ids)
-        ids = ids[perm]
-        out.update(C=c[nodes], K_N=k[nodes], H=np.concatenate(masses), wall_ids=ids, wall=wall[ids],
-                   Rwall=sparse.vstack(rows, format="csr")[perm], blocks=blocks,
-                   area_ratio=np.concatenate(ratios)[perm])
+    faces, wall = geometry.shape('faces')[0], geometry.shape('wall')[0]
+    routing_bytes = 16*faces + 24*wall + layout.period_nodes*24
+    per_row = 128 if hasattr(geometry,"owner_windows") else 480
+    budget.require(routing_bytes+per_row,"Face routing")
+    available = budget.remaining("Face routing")-routing_bytes
+    row_limit = max(1,min(options.shard_rows,available//per_row))
+    used, wall_keys, routed, planes = _routes(geometry,layout,row_limit)
+    retained = sum(ix.nbytes for ix in routed)+used.nbytes+wall_keys.nbytes+planes.nbytes
+    width = min(layout.P,max((*options.support_widths,*options.expand_widths)))
+    fits = min(len(used),2*layout.P)
+    budget.require(fits*(8*width*(3*len(POWERS)+2)+1536)+8*layout.period_nodes,
+                   'Cubic fit table',retained=retained)
+    table = build_fit_table(layout,used,wall_keys,options)
+    retained += sum(v.nbytes for v in vars(table).values() if isinstance(v,np.ndarray))
+    matrices,h0 = face_matrices(geometry,layout,table,routed,edges,budget,retained)
+    retained += h0.nbytes + sum(m.nbytes for pair in matrices for m in pair)
+    owners,selection_cache = [],{}
+    for i,(a,b) in enumerate(zip(edges[:-1],edges[1:])):
+        out = _records(geometry,layout,table,routed[a:b],a,selection_cache,budget,retained,options.face_chunk)
+        retained += sum(v.nbytes for v in out.values())
+        wall = _walls(geometry,table,layout,evaluator,a,b,planes,h0,budget,retained)
+        retained += sum(v.nbytes for v in wall.values() if hasattr(v,'nbytes'))
+        out.update(wall,C=matrices[i][0],K_N=matrices[i][1])
         owners.append(out)
-        retained += _array_bytes(out)
-    budget.require(sum(len(out["face_ids"]) for out in owners) * 24,
-                   "Parallel row ordinals", retained=retained)
-    all_ids = np.sort(np.concatenate([out["face_ids"] for out in owners]))
-    for out in owners:
-        out["record_ids"] = np.searchsorted(all_ids, out["face_ids"])
+    if len(owners)==1:
+        owners[0]['record_ids'] = range(len(owners[0]['face_ids']))
+    else:
+        budget.require(sum(len(out['face_ids']) for out in owners)*24,
+                       'Parallel row ordinals',retained=retained)
+        all_ids = np.sort(np.concatenate([out['face_ids'] for out in owners]))
+        for out in owners:
+            out['record_ids'] = np.searchsorted(all_ids,out['face_ids'])
     return owners

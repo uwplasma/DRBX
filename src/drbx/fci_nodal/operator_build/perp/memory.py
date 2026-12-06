@@ -1,7 +1,6 @@
 """Build SBP metric slabs and periodic face coefficients on the build owner."""
-from concurrent.futures import ThreadPoolExecutor
-from copy import copy
-from threading import local
+import jax
+import jax.numpy as jnp
 
 import numpy as np
 
@@ -10,9 +9,7 @@ from ...operators.nodal.nodal_plan import NodalMetric
 from ...operators.nodal.sbp_laplacian_plan import LaplacianMetric
 from ...operators.perp.sbp_laplacian_apply import PLAN_HALO
 from ...operators.perp.sbp_owner import OwnerSBPSlice, SlabLayout
-from .eta_filter import _filtered_metric_batch
 from .extraction import _laplacian_values, _nodal_values, production_laplacian_values
-from .sbp_setup import fill_sbp_setup
 
 
 def _sample_slab(options, layout, begin, end, provider, *, include_mms):
@@ -71,9 +68,67 @@ class PerpendicularGeometry:
             if halo:
                 left = slabs[(owner - 1) % self.parts][name][-halo:]
                 right = slabs[(owner + 1) % self.parts][name][:halo]
-                local_array = np.concatenate((left, local_array, right))
+                xp = jnp if isinstance(local_array, jax.Array) else np
+                local_array = xp.concatenate((left, local_array, right))
             values[name] = local_array
         return values
+
+    def read_window(self, name, begin, end):
+        """Collect only the requested periodic plane span from its source shards."""
+        from ...build_mesh import current_mesh
+
+        planes = np.arange(begin, end, dtype=int) % self.layout.n_eta
+        if not len(planes):
+            raise ValueError("Perpendicular windows require a positive number of planes")
+        sample = self._slabs[0][name]
+
+        def spans(ids):
+            owners = np.searchsorted(self.edges, ids, side="right") - 1
+            breaks = np.flatnonzero((np.diff(owners) != 0) | (np.diff(ids) != 1)) + 1
+            for group in np.split(np.arange(len(ids)), breaks):
+                first, last = int(group[0]), int(group[-1])
+                owner = owners[first]
+                yield self._slabs[owner][name], ids[first]-self.edges[owner], ids[last]-self.edges[owner]+1
+
+        if not isinstance(sample, jax.Array):
+            return np.concatenate([x[lo:hi] for x, lo, hi in spans(planes)])
+
+        def placed(array, lo, hi, device):
+            # Slicing across a partitioned eta axis can otherwise collect the
+            # full tensor. Intersect the request with its addressable rectangles.
+            result = None
+            shape = (int(hi-lo), *array.shape[1:])
+            for shard in array.addressable_shards:
+                if shard.replica_id:
+                    continue
+                bounds = [axis.indices(n) for axis, n in zip(shard.index, array.shape, strict=True)]
+                start, stop, _ = bounds[0]
+                a, b = max(start, lo), min(stop, hi)
+                if a >= b:
+                    continue
+                piece = jax.device_put(shard.data[a-start:b-start], device)
+                if piece.shape == shape:
+                    return piece
+                if result is None:
+                    result = jnp.empty(shape, dtype=array.dtype, device=device)
+                target = (slice(a-lo, b-lo), *(slice(u, v) for u, v, _ in bounds[1:]))
+                result = result.at[target].set(piece)
+            return result
+
+        mesh = current_mesh()
+        devices = (jax.local_devices()[0],) if mesh is None else tuple(mesh.devices.flat)
+        # Keep divisible windows plane-sharded. An uneven short window is
+        # collected once before the coefficient kernel redistributes its nodes.
+        if len(planes) % len(devices):
+            devices = devices[:1]
+        blocks = []
+        for ids, device in zip(np.split(planes, len(devices)), devices, strict=True):
+            pieces = [placed(x, lo, hi, device) for x, lo, hi in spans(ids)]
+            blocks.append(pieces[0] if len(pieces) == 1 else jnp.concatenate(pieces))
+        if len(blocks) == 1:
+            return blocks[0]
+        partition = jax.sharding.NamedSharding(mesh, jax.P(mesh.axis_names[0]))
+        return jax.make_array_from_single_device_arrays((len(planes), *sample.shape[1:]), partition, blocks)
 
     def read_owner_sbp(self, owner, *, edges):
         if tuple(edges) != self.edges:
@@ -85,22 +140,6 @@ class PerpendicularGeometry:
                              halo["aee_h"], self.tau, self.tau_w, fields["ge_diag"], self.rings_per_block)
 
 
-def _private_provider(provider):
-    """Share the frozen evaluators but isolate each worker's mutable query caches."""
-    worker = copy(provider)
-    ref = copy(provider.reference)
-    inner = copy(ref.wrapped)
-    if hasattr(inner, "eta_filter_arm"):
-        arm = copy(inner.eta_filter_arm)
-        arm.column_field = copy(arm.column_field)
-        arm.column_field._cache = {}
-        inner.eta_filter_arm = arm
-        inner._metric_batch = _filtered_metric_batch(inner, arm)
-    ref._wrapped = inner
-    worker._reference = ref
-    return worker
-
-
 def build_perpendicular(options, layout, edges, provider, *, memory_budget_bytes=None):
     """Sample and retain the production slabs, then reduce the global SBP coefficients."""
     edges = tuple(edges)
@@ -109,57 +148,12 @@ def build_perpendicular(options, layout, edges, provider, *, memory_budget_bytes
         raise ValueError("Perpendicular options or slab boundaries differ from the nodal layout")
     if options.layout_kind != "zernike_core_ring" or options.symmetry not in ("none", "nfp"):
         raise ValueError("Unsupported perpendicular geometry layout or symmetry")
-    stored = layout.n_eta * (layout.P * 22 + layout.n * 4) * 8
-    workers = min(options.workers, partition.parts)
-    batch_planes = int(max(np.diff(edges)))
-    if memory_budget_bytes is not None:
-        plane_workspace = layout.P * 8 * 32
-        room = memory_budget_bytes - stored
-        if room < plane_workspace:
-            raise MemoryError(f"Perpendicular metrics and one sampling plane require "
-                              f"{stored + plane_workspace} bytes, available {memory_budget_bytes}")
-        workers = max(1, min(workers, room // (batch_planes * plane_workspace)))
-        batch_planes = min(batch_planes, room // (workers * plane_workspace))
-    jobs = tuple(zip(edges[:-1], edges[1:]))
+    from contextlib import nullcontext
+    from ...build_mesh import build_mesh, current_mesh
+    from .sharded import sample_geometry
 
-    def sample_owner(bounds, sampler):
-        begin, end = bounds
-        if end - begin <= batch_planes:
-            return _sample_slab(options, layout, begin, end, sampler, include_mms=False)
-        fields = {}
-        sign = None
-        for first in range(begin, end, batch_planes):
-            last = min(first + batch_planes, end)
-            rows, direction = _sample_slab(options, layout, first, last, sampler, include_mms=False)
-            if sign is not None and direction != sign:
-                raise ValueError("The Jacobian changes sign between perpendicular slabs")
-            sign = direction
-            for name, values in rows.items():
-                if name not in fields:
-                    fields[name] = np.empty((end - begin, *values.shape[1:]), dtype=values.dtype)
-                fields[name][first - begin:last - begin] = values
-            del rows, values
-        return fields, sign
-
-    if workers == 1:
-        samples = [sample_owner(bounds, provider) for bounds in jobs]
-    else:
-        # Construct the common JAX functions before spawning threads. The reference
-        # wrappers used during curvature sampling carry a per-thread query cache.
-        provider.reference.autodiff()
-        provider.reference.autodiff_perpendicular()
-        state = local()
-        def initialize():
-            state.provider = _private_provider(provider)
-        def sample(bounds):
-            return sample_owner(bounds, state.provider)
-        with ThreadPoolExecutor(max_workers=workers, initializer=initialize) as pool:
-            samples = list(pool.map(sample, jobs))
-    slabs, signs = zip(*samples, strict=True)
-    if any(sign != signs[0] for sign in signs):
-        raise ValueError("The Jacobian changes sign between perpendicular slabs")
-    for slab in slabs:
-        for name in ("aee_h", "ge_diag"):
-            slab[name] = np.empty_like(slab["jac"])
-    setup = fill_sbp_setup(layout, slabs, edges)
+    mesh = current_mesh()
+    with (build_mesh(1) if mesh is None else nullcontext(mesh)) as active:
+        fields, setup = sample_geometry(options, layout, provider, active, memory_budget_bytes)
+    slabs = [{key: value[a:b] for key, value in fields.items()} for a, b in zip(edges[:-1], edges[1:])]
     return PerpendicularGeometry(layout, edges, slabs, setup, options)

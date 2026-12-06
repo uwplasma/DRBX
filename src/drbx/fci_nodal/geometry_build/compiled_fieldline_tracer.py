@@ -68,7 +68,7 @@ def _first(coeff):
   t=jax.lax.fori_loop(0,8,refine,t);return jnp.where(valid,t,jnp.nan)
  return jax.lax.cond(jnp.any(candidate),solve,lambda _:jnp.full(coeff.shape[0],jnp.nan),None),poly
 
-def _make(evaluator,steps):
+def _make(evaluator,steps,*,midpoint=False):
  evaluate=evaluator._evaluate
  def program(seeds,delta,beta_min0,beta_max0,max_u0,six):
   sign=jnp.sign(delta);h=delta/steps;state=jnp.stack((seeds[:,0]*jnp.cos(seeds[:,1]),seeds[:,0]*jnp.sin(seeds[:,1]),jnp.zeros(len(seeds))),axis=1)
@@ -104,7 +104,22 @@ def _make(evaluator,steps):
    maxu=jnp.maximum(maxu,jnp.max(jnp.linalg.norm(jnp.stack((state[:,:2],s2[:,:2],s3[:,:2],s4[:,:2],end[:,:2]),axis=1),axis=2),axis=1))
    end=jnp.where(hit[:,None],ws,end);h=jnp.where(hit,0.,h);fn=jnp.where(hit[:,None],0.,fn)
    return (end,h,fn,hit,re,wall,ws,first,res,maxu,lo,hi,umax,error),coeff
-  (state,h,f,hit,re,wall,ws,first,res,maxu,lo,hi,umax,error),hist=jax.lax.scan(body,initial,jnp.arange(steps,dtype=jnp.int64))
+  indices = jnp.arange(steps, dtype=jnp.int64)
+  if midpoint:
+   # Sample the same Hermite segment as the dense reader without stacking the history.
+   segment = min(steps // 2, steps - 1)
+   fraction = .5 * steps - segment
+   powers = jnp.asarray([1., fraction, fraction**2, fraction**3])
+   def observe(carry, step):
+    states, point = carry
+    states, coefficients = body(states, step)
+    point = jax.lax.cond(step == segment, lambda _: jnp.einsum('c,ncd->nd', powers, coefficients),
+                         lambda _: point, None)
+    return (states, point), None
+   (final, point), _ = jax.lax.scan(observe, (initial, jnp.zeros_like(state)), indices)
+  else:
+   final, hist = jax.lax.scan(body, initial, indices)
+  state,h,f,hit,re,wall,ws,first,res,maxu,lo,hi,umax,error = final
   endpoint=_logical(state[:,:2],seeds[:,2]+delta);endpoint=jnp.where(hit[:,None],jnp.nan,endpoint);length=jnp.where(hit,jnp.nan,state[:,2])
   def incidence(_):
    q=jnp.where(hit[:,None],wall,seeds);pos,A,B,mag=evaluate(q);inverse=jnp.linalg.inv(A);guu=jnp.sum(inverse[:,0,:]**2,axis=1);bn=B[:,0]/mag/jnp.sqrt(guu);bn=jnp.where(hit,bn,jnp.nan)
@@ -112,23 +127,78 @@ def _make(evaluator,steps):
    code=jnp.where(~finite,1,jnp.where(jnp.any(jnp.linalg.det(A)<=0),2,jnp.where(jnp.any(B[:,2]==0),3,jnp.where(jnp.any(abs(bn)>1+1e-12),5,0))))
    return bn,jnp.min(B[:,2]),jnp.max(B[:,2]),jnp.max(q[:,0]),code
   bn,blo,bhi,bum,code=jax.lax.cond(jnp.any(hit),incidence,lambda _:(jnp.full(n,jnp.nan),lo,hi,umax,jnp.array(0)),None);lo=jnp.minimum(lo,blo);hi=jnp.maximum(hi,bhi);umax=jnp.maximum(umax,bum);error=jnp.where(error!=0,error,jnp.where(code!=0,code,jnp.where(lo*hi<=0,3,jnp.where(jnp.any((~hit)&(endpoint[:,0]>1)),6,0))))
+  if midpoint:
+   distance = abs((wall[:, 2] - seeds[:, 2] + jnp.pi) % (2*jnp.pi) - jnp.pi)
+   eligible = (~hit) | (distance >= .5 * abs(delta))
+   return (eligible, point), jnp.stack((lo,hi,umax,error))
   return dict(history=jnp.swapaxes(hist,0,1),hit=hit,endpoint=endpoint,length=length,wall=wall,wall_length=ws[:,2],bn=bn,angle=jnp.arcsin(jnp.clip(abs(bn),0.,1.)),reentry=re,first_step=first,wall_residual=res,continuation_max_u=maxu),jnp.stack((lo,hi,umax,error))
  return jax.jit(program)
 
-def compiled(evaluator,batch_size=128,steps=64):
- programs=evaluator.__dict__.setdefault('_trace_programs',{})
- key=int(batch_size),int(steps)
- if key not in programs:
-  fn=_make(evaluator,int(steps));args=(jax.ShapeDtypeStruct((batch_size,3),jnp.float64),jax.ShapeDtypeStruct((batch_size,),jnp.float64),*[jax.ShapeDtypeStruct((),jnp.float64)]*4);programs[key]=fn.lower(*args).compile()
- return programs[key]
-def trace(evaluator,seeds,delta,steps=64):
- seeds=np.asarray(seeds,float);delta=np.broadcast_to(np.asarray(delta,float),(len(seeds),)).copy();batch=int(getattr(evaluator,'trace_batch_size',128));parts=[]
- for start in range(0,len(seeds),batch):
-  q=seeds[start:start+batch];dd=delta[start:start+batch];n=len(q)
-  if n<batch:q=np.concatenate((q,np.repeat(q[-1:],batch-n,axis=0)));dd=np.r_[dd,np.repeat(dd[-1],batch-n)]
-  result,diag=compiled(evaluator,batch,steps)(q,dd,float(evaluator.beta_min),float(evaluator.beta_max),float(evaluator.max_u),6.);result={k:np.asarray(v)[:n] for k,v in result.items()};lo,hi,um,error=np.asarray(diag);evaluator.beta_min=float(lo);evaluator.beta_max=float(hi);evaluator.max_u=float(um)
-  messages={1:'Invalid continuous geometry/field',2:'Nonpositive chart Jacobian',3:'B^eta zero or sign change',4:'Wall root residual',5:'Invalid wall incidence',6:'Non-hit endpoint outside wall'}
-  if error:raise ValueError(messages[int(error)])
-  parts.append(result)
- if not parts:raise ValueError('need at least one array to concatenate')
- return {k:np.concatenate([p[k] for p in parts]) for k in parts[0]}
+def compiled(evaluator, batch_size=128, steps=64, *, mesh=None):
+    """Cache a program for a fixed number of rays per device."""
+    programs = evaluator.__dict__.setdefault('_trace_programs', {})
+    key = int(batch_size), int(steps), mesh
+    if key not in programs:
+        program = _make(evaluator, int(steps))
+        count = batch_size
+        if mesh is not None:
+            from jax.sharding import PartitionSpec as P
+
+            def local(seeds, delta, *scalars):
+                result, diagnostics = program(seeds, delta, *scalars)
+                return result, diagnostics[None, :]
+
+            axis = mesh.axis_names[0]
+            mapped = jax.shard_map(local, mesh=mesh,
+                                   in_specs=(P(axis), P(axis), P(), P(), P(), P()),
+                                   out_specs=(P(axis), P(axis)), check_vma=False)
+            fn = jax.jit(mapped)
+            count *= mesh.size
+        else:
+            fn = program
+        args = (jax.ShapeDtypeStruct((count, 3), jnp.float64),
+                jax.ShapeDtypeStruct((count,), jnp.float64),
+                *[jax.ShapeDtypeStruct((), jnp.float64)] * 4)
+        programs[key] = fn.lower(*args).compile()
+    return programs[key]
+
+
+def trace(evaluator, seeds, delta, steps=64, *, mesh=None, checkpoint_wave=False):
+    seeds = np.asarray(seeds, float)
+    delta = np.broadcast_to(np.asarray(delta, float), (len(seeds),))
+    batch = int(getattr(evaluator, 'trace_batch_size', 128))
+    if len(seeds) <= batch:
+        mesh = None
+    width = batch if mesh is None else batch * mesh.size
+    parts = []
+    messages = {1: 'Invalid continuous geometry/field', 2: 'Nonpositive chart Jacobian',
+                3: 'B^eta zero or sign change', 4: 'Wall root residual',
+                5: 'Invalid wall incidence', 6: 'Non-hit endpoint outside wall'}
+    for start in range(0, len(seeds), width):
+        q = seeds[start:start + width]
+        dd = delta[start:start + width]
+        count = len(q)
+        if count < width:
+            q = np.pad(q, ((0, width - count), (0, 0)), mode='edge')
+            dd = np.pad(dd, (0, width - count), mode='edge')
+        run = compiled(evaluator, batch, steps, mesh=mesh)
+        result, diagnostics = run(q, dd, float(evaluator.beta_min), float(evaluator.beta_max),
+                                  float(evaluator.max_u), 6.)
+        # Each shard validates its local rays. Combine in seed order so a
+        # field sign change between otherwise valid shards also fails.
+        for lo, hi, max_u, error in np.asarray(diagnostics).reshape(-1, 4):
+            if error:
+                raise ValueError(messages[int(error)])
+            evaluator.beta_min = min(evaluator.beta_min, float(lo))
+            evaluator.beta_max = max(evaluator.beta_max, float(hi))
+            evaluator.max_u = max(evaluator.max_u, float(max_u))
+            if evaluator.beta_min * evaluator.beta_max <= 0:
+                raise ValueError(messages[3])
+        if checkpoint_wave and len(seeds) <= width:
+            return result  # Final padding is excluded by the archive frame bounds.
+        parts.append({name: np.asarray(array)[:count] for name, array in result.items()})
+    if not parts:
+        raise ValueError('need at least one array to concatenate')
+    if len(parts) == 1:
+        return parts[0]
+    return {name: np.concatenate([part[name] for part in parts]) for name in parts[0]}

@@ -32,8 +32,11 @@ class CaseOptions:
     owners: int = 1
     stage_threads: int = 2
     memory_budget_bytes: int | None = None
+    build_devices: int = 1
 
     def __post_init__(self):
+        if type(self.build_devices) is not int or self.build_devices < 1:
+            raise ValueError("build_devices must be a positive integer")
         if self.memory_budget_bytes is not None and (type(self.memory_budget_bytes) is not int or self.memory_budget_bytes <= 0):
             raise ValueError("memory_budget_bytes must be a positive integer")
         n = self.geometry.resolution
@@ -149,7 +152,10 @@ def build_case(options: CaseOptions, case_dir):
     """Build with one coordinating process and publish one case.nc."""
     directory = Path(case_dir).resolve()
     with _case_lock(directory):
-        return _execute("build", options, directory, {}, _settings("build", stage_threads=options.stage_threads))
+        settings = _settings("build", stage_threads=options.stage_threads,
+                             host_cpu_devices=options.build_devices)
+        settings["JAX_NUM_CPU_DEVICES"] = str(options.build_devices)
+        return _execute("build", options, directory, {}, settings)
 
 
 def run_mms(case_dir, mms_options, *, stage_threads=2, build_options=None, reference=None):

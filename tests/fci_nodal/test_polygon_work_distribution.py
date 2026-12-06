@@ -1,56 +1,81 @@
-"""Check that fine polygon hand-out preserves canonical results."""
+"""Check ordered sharded polygon intersections and wall quadrature."""
+from types import SimpleNamespace
+
+import jax
 import numpy as np
 
+from drbx.fci_nodal.geometry_build.clipping_primitives import area_centroid, inpoly
 from drbx.fci_nodal.operator_build.parallel import _polygon_kernels as polygon
-from drbx.fci_nodal.operator_build.parallel._rays import trace_pool
+from drbx.fci_nodal.operator_build.parallel.polygon_quadrature import PolygonQuadrature
 from drbx.fci_nodal.options import PolygonBuildOptions
 
 
-def test_polygon_children_keep_triangle_moments_and_overlap_order():
-    options = PolygonBuildOptions()
+def _reference_rows(shared, ids, products, reach):
+    quads, owners, *_ = shared.arc_tiles()
+    result = []
+    for i in ids:
+        xy, maps = products['xy'][i], products['maps'][i]
+        for l, ql in enumerate(quads):
+            lp = inpoly(np.eye(3), maps[:, int(reach == 2)], ql)
+            if len(lp) < 3:
+                continue
+            landed = (([owners[l], owners[r]], inpoly(lp, maps[:, 1], qr)) for r, qr in enumerate(quads))
+            for owner, vertices in landed if reach == 0 else (([owners[l]], lp),):
+                if area_centroid(vertices, xy)[0] > 1e-16:
+                    a, b, pt = shared.moment(xy, vertices, 'half')
+                    result.append((i, tuple(owner), a, b, polygon.seeds(pt[None], .5)[0], vertices))
+    return result
+
+
+def test_polygon_mesh_keeps_triangle_moments_and_overlap_order():
+    options = PolygonBuildOptions(resolution=16)
     shared = polygon.bind(options, None)
-    tiles = shared.arc_tiles()
-    quads, tile_owners, _ = tiles
-    lows = np.array([q.min(0) for q in quads])
-    highs = np.array([q.max(0) for q in quads])
+    xy = np.array([[[.87, .032], [.99, .033], [.98, .17]],
+                   [[.92, .121], [.96, .122], [.94, .19]]])
+    products = dict(xy=xy, maps=np.repeat(xy[:, :, None, :], 2, axis=2))
+    mesh = jax.sharding.Mesh(np.asarray(jax.local_devices()[:2]), ('work',))
+    route = PolygonQuadrature(shared, options.resolution, mesh)
+    ids = np.array([1, 0])
+    for c in range(4):
+        moments, rows = next(route.triangle_chunks(c, ids, products, .5))
+        for i, values in zip(ids, moments, strict=True):
+            for v, expected in zip(values, shared.moment(xy[i], np.eye(3), 'half'), strict=True):
+                np.testing.assert_allclose(v, expected, atol=1e-14)
+        refs = _reference_rows(shared, ids, products, c) if c != 3 else []
+        for row, expected in zip(rows, refs, strict=True):
+            assert row[:2] == expected[:2]
+            for v, ref in zip(row[2:], expected[2:], strict=True):
+                np.testing.assert_allclose(v, ref, rtol=1e-12, atol=1e-13)
 
-    def full_scan(low, high):
-        return np.flatnonzero(np.all(highs >= low - 1e-13, axis=1) &
-                              np.all(lows <= high + 1e-13, axis=1))
 
-    reference_tiles = quads, tile_owners, full_scan
-    xy = np.array([[.950, .032], [.966, .033], [.960, .062]])
-    p = dict(xy=np.repeat(xy[None], 260, axis=0))
-    p['maps'] = np.repeat(p['xy'][:, :, None, :], 2, axis=2)
-    selected = np.arange(len(p['xy'])) % 2 != 0
+def test_source_moment_keeps_original_outer_ring_cutoff():
+    shared = polygon.bind(PolygonBuildOptions(resolution=16), None)
+    quad = PolygonQuadrature(shared, 16, None)
+    theta = np.pi / 64 + np.array([-.001, 0., .001])
+    radii = np.array([.937, .9374, .937])
+    triangle = radii[:, None] * np.column_stack((np.cos(theta), np.sin(theta)))
+    expected = shared.moment(triangle, np.eye(3))
+    curved = shared.moment(triangle, np.eye(3), 'half')
+    assert abs(expected[0] - curved[0]) > 1e-10
+    moments, _ = next(quad.triangle_chunks(3, [0], {'xy': triangle[None]}, .5))
+    for value, ref in zip(next(moments), expected, strict=True):
+        np.testing.assert_allclose(value, ref, rtol=3e-13, atol=1e-15)
 
-    with trace_pool(2, None, dict) as pool:
-        for c in range(4):
-            chunks = list(polygon.triangle_chunks(pool, options, 2, c, range(len(p['xy'])), p, .5))
-            actual = [item for moments, _ in chunks for item in moments]
-            area, bary, point = shared.moment(xy, np.eye(3), 'half')
-            for row, expected in zip(actual, [(area, bary, point)] * len(p['xy']), strict=True):
-                for value, ref in zip(row, expected, strict=True):
-                    assert np.asarray(value).tobytes() == np.asarray(ref).tobytes()
-            actual = [row for _, rows in chunks for row in rows]
-            expected = []
-            if c != 3:
-                assert list(shared.intersections(xy, p['maps'][0], c, tiles))
-                for i in range(len(p['xy'])):
-                    for owners, poly in shared.intersections(xy, p['maps'][i], c, reference_tiles):
-                        area, bary, point = shared.moment(xy, poly, 'half')
-                        expected.append((i, owners, area, bary, polygon.seeds(point[None], .5)[0], poly))
-            for row, ref in zip(actual, expected, strict=True):
-                assert row[:2] == ref[:2]
-                for value, target in zip(row[2:], ref[2:], strict=True):
-                    assert np.asarray(value).tobytes() == np.asarray(target).tobytes()
-        chunks = polygon.triangle_chunks(pool, options, 2, 0, np.flatnonzero(selected), p, None)
-        actual = [row for _, rows in chunks for row in rows]
-        expected = shared.overlaps(p, 0, reference_tiles, selected)
-        for row, ref in zip(actual, expected, strict=True):
-            assert row[:2] == ref[:2]
-            for value, target in zip(row[2:], ref[2:], strict=True):
-                assert np.asarray(value).tobytes() == np.asarray(target).tobytes()
+
+def test_candidate_and_output_overflow_replay_in_canonical_order():
+    options = PolygonBuildOptions(resolution=16)
+    shared = polygon.bind(options, None)
+    q = np.array([[0., 0.], [1., 0.], [1., 1.], [0., 1.]])
+    # Every source triangle hits more tiles than the initial query capacity.
+    # Their combined rows exceed the initial per-shard output allocation too.
+    tiles = [q] * 35
+    bounds = SimpleNamespace(bb0=np.tile(q.min(0), (35, 1)), bb1=np.tile(q.max(0), (35, 1)))
+    shared.arc_tiles = lambda: (tiles, np.arange(35), bounds)
+    route = PolygonQuadrature(shared, 16, None)
+    xy = np.tile(np.array([[.2,.1], [.4,.1], [.3,.2]]), (32, 1, 1))
+    products = dict(xy=xy, maps=np.repeat(xy[:, :, None, :], 2, axis=2))
+    _, rows = next(route.triangle_chunks(1, range(32), products, None))
+    assert [(i, o[0]) for i, o, *_ in rows] == [(i, j) for i in range(32) for j in range(35)]
 
 
 def test_wall_fan_cache_preserves_order_extrema_and_input_identity(tmp_path):
@@ -58,10 +83,7 @@ def test_wall_fan_cache_preserves_order_extrema_and_input_identity(tmp_path):
 
     import pytest
 
-    from drbx.fci_nodal.geometry_build.clipping_primitives import cross
     from drbx.fci_nodal.operator_build.parallel.driver import PolygonState
-    from drbx.fci_nodal.operator_build.parallel._rays import merge_extrema
-    from drbx.fci_nodal.operator_build.parallel._repair import seeds
     from drbx.fci_nodal.operator_build.parallel.geometry_plane import _wall_fan_fluxes
 
     def evaluator():
@@ -69,18 +91,14 @@ def test_wall_fan_cache_preserves_order_extrema_and_input_identity(tmp_path):
 
     calls = []
 
-    def metric(ev, points):
-        calls.append(len(points))
-        beta = 1. + points.sum(axis=1)
-        merge_extrema(ev, (beta.min(), beta.max(), points[:, 0].max()))
-        return {'B': np.column_stack((beta, beta, beta)), 'J': np.ones(len(beta))}
+    def integrate(fans, eta, bary, weights):
+        calls.append(len(fans))
+        values = fans[:,0,0] * eta * weights.sum()
+        return values, (1., 2., 1.)
 
     state = PolygonState()
-    context = SimpleNamespace(fan_chunks=None, evaluator=evaluator(), load=state.load, save=state.save,
-                              has=state.__contains__,
-                              transform=lambda x, kind: (x, np.ones(x.shape[:-1])),
-                              seeds=seeds, metric_chunks=metric, gu=SimpleNamespace(cross=cross),
-                              BQ=np.eye(3), WQ=np.full(3, 1./3),
+    context = SimpleNamespace(field=SimpleNamespace(wall_flux=integrate), wall_block_size=24,
+                              evaluator=evaluator(), load=state.load, save=state.save, has=state.__contains__,
                               BQ8=np.full((1, 3), 1./3), WQ8=np.ones(1))
     path = tmp_path/'flux.npz'
     fans = np.array([[[.5, .1], [.52, .12], [.47, .16]],
@@ -116,24 +134,30 @@ def test_wall_fan_cache_preserves_order_extrema_and_input_identity(tmp_path):
     assert _wall_fan_fluxes(context, path, fans[:0], .5).shape == (0,)
     assert not calls
 
-class _WallFanTestField:
-    def __init__(self):
-        self.beta_min, self.beta_max, self.max_u = np.inf, -np.inf, 0.
-
-    def __call__(self, points):
-        radial = points[:, 0]
-        beta = radial * np.exp(radial)
-        field = np.column_stack((np.zeros_like(beta), np.zeros_like(beta), beta))
-        jacobian = np.broadcast_to(np.eye(3), (len(beta), 3, 3))
-        return field, beta, jacobian, points
-
-
-def test_wall_flux_workers_match_serial_and_order16_reference():
+def test_sharded_wall_flux_matches_serial_and_order16_reference():
+    import jax
+    import jax.numpy as jnp
+    import pytest
     from scipy.special import roots_legendre
-    from drbx.fci_nodal.operator_build.parallel._rays import fan_chunks
-    from drbx.fci_nodal.operator_build.parallel.geometry_plane import fan_flux_block
+    from drbx.fci_nodal.geometry_build.trace_evaluator import Evaluator
+    from drbx.fci_nodal.operator_build.parallel.field_quadrature import FieldQuadrature
 
-    options = PolygonBuildOptions(workers=2)
+    devices = jax.local_devices(backend='cpu')[:2]
+    if len(devices) < 2:
+        pytest.skip('Requires two CPU devices on the ray mesh')
+
+    def evaluate(points):
+        radial = points[:, 0]
+        beta = radial * jnp.exp(radial)
+        field = jnp.stack((jnp.zeros_like(beta), jnp.zeros_like(beta), beta), axis=1)
+        return points, jnp.broadcast_to(jnp.eye(3), (len(beta), 3, 3)), field, beta
+
+    field = Evaluator()
+    field._evaluate = jax.jit(evaluate)
+    field.beta_min, field.beta_max, field.max_u = np.inf, -np.inf, 0.
+    field.table = SimpleNamespace(flux_density=lambda q: evaluate(q)[2])
+    mesh = jax.sharding.Mesh(np.array(devices), ('work',))
+    options = PolygonBuildOptions()
     shared = polygon.bind(options, None)
     x, w = roots_legendre(8)
     u = (x[:, None] + 1.) / 2.
@@ -142,13 +166,102 @@ def test_wall_flux_workers_match_serial_and_order16_reference():
     weights = (w[:, None] * w[None, :] * u / 4.).ravel()
     tri = np.array([[.44,.02], [.51,.04], [.47,.09]])
     fans = tri + np.linspace(0.,.2,53)[:, None, None]
-    blocks = [fans[i:i+24] for i in range(0,len(fans),24)]
-    with trace_pool(2, None, _WallFanTestField) as pool:
-        results = list(fan_chunks(pool, options, iter(blocks), .75, bary, weights))
-    for block, (actual, extrema) in zip(blocks, results, strict=True):
-        expected, local = fan_flux_block(shared, _WallFanTestField(), block, .75, bary, weights)
-        reference, _ = fan_flux_block(shared, _WallFanTestField(), block, .75, shared.BQ, shared.WQ)
-        np.testing.assert_array_equal(actual, expected)
-        np.testing.assert_array_equal(extrema, local)
-        np.testing.assert_allclose(actual, reference, rtol=5e-14, atol=0.)
-        assert np.all(actual > 0)
+    sharded = FieldQuadrature(field, shared, options.resolution, mesh)
+    single = FieldQuadrature(field, shared, options.resolution, None)
+    actual, extrema = sharded.wall_flux(fans, .75, bary, weights)
+    expected, local = single.wall_flux(fans, .75, bary, weights)
+    # The manufactured field has J=1 and B^eta/r=exp(r).
+    from drbx.fci_nodal.geometry_build.clipping_primitives import cross
+    xy = shared.BQ @ fans
+    reference = np.exp(np.linalg.norm(xy, axis=-1)) @ shared.WQ
+    reference *= cross(fans[:,1]-fans[:,0], fans[:,2]-fans[:,0])
+    np.testing.assert_array_equal(actual, expected)
+    np.testing.assert_array_equal(extrema, local)
+    np.testing.assert_allclose(actual, reference, rtol=5e-14, atol=0.)
+    assert np.all(actual > 0)
+
+
+def test_periodic_faces_and_wall_merge_keep_seam_and_row_order():
+    from pathlib import PurePosixPath
+    import jax.numpy as jnp
+    from drbx.fci_nodal.operator_build.parallel import assemble_joint, merge
+    from drbx.fci_nodal.operator_build.parallel.driver import PolygonState
+    from drbx.fci_nodal.operator_build.parallel.field_quadrature import FieldQuadrature
+    from drbx.fci_nodal.operator_build.parallel.polygon_quadrature import _mapped
+
+    n, planes, nodes = 4, 2, 2
+    devices = jax.local_devices()[:2]
+    mesh = jax.sharding.Mesh(np.asarray(devices), ('work',))
+    state = PolygonState()
+    root = PurePosixPath()
+    out = root/'repaired'
+    cells = np.array([[0.,.25,0.,1.],[.25,1.,0.,1.]])
+    coefficient = jax.device_put(2., jax.sharding.NamedSharding(mesh,jax.sharding.PartitionSpec()))
+    def metric(points):
+        field = jnp.ones_like(points)
+        return field, jnp.full(len(points),coefficient), jnp.ones(len(points)), jnp.ones(len(points),bool)
+    field = object.__new__(FieldQuadrature)
+    field.mesh, field.devices, field.metric_kernel = mesh, mesh.size, _mapped(metric, mesh)
+    ctx = SimpleNamespace(N=n, NP=planes, copies=2, period_angle=np.pi, TAU=2*np.pi,
+                          gu=SimpleNamespace(P=nodes, build=lambda:(None,cells)), mesh=mesh, out=out, root=root,
+                          field=field,
+                          evaluator=SimpleNamespace(beta_min=np.inf,beta_max=-np.inf,max_u=0.),
+                          load=state.load, dump=state.__setitem__, report=state.__getitem__, log=lambda s:None,
+                          discard=state.discard, merge_fraction=.1)
+    all_faces, all_walls = [], []
+    for k in range(planes):
+        f = np.array([[k*nodes+i,(k+1)*nodes+i,.2,.3,.5,.1,.2,.3,.4,1.,.8] for i in range(2)])
+        # A short endpoint from strip k ends on the next strip's long piece.
+        w = np.array([[k*nodes,1.,.2,.5,.3,.4,.5,1.,.5,0.],
+                      [(k+1)*nodes,1.,.6,.7,.2,.3,.2,1.,.03,0.]])
+        data = dict(faces=f,face_flux=np.ones(2),wall=w,wall_flux=np.array([1.,.4]),
+                    wall_side=np.ones(2,dtype=int),wall_kind=np.array([2,1]),grazing_flag=np.zeros(2,bool),
+                    old_face_index=np.arange(2))
+        state.save(root/'base_polygon'/'arrays'/f'geometry_{k}', **data)
+        state.save(out/'arrays'/f'geometry_N{n}_{k}', **data)
+        all_faces.append(f); all_walls.append(w)
+    assemble_joint.bind(ctx)['main']()
+    faces = state[out/'arrays'/f'polygon_geometry_N{n}']['faces']
+    assert len(faces) == 8 and sum(len(a) for a in faces.blocks)==4
+    unordered = np.array([7,0,4,3,1])
+    expected=np.vstack(all_faces*2); expected[4:,:2]+=nodes*planes
+    expected[:,:2]%=n*nodes; expected[4:,4]+=np.pi
+    actual=np.empty((len(unordered),11))
+    for pos, rows in faces.pieces(unordered):
+        actual[pos] = np.asarray(rows)
+    np.testing.assert_allclose(actual,expected[unordered],atol=1e-15)
+    merge.bind(ctx)['main']()
+    rows = state[out/'arrays'/f'merged_N{n}_c0.1']['wall']
+    result = np.concatenate([np.asarray(b) for b in rows.blocks])
+    np.testing.assert_array_equal(result[:,0], [0,2,4,6])
+    np.testing.assert_allclose(result[:,6], .7)
+    np.testing.assert_allclose(result[:,8], (.5+.4*.03)/1.4)
+    assert state[out/f'merge_N{n}']['merged_targets']==4
+
+
+def test_face_intersections_stay_on_the_producing_devices():
+    import jax.numpy as jnp
+    from drbx.fci_nodal.operator_build.parallel.field_quadrature import FieldQuadrature
+
+    def evaluate(q):
+        b=jnp.broadcast_to(jnp.array([0.,0.,2.]),q.shape)
+        return q,jnp.broadcast_to(jnp.eye(3),(len(q),3,3)),b,jnp.ones(len(q))*2
+    ev=SimpleNamespace(_evaluate=evaluate,table=SimpleNamespace(flux_density=lambda q:evaluate(q)[2]),
+                       beta_min=np.inf,beta_max=-np.inf,max_u=0.)
+    options=PolygonBuildOptions()
+    shared=polygon.bind(options,None)
+    mesh=jax.sharding.Mesh(np.asarray(jax.local_devices()[:2]),('work',))
+    field=FieldQuadrature(ev,shared,16,mesh)
+    quad=PolygonQuadrature(shared,16,mesh)
+    xy=np.tile(np.array([[.95,.032],[.966,.033],[.960,.062]]),(35,1,1))
+    p=dict(xy=xy,maps=np.repeat(xy[:,:,None,:],2,axis=2),arcs=np.ones((len(xy),3,2)),parent=np.arange(len(xy))+3)
+    reference=[row for _,rows in quad.triangle_chunks(0,range(len(xy)),p,.5) for row in rows]
+    blocks=[block for _,bs in quad.triangle_chunks(0,range(len(xy)),p,.5,face_field=field,face_frame=(.5,0.,10.)) for block in bs]
+    assert all(isinstance(v,jax.Array) for block in blocks for v in block)
+    assert len({v.device for v,_,_ in blocks})==mesh.size
+    face,flux,parent=(np.concatenate([np.asarray(v) for v in col]) for col in zip(*blocks))
+    for a,w,idx,(i,(left,right),area,bary,q,_) in zip(face,flux,parent,reference,strict=True):
+        assert idx==p['parent'][i] and a[0]==left and a[1]==right+10
+        np.testing.assert_allclose(a[2:5],q,rtol=1e-13,atol=1e-14)
+        np.testing.assert_allclose(a[5:9],np.tile(bary@xy[i],2),rtol=1e-13,atol=1e-14)
+        np.testing.assert_allclose([a[9],a[10],w],[2.,area/q[0],2*area/q[0]],rtol=1e-13,atol=1e-14)

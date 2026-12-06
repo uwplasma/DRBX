@@ -15,4 +15,4 @@ def test_cold_rebuild_matches_reference(tmp_path):
         assert current.verify_all() == expected_id
     files = [p.relative_to(tmp_path) for p in tmp_path.rglob("*") if p.is_file()]
     assert all(str(p) == "case.nc" or (p.parts[0] == "tracing" and
-               (p.name == "ledger.json" or p.suffix == ".gds")) for p in files)
+               (p.name == "calls.journal" or p.suffix == ".gds")) for p in files)

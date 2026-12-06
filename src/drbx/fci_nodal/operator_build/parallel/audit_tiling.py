@@ -25,12 +25,13 @@ def bind(context):
      ev=EVALUATOR;rows=[];worst=0.;remaining=[];classes={name:0. for name in REACH_CLASSES}
      for k in range(NP):
       p=load(ROOT/(f'base_polygon/plane_data/midpoint_trace_vertices_{k}'));parts=np.zeros((len(p['tri']),4));areas=[];points=[]
-      for t in p['xy'][p['tri']]:a,b,pt=moment(t,np.eye(3),'half');areas.append(a);points.append(pt)
+      areas, _, points = context.triangle_moments(p['xy'][p['tri']], 'half')
       areas=np.array(areas);q=seeds(np.array(points),(k+1)*HOP);m=metric_chunks(ev,q);density=abs(m['J']*m['B'][:,2])/q[:,0]
       for c,name in enumerate(REACH_CLASSES):
        z=load(OUT/f'arrays/{REACH_OUTPUT_STEMS[name][1]}_N{N}_{k}');aa=[];qq=[]
-       for t,parent in zip(z['xy'],z['parent']):a,b,pt=moment(t,np.eye(3),'half');parts[parent,c]+=a;aa.append(a);qq.append(pt)
-       if qq:
+       aa, _, qq = context.triangle_moments(z['xy'], 'half')
+       np.add.at(parts[:,c], z['parent'], aa)
+       if len(qq):
         q=seeds(np.array(qq),(k+1)*HOP);m=metric_chunks(ev,q);classes[name]+=COPIES*float(np.sum(np.array(aa)*abs(m['J']*m['B'][:,2])/q[:,0]))
       gaps=areas-parts.sum(1);relative=abs(gaps)/areas;worst=max(worst,float(relative.max()));gap_centroid_trace_audit=load(OUT/f'arrays/gap_centroid_trace_audit_N{N}_{k}');changed=np.isin(np.arange(len(areas)),gap_centroid_trace_audit['parent'])
       for j in np.flatnonzero(relative>1e-12):remaining.append(dict(plane=k,parent=int(j),changed=bool(changed[j]),gap_area=float(gaps[j]),relative=float(relative[j]),midpoint_flux_proxy=float(gaps[j]*density[j])))

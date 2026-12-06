@@ -25,6 +25,95 @@ def _key(path):
     return key
 
 
+def _row_chunks(array):
+    if not hasattr(array, "ndim"):
+        array = np.asarray(array)
+    if array.ndim == 0 or array.nbytes <= 8 << 20:
+        yield array
+        return
+    row_bytes = array.dtype.itemsize * int(np.prod(array.shape[1:], dtype=np.int64))
+    step = max(1, (8 << 20) // max(1, row_bytes))
+    for lo in range(0, len(array), step):
+        yield array[lo:lo + step]
+
+
+def _array_chunks(array):
+    """Visit first-axis shards in file order, reading replicated data only once."""
+    if not hasattr(array, "addressable_shards"):
+        yield from _row_chunks(array)
+        return
+    if not array.is_fully_addressable:
+        raise ValueError("The case writer requires a single-controller build mesh")
+    if array.is_fully_replicated:
+        yield from _row_chunks(array.addressable_shards[0].data)
+        return
+    shards = [shard for shard in array.addressable_shards if shard.replica_id == 0]
+    spans = [tuple(slice(*axis.indices(n)) for axis, n in zip(shard.index, array.shape))
+             for shard in shards]
+    if all(all(axis.start == 0 and axis.stop == n for axis, n in zip(span[1:], array.shape[1:]))
+           for span in spans):
+        for _, shard in sorted(zip(spans, shards), key=lambda pair: pair[0][0].start):
+            yield from _row_chunks(shard.data)
+        return
+
+    # The perpendicular transform can leave complete columns on each device.
+    # Assemble only a bounded set of complete disk rows for the canonical hash.
+    row_bytes = array.dtype.itemsize * int(np.prod(array.shape[1:], dtype=np.int64))
+    step = max(1, (8 << 20) // max(1, row_bytes))
+    for lo in range(0, len(array), step):
+        hi = min(lo + step, len(array))
+        block = np.empty((hi - lo, *array.shape[1:]), dtype=array.dtype)
+        for span, shard in zip(spans, shards):
+            start, stop = max(span[0].start, lo), min(span[0].stop, hi)
+            if start < stop:
+                dest = (slice(start - lo, stop - lo), *span[1:])
+                block[dest] = np.asarray(shard.data[start - span[0].start:stop - span[0].start])
+        yield block
+
+
+class CaseArrays:
+    """The finalized numerical layouts, held by reference until atomic export."""
+    def __init__(self, metadata):
+        self.metadata = metadata
+        self.arrays = {}
+
+    def write(self, path, value):
+        array = value if hasattr(value, "shape") else np.asarray(value)
+        self.write_chunks(path, array.shape, array.dtype, (array,))
+
+    def write_chunks(self, path, shape, dtype, chunks_iter):
+        if path in self.arrays:
+            raise ValueError(f"Duplicate case array {path}")
+        self.arrays[path] = (shape, np.dtype(dtype), tuple(chunks_iter))
+
+    def content_digest(self, path):
+        _, dtype, blocks = self.arrays[path]
+        digest = hashlib.sha256()
+        for block in blocks:
+            for part in _array_chunks(block):
+                digest.update(np.asarray(part, dtype=dtype.newbyteorder("<"), order="C"))
+        return digest.hexdigest()
+
+    def alias(self, path, existing):
+        if existing not in self.arrays or path in self.arrays:
+            raise ValueError(f"Invalid case alias {path} -> {existing}")
+        self.arrays[path] = existing
+
+    def export(self, writer):
+        for name, value in self.arrays.items():
+            if isinstance(value, str):
+                writer.alias(name, value)
+            else:
+                writer.write_chunks(name, *value)
+
+    def wait(self):
+        for value in self.arrays.values():
+            if isinstance(value, tuple):
+                for block in value[2]:
+                    if hasattr(block, "block_until_ready"):
+                        block.block_until_ready()
+
+
 class CaseWriter:
     """Publish on successful context exit. Writers serialize on the case directory."""
 
@@ -50,15 +139,8 @@ class CaseWriter:
         return self
 
     def write(self, path, array):
-        a = np.asarray(array)
-        # Hash and convert strided views (for example wall columns or Fortran LU
-        # matrices) in bounded C-order slices. Ordinary CSR arrays stay views.
-        if a.nbytes <= 8 << 20 or a.ndim == 0:
-            chunks = (a,)
-        else:
-            step = max(1, (8 << 20) // (a.nbytes // len(a)))
-            chunks = (a[lo:lo + step] for lo in range(0, len(a), step))
-        self.write_chunks(path, a.shape, a.dtype, chunks)
+        a = array if hasattr(array, "dtype") and hasattr(array, "shape") else np.asarray(array)
+        self.write_chunks(path, a.shape, a.dtype, (a,))
 
     def write_chunks(self, path, shape, dtype, chunks_iter):
         """Append consecutive first-axis slices, hashing their logical C-order bytes."""
@@ -82,7 +164,7 @@ class CaseWriter:
                                    endian="little", fill_value=False)
         digest = hashlib.sha256()
         offset = 0
-        for chunk in chunks_iter:
+        for chunk in (part for block in chunks_iter for part in _array_chunks(block)):
             a = np.asarray(chunk, dtype=dtype, order="C")
             if dtype.kind == "b":
                 a = a.astype(np.uint8)
@@ -107,6 +189,9 @@ class CaseWriter:
         if path in self.entries or existing not in self.entries:
             raise ValueError(f"Invalid case alias {path} -> {existing}")
         self.entries[path] = dict(alias=self.entries[existing].get("alias", existing))
+
+    def content_digest(self, path):
+        return self.entries[path]["sha256"]
 
     def __exit__(self, exc_type, exc, tb):
         try:

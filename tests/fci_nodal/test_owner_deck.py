@@ -47,7 +47,7 @@ table_grid = [257, 256, 1.02]
     "owner_setting, tables, parts, launch, rss, timeout",
     [
         ("", "", 1, "local", None, None),
-        ("", "[parallel]\nworkers = 2", 1, "local", None, None),
+        ("build_devices = 2", "", 1, "local", None, None),
         ("threads = 4", "", 1, "local", None, None),
         ("owners = 1", "", 1, "local", None, None),
         ("owners = 2", "", 2, "local", None, None),
@@ -64,7 +64,7 @@ table_grid = [257, 256, 1.02]
             2, "scheduler", 1073741824, 120.5,
         ),
     ],
-    ids=("default-owner", "q-workers-are-independent", "different-build-and-run-threads", "one-owner",
+    ids=("default-owner", "build-devices-are-independent", "different-build-and-run-threads", "one-owner",
          "two-local-owners", "one-process-per-owner", "scheduler"),
 )
 def test_owner_count_reaches_case_driver(tmp_path, monkeypatch, owner_setting, tables, parts,
@@ -99,6 +99,7 @@ def test_owner_count_reaches_case_driver(tmp_path, monkeypatch, owner_setting, t
     assert publication.read_bytes() == built_receipt
 
     options = calls["build"]
+    assert options.build_devices == (2 if owner_setting == "build_devices = 2" else 1)
     assert options.stage_threads == build_threads
     assert calls["run_threads"] == (8 if build_threads == 4 else 2)
     assert options.owners == options.owner_parts == parts
@@ -128,8 +129,8 @@ def test_owner_count_reaches_case_driver(tmp_path, monkeypatch, owner_setting, t
         ("threads = true", "", "threads"),
         ("threads = 1.5", "", "threads"),
         ("owners = 5", "", "at least four eta planes per owner"),
-        ("owners = 2", "[parallel]\nowners = 1", "owners"),
-        ("owners = 2", "[parallel]\nexport_owner_q = true", "export_owner_q"),
+        ("build_devices = 0", "", "build_devices"),
+        ("build_devices = true", "", "build_devices"),
         ("owners = 2", "[mms]\npartitions = 3", "partitions"),
         ("owners = 2", "[mms]\nhost_cpu_devices = 3", "host_cpu_devices"),
         ("", "[mms]\nface_record_chunk = 0", "face_record_chunk"),

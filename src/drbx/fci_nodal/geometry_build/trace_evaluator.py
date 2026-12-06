@@ -33,6 +33,18 @@ class Evaluator:
         self.beta_max = -float('inf')
         self.max_u = 0.
 
+    def on_mesh(self, mesh):
+        """Evaluate one block of quadrature points per local CPU device."""
+        from copy import copy
+        from jax.sharding import PartitionSpec as P
+
+        axis = mesh.axis_names[0]
+        view = copy(self)
+        view._evaluate = jax.jit(jax.shard_map(self._evaluate, mesh=mesh, in_specs=P(axis),
+                                               out_specs=P(axis)))
+        view.capacity = self.capacity * mesh.size
+        return view
+
     def __call__(self, points):
         out = [[] for _ in range(4)]
         for start in range(0, len(points), self.capacity):

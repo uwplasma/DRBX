@@ -33,8 +33,7 @@ Use a TOML deck with `[model] backend = "fci_nodal"`. The
 | Deck table | Settings |
 | --- | --- |
 | `[fci_nodal]` | `case_dir` holds build and run products. `resolution` sets the nodal resolution and number of eta planes. `symmetry` and `field_periods` set the geometry layout. `owners` sets the number of owner slabs and defaults to one. `threads` is a positive integer and defaults to two. |
-| `[geometry]` | Device paths and currents, polygon `rings`, dense metric `resolution`, fixed map and fit settings and polygon trace and geometry build `workers`. |
-| `[parallel]` | Build `workers` for indexed parallel construction. |
+| `[geometry]` | Device paths and currents, polygon `rings`, dense metric `resolution`, fixed map and fit settings. |
 | `[field_filter]` | `max_harmonic_per_period`, `samples_per_period` and `table_grid` set the shared field table. |
 | `[mms]` | `wall_law` selects `conducting_wall` or `floating_wall`. `field_profile` selects `wall_flat_temperature` or `prescribed_wall_heat_flux`. `max_steps` caps the advance. `capture_static_rhs` records the initial RHS. Owner launch options configure CPU execution. |
 
@@ -90,16 +89,19 @@ Each owner also stores its rows of the nodal transposes `CT` and `BT`.
 The Dirichlet stiffness includes the wall contribution. The velocity update
 combines the prescribed wall load and stiffness action before dividing by
 the perpendicular mass.
-MMS also fits the continuous field and replays the ray checkpoints to recover
+MMS restores the fitted continuous field and replays the ray checkpoints to recover
 physical wall hit points before advancing the selected wall law.
 
 Polygon construction keeps its meshes, quadrature, wall rows and repaired
 geometry in the build process. Dense ray checkpoints live in the case's
 `tracing/` directory. Each source plane appends its batches to one indexed
-`.gds` file per tracing phase. After flushing a complete call, the coordinator
-updates `ledger.json` with its seed keys, byte ranges and checksums. A restart
-recomputes the polygons and replays the committed rays in their original
-order. A read-only replay requires matching metric, field and tracing inputs.
+`.gds` file per tracing phase. The header of `calls.journal` stores the fitted
+metric, sampled field table, interpolation coefficients and magnetic-field
+normalization once. Its SHA-256 digest binds this fit to `case.nc`. After
+flushing a complete call, the controller appends its seed keys, byte ranges
+and checksums. A restart restores the same fitted field, recomputes the
+polygons and replays the committed rays in their original order. A read-only
+replay checks the original inputs and fit identity.
 
 Before wall refinement, the builder selects in-scope cell sides with more than
 1% unresolved flux and no positive plane-seeded wall flux. It keeps that
@@ -107,8 +109,8 @@ selection in memory and rebuilds each affected plane before evaluating the
 full base polygon diagnostics once.
 
 For plane-seeded wall flux, each plane integrates contiguous blocks of up to
-24 triangles with order-8 quadrature. Available trace workers evaluate the
-blocks, and the plane collects them in triangle order. During refinement a
+24 triangles per device with order-8 quadrature. The owner evaluates the field
+on the ray mesh and collects the fluxes in triangle order. During refinement a
 plane side reuses its fluxes when the plane, rule and triangles match. The
 route binds the metric and field table. Reuse restores the field extrema
 from those evaluations. Wall-ray lookups and row assembly
@@ -130,16 +132,11 @@ field direction through `evaluators/magnetic_field.py`, also used for
 metric differentiation in geometry and parallel construction. MMS preparation
 evaluates its divergence.
 
-Set `geometry.workers` for polygon ray tracing and indexed geometry construction.
-The build process advances through the source planes in order. With one
-worker it traces locally. When the polygon memory budget allows multiple
-workers, it starts a persistent process pool, delivers the metric and field
-table to each worker, and assigns ray batches, wall quadrature and triangle
-intersections to that pool. The coordinator assembles the returned batches
-in input order and performs refinement, projection, tiling and wall merging.
-`parallel.workers` bounds face assembly concurrency. Both worker counts default
-to one. `fci_nodal.threads` controls numerical library threads. The build
-defaults to 80% of the available host or job memory. Set
+The single build owner creates one local CPU mesh for all stages.
+`fci_nodal.build_devices` sets its size and defaults to one. The owner advances
+source planes in canonical order. Checkpoint call and frame boundaries are
+independent of the device count. `fci_nodal.threads` controls native numerical
+library threads. The build defaults to 80% of the available host or job memory. Set
 `fci_nodal.memory_budget_bytes` for an explicit cap. MMS execution uses the
 owner count independently.
 

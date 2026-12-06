@@ -43,3 +43,14 @@ def test_stage_thread_environment(runtime_module, override, expected):
             'CUDA_VISIBLE_DEVICES': '',
             'XLA_FLAGS': '--xla_force_host_platform_device_count=1',
         }
+
+def test_build_launches_ray_devices_independently_of_runtime_owners(runtime_module, tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    driver = runtime_module('case.case')
+    options = SimpleNamespace(stage_threads=2, build_devices=4, owners=1)
+    monkeypatch.setenv('JAX_NUM_CPU_DEVICES', '1')
+    monkeypatch.setattr(driver, '_execute', lambda name, options, directory, inputs, settings: settings)
+    settings = driver.build_case(options, tmp_path)
+    assert settings['JAX_NUM_CPU_DEVICES'] == '4'
+    assert settings['XLA_FLAGS'].endswith('=4')

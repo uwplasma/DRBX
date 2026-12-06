@@ -167,46 +167,48 @@ class _FourierZernikeChannel:
         )
         self._active_modes_theta = self._modes_theta[self._active_theta_indices]
         self._active_modes_eta = self._modes_eta[self._active_eta_indices]
-        coeff = np.fft.fftn(np.asarray(samples, dtype=float), axes=(1, 2))
-        coeff /= self._theta.size * self._eta.size
-        self._coefficients = np.asarray(coeff, dtype=complex)
-        # Kept for cache-payload compatibility and diagnostics.  Query-sized
-        # basis arrays are deliberately *not* retained here: real HSX callers
-        # issue many distinct quadrature queries, and retaining full query
-        # bytes plus every radial matrix makes process memory grow without a
-        # bound.  Evaluation-time reuse lives in the query-scoped ``prepared``
-        # mapping shared by all three coordinate channels instead.
+        # Each toroidal mode at a fixed poloidal mode has the same real
+        # constrained radial least-squares problem. Construct its linear
+        # projector once, including the wall constraint and the m=0 axis value.
+        identity = np.eye(len(self._u))
+        matrices = []
+        for m in self._active_modes_theta.astype(int):
+            basis = self._basis_matrix(m,self._u)
+            endpoints = [-1,0] if m == 0 else [-1]
+            constraints = basis[endpoints]
+            particular = np.linalg.lstsq(constraints,identity[endpoints],rcond=None)[0]
+            free = null_space(constraints)
+            if free.shape[1]:
+                residual = identity-basis@particular
+                particular += free @ np.linalg.lstsq(basis@free,residual,rcond=None)[0]
+            matrices.append(particular)
+        nrad = max(len(m) for m in matrices)
+        projection = np.zeros((len(self._u),len(matrices),nrad))
+        for i,matrix in enumerate(matrices):
+            projection[:,i,:len(matrix)] = matrix.T
+        from ..build_mesh import current_mesh
+        mesh = current_mesh()
+        ti, ei = self._active_theta_indices,self._active_eta_indices
+        if mesh is None:
+            coeff = np.fft.fftn(np.asarray(samples,dtype=float),axes=(1,2))[:,ti][:,:,ei]
+            fitted = np.einsum('rmt,rmn->mnt',projection,coeff)/ (len(self._theta)*len(self._eta))
+        else:
+            import jax
+            import jax.numpy as jnp
+            from jax.sharding import NamedSharding, PartitionSpec as P
+            work = P(mesh.axis_names[0])
+            def local(rows, proj):
+                spectral = jnp.fft.fftn(rows,axes=(1,2))[:,ti][:,:,ei]
+                local_fit = jnp.einsum('rmt,rmn->mnt',proj,spectral)/(len(self._theta)*len(self._eta))
+                return jax.lax.psum(local_fit,mesh.axis_names[0])
+            fit = jax.jit(jax.shard_map(local,mesh=mesh,in_specs=(work,work),out_specs=P(),check_vma=False))
+            pad = (-len(self._u)) % mesh.size
+            shard = NamedSharding(mesh,work)
+            def place(a):
+                return jax.device_put(np.pad(a,((0,pad),(0,0),(0,0))),shard)
+            fitted = np.asarray(fit(place(samples),place(projection)))
         self._basis = {}
-        self._fit_coefficients = {}
-        for im in self._active_theta_indices:
-            m0 = self._modes_theta[im]
-            m = int(round(m0))
-            orders = list(range(abs(m), self._radial_degree + 1, 2))
-            B = self._basis_matrix(m, self._u)
-            coefficient_matrix = np.zeros(
-                (self._active_eta_indices.size, len(orders)), dtype=complex
-            )
-            for local_ine, ine in enumerate(self._active_eta_indices):
-                target = self._coefficients[:, im, ine]
-                constraint_rows = [B[-1]]
-                constraint_values = [target[-1]]
-                if m == 0:
-                    constraint_rows.append(B[0])
-                    constraint_values.append(target[0])
-                C = np.asarray(constraint_rows, dtype=complex)
-                d = np.asarray(constraint_values, dtype=complex)
-                particular = np.linalg.lstsq(C, d, rcond=None)[0]
-                Z = null_space(np.asarray(C.real, dtype=float))
-                if C.shape[1] and Z.shape[1]:
-                    # Constraints are real, so use the same null space for
-                    # real and imaginary Fourier coefficient parts.
-                    real = particular.real + Z @ np.linalg.lstsq(B @ Z, target.real - B @ particular.real, rcond=None)[0]
-                    imag = particular.imag + Z @ np.linalg.lstsq(B @ Z, target.imag - B @ particular.imag, rcond=None)[0]
-                    coeff_mode = real + 1j * imag
-                else:
-                    coeff_mode = particular
-                coefficient_matrix[local_ine] = coeff_mode
-            self._fit_coefficients[im] = coefficient_matrix
+        self._fit_coefficients = {im:fitted[i,:,:len(matrices[i])] for i,im in enumerate(ti)}
 
     @staticmethod
     def _mode_selection(value, count, *, default_limit=None):

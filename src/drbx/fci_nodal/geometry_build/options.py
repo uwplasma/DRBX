@@ -17,14 +17,8 @@ class GeometryOptions:
     angular_subdivisions: int = DEFAULT_POLYROUTE_OPTIONS.disk_angles // DEFAULT_POLYROUTE_OPTIONS.resolution
     trace_substeps: int = 64
     geometry_capacity: int = 128
-    compiled_clipping: bool = True
     polygon_rings: int = DEFAULT_POLYROUTE_OPTIONS.rings
     clip_bisections: int | None = None
-    workers: int = 1
-
-    def __post_init__(self):
-        if type(self.workers) is not int or self.workers < 1:
-            raise ValueError('Geometry workers must be a positive integer')
 
     @classmethod
     def for_polygon(cls, polygon: PolygonBuildOptions, **inputs):

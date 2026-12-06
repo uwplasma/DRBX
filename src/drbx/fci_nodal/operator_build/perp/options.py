@@ -30,11 +30,6 @@ class PerpendicularBuildOptions:
     chunk: int = 16384
     map_periods: int | None = None
     covered_periods: int | None = None
-    workers: int = 1
-
-    def __post_init__(self):
-        if type(self.workers) is not int or self.workers < 1:
-            raise ValueError("P workers must be a positive integer")
 
     @property
     def period_counts(self) -> tuple[int, int]:

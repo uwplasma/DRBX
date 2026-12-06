@@ -18,6 +18,7 @@ class NodalConfig:
     owners: int = 1
     threads: int = 2
     memory_budget_bytes: int | None = None
+    build_devices: int = 1
 
     def __post_init__(self):
         if self.initial_state is not None:
@@ -38,7 +39,6 @@ class GeometryConfig:
     makegrid_currents: tuple[float, ...]
     rings: int
     resolution: tuple[int, int, int]
-    workers: int = 1
 
 
 @dataclass(frozen=True)
@@ -47,11 +47,6 @@ class FieldFilterConfig:
     samples_per_period: int
     table_grid: tuple[int, int, float]
     filter_map: bool = False
-
-
-@dataclass(frozen=True)
-class ParallelConfig:
-    workers: int = 1
 
 
 @dataclass(frozen=True)
@@ -94,7 +89,7 @@ class MmsConfig:
 
 def tables():
     return {"fci_nodal": NodalConfig, "geometry": GeometryConfig,
-            "field_filter": FieldFilterConfig, "parallel": ParallelConfig, "mms": MmsConfig}
+            "field_filter": FieldFilterConfig, "mms": MmsConfig}
 
 
 def resolve_case_options(config):
@@ -107,7 +102,7 @@ def resolve_case_options(config):
     from .evaluators.eta_filtered_field import EtaFilterSpec
 
     run, geometry = config["fci_nodal"], config["geometry"]
-    field, q_config, mms = config["field_filter"], config["parallel"], config["mms"]
+    field, mms = config["field_filter"], config["mms"]
     validate_mms_device(mms.device, mms.launch_mode, owners=run.owners)
     limits = mms.rank_rss_limit_bytes is not None or mms.run_timeout_seconds is not None
     if limits and mms.launch_mode == "local":
@@ -121,11 +116,10 @@ def resolve_case_options(config):
                            makegrid_currents=geometry.makegrid_currents, resolution=geometry.resolution,
                            field_filter=spec, table_grid=field.table_grid, filter_map=field.filter_map)
     layout = dict(resolution=run.resolution, symmetry=run.symmetry, field_periods=run.field_periods)
-    polygon = PolygonBuildOptions(**layout, rings=geometry.rings, field_filter=spec,
-                                  workers=geometry.workers)
-    partitioned = GeometryOptions.for_polygon(polygon, workers=geometry.workers)
+    polygon = PolygonBuildOptions(**layout, rings=geometry.rings, field_filter=spec)
+    partitioned = GeometryOptions.for_polygon(polygon)
     q = ParallelBuildOptions(**layout, eta_planes=run.resolution, filter_spec=spec,
-                             workers=q_config.workers, owners=run.owners)
+                             owners=run.owners)
     p = PerpendicularBuildOptions(**layout, n_eta=run.resolution,
                      makegrid_currents=metric.makegrid_currents, bfield_toroidal=metric.bfield_toroidal,
                      eta_filter=spec, table_grid=field.table_grid,
@@ -133,7 +127,8 @@ def resolve_case_options(config):
     runtime = RuntimeOptions(**layout, owner_count=run.owners, cpu_device_count=run.owners)
     options = CaseOptions(metric=metric, polygon=polygon, geometry=partitioned,
                           parallel=q, perpendicular=p, runtime=runtime, owners=run.owners,
-                          stage_threads=run.threads, memory_budget_bytes=run.memory_budget_bytes)
+                          stage_threads=run.threads, memory_budget_bytes=run.memory_budget_bytes,
+                          build_devices=run.build_devices)
     runtime.check_cpu_device_capacity(runtime.cpu_device_count)
     runtime.check_mms_owner_count(run.resolution, runtime.owner_count)
     if mms.stop_after_first:

@@ -17,12 +17,11 @@ class ParallelBuildOptions:
     shard_rows: int = 32000
     support_widths: tuple[int, ...] = (25, 40, 64)
     expand_widths: tuple[int, ...] = (40, 64)
-    workers: int = 1
     owners: int | None = None
 
     def __post_init__(self):
-        if type(self.workers) is not int or self.workers < 1:
-            raise ValueError("Q workers must be a positive integer")
+        if self.face_chunk < 1 or self.shard_rows < 1:
+            raise ValueError("Parallel row batch sizes must be positive")
         if self.owners is not None and (type(self.owners) is not int or not 1 <= self.owners <= self.eta_planes):
             raise ValueError("Q owners must be between 1 and eta_planes")
 

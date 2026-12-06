@@ -11,11 +11,9 @@ from drbx.fci_nodal.evaluators.exact_plane_metric import ExactPlaneMetricEvaluat
 from drbx.fci_nodal.evaluators.jax_metric_evaluator import JaxMetricEvaluator
 from drbx.fci_nodal.evaluators.spline_scalar_potential import SplineScalarPotentialEvaluator
 from drbx.fci_nodal.operator_build.parallel import ParallelBuildOptions
-from drbx.fci_nodal.operator_build.parallel.face_operators import csr_rows
 from drbx.fci_nodal.evaluators.magnetic_field import Evaluator
 from drbx.fci_nodal.operators.parallel.geometry_io import Layout
-from drbx.fci_nodal.operator_build.parallel.indexed_partials import Indexed, Tree
-from drbx.fci_nodal.operator_build.parallel.pair_cubature import moments, reduce_pair
+from drbx.fci_nodal.operator_build.parallel.jump_records import select
 from drbx.fci_nodal.operator_build.parallel.weights import WallExpandedBlockFit
 from drbx.fci_nodal.operators.parallel.weights import FitTable
 
@@ -99,13 +97,34 @@ def test_owner_fit_reproduces_cubic(tmp_path):
             np.testing.assert_allclose(rows@nodal, expected, rtol=0., atol=128*np.finfo(float).eps)
 
 
+def test_cubature_coordinates_preserve_reference_bits_before_elimination():
+    import jax
+    from drbx.fci_nodal.operator_build.parallel.jump_records import _cartesian_on_shards
+
+    # Sub-ulp angular changes at a core splice can change the null vector sign
+    # and the surviving physical sites, even with exact quadratic moments.
+    radius = np.array([.029516083995577747,.029361680626665054,.02772480084851307,
+                       .02803716073761333,.02533519654052632,.026017721011263])
+    angle = np.array([5.8867117998799205,5.886691951328835,5.942462950670148,
+                      6.005855022006715,6.020385953574299,6.0978134039209175])
+    rows = np.stack((radius,angle,np.arange(1.,7.)),axis=-1)
+    xy,w = _cartesian_on_shards(rows,None,jax.local_devices()[0])
+    np.testing.assert_array_equal(xy,np.column_stack((radius*np.cos(angle),radius*np.sin(angle))))
+    np.testing.assert_array_equal(w,rows[:,2])
+
+
 def test_pair_cubature_preserves_quadratic_moments():
     xy = np.array([(x, y) for x in (-.5, 0., .5) for y in (-.25, 0., .25)])
     weights = np.arange(1, len(xy)+1, dtype=float)/64
     x, y = xy.T
     expected_basis = np.vstack([np.ones(len(xy)), y, x, y*y, x*y, x*x])
-    np.testing.assert_array_equal(moments(xy, 2), expected_basis)
-    selected, reduced, _ = reduce_pair(xy, weights, 2)
+    faces = np.zeros((len(xy), 11))
+    faces[:, 2] = np.linalg.norm(xy, axis=1)
+    faces[:, 3] = np.arctan2(y, x)
+    faces[:, 10] = weights
+    selected, reduced, pairs = select(faces, np.zeros((len(xy), 4), np.int64),
+                                      np.arange(len(xy)), 2)
+    assert pairs == 1
     assert 0 < len(selected) <= len(expected_basis)
     assert len(np.unique(selected)) == len(selected)
     assert np.all((selected >= 0) & (selected < len(xy)))
@@ -114,47 +133,53 @@ def test_pair_cubature_preserves_quadratic_moments():
                                rtol=0., atol=64*np.finfo(float).eps)
 
 
-def test_carry_tree_matches_ordered_sum_across_windows():
-    leaves = [
-        Indexed([i % 4, i % 4 + 2], [i % 3, i % 3 + 3],
-                sparse.csr_matrix([[.1*(i+1), -.2], [0., .07*(i+1)]]))
-        if i != 3 else None
-        for i in range(7)
-    ]
-    size = 7
-    masses = [Indexed(leaf.rows, None, np.array([.15*(i+1), .06*(i+1)]))
-              if leaf is not None else None for i, leaf in enumerate(leaves)]
-    expected_matrix = np.zeros((size, size))
-    expected_mass = np.zeros(size)
-    for leaf, mass in zip(leaves, masses):
-        if leaf is not None:
-            expected_matrix[np.ix_(leaf.rows, leaf.cols)] += leaf.value.toarray()
-            expected_mass[mass.rows] += mass.value
+def test_projected_face_rows_preserve_periodic_operators_and_mass():
+    from types import SimpleNamespace
 
-    def reduce_windows(window):
-        rows = []
-        mass = np.zeros(size)
-        for lo in range(0, size, window):
-            hi = min(lo+window, size)
-            tree = Tree()
-            mass_tree = Tree()
-            for leaf, sub_mass in zip(leaves, masses):
-                tree.push(leaf.subset(lo, hi) if leaf is not None else None)
-                mass_tree.push(sub_mass.subset(lo, hi) if sub_mass is not None else None)
-                for partial in (tree, mass_tree):
-                    assert partial.nbytes == sum(x.nbytes for _, x in partial.levels if x is not None)
-            rows.append(csr_rows(tree.total(), lo, hi, size))
-            result = mass_tree.total()
-            mass[result.rows] = result.value
-        return sparse.vstack(rows).toarray(), mass
+    from drbx.fci_nodal.build_mesh import build_mesh
+    from drbx.fci_nodal.case.budget import BuildBudget
+    from drbx.fci_nodal.operator_build.parallel.face_projection import face_matrices
 
-    full_matrix, full_mass = reduce_windows(size)
-    np.testing.assert_allclose(full_matrix, expected_matrix, rtol=0., atol=16*np.finfo(float).eps)
-    np.testing.assert_allclose(full_mass, expected_mass, rtol=0., atol=16*np.finfo(float).eps)
-    for window in (1, 2, 3):
-        matrix, mass = reduce_windows(window)
-        np.testing.assert_array_equal(matrix, full_matrix)
-        np.testing.assert_array_equal(mass, full_mass)
+    planes, width = 3, 4
+    layout = SimpleNamespace(P=width, N=2, period_nodes=width,
+                             eta_planes=planes, nodes=planes*width)
+    ids = np.arange(width)
+    table = SimpleNamespace(layout=layout, P=width, N=layout.N, width=2,
+                            ncol=np.full(width,2), center=np.zeros((width,2)),
+                            ids=np.column_stack((ids, (ids+1)%width)), index=ids,
+                            C=np.zeros((width,9,1)))
+    table.C[:,0,0] = .25
+    faces = []
+    for plane in range(planes):
+        part = np.zeros((width,11))
+        part[:,0] = plane*width+ids
+        part[:,1] = (plane+1)%planes*width+(ids+1)%width
+        part[:,5],part[:,7] = .1*ids, .15*(ids+1)
+        part[:,9],part[:,10] = 1.+ids, .4*ids+.1
+        faces.append(part)
+    faces = np.vstack(faces)
+    geom = SimpleNamespace(face_period_planes=1, take=lambda name, at: faces[at])
+    routes = [np.arange(p*width,(p+1)*width) for p in range(planes)]
+    with build_mesh(1):
+        owners, h = face_matrices(geom,layout,table,routes,[0,1,3],BuildBudget(32<<20),0)
+    interpolants = []
+    for side,pos in enumerate((5,7)):
+        keys = faces[:,side].astype(np.int64)
+        phi = table.C[keys%width,0,0] * faces[:,pos]*layout.N
+        cols = keys[:,None]//width*width + table.ids[keys%width]
+        rows = np.zeros((len(faces), layout.nodes))
+        np.put_along_axis(rows, cols,np.column_stack((1.-phi,phi)),axis=1)
+        interpolants.append(rows)
+    left,right = interpolants
+    average = (left+right)*.5
+    gradient = (right-left)/faces[:,9,None]
+    measure = faces[:,9]*faces[:,10]
+    for i, expected in enumerate((average.T @ (measure[:,None]*gradient),
+                                  gradient.T @ (measure[:,None]*gradient))):
+        matrix = sparse.vstack([m for owner in owners for _,_,m in owner[i].windows()])
+        assert matrix.has_sorted_indices
+        np.testing.assert_allclose(matrix.toarray(),expected,atol=2e-15)
+    np.testing.assert_allclose(np.concatenate(h.chunks),average.T@measure,atol=2e-15)
 
 
 def test_none_fit_bank_equals_unfolded_nfp(tmp_path):

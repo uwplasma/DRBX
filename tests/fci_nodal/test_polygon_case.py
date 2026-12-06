@@ -1,13 +1,12 @@
 """Dense polygon checkpoints, worker ordering and refinement selection."""
 
-import json
 from types import SimpleNamespace
 
 import numpy as np
 import pytest
 
 
-def _stub_trace(evaluator, seeds, delta, *, steps):
+def _stub_trace(evaluator, seeds, delta, *, steps, mesh=None):
     evaluator.beta_min = min(evaluator.beta_min, float(seeds[:, 0].min()))
     evaluator.beta_max = max(evaluator.beta_max, float(seeds[:, 0].max()))
     evaluator.max_u = max(evaluator.max_u, float(seeds[:, 0].max()))
@@ -24,12 +23,17 @@ def test_polygon_trace_dispatch_keeps_batch_and_ledger_order(runtime_module, tmp
     option_type = runtime_module().PolygonBuildOptions
     make_evaluator = partial(SimpleNamespace, beta_min=np.inf, beta_max=-np.inf, max_u=0.)
     seeds = np.column_stack((np.arange(1., 41.) / 50., np.zeros((40, 2))))
+    import jax
+    from jax.sharding import Mesh
+
     roots = [tmp_path/'serial', tmp_path/'parallel']
     observations = []
     for root, workers in zip(roots, (1, 3), strict=True):
-        cache = ray_cache(root, option_type(workers=workers), _stub_trace, identity='fixed')
+        devices = jax.local_devices()[:workers]
+        mesh = Mesh(np.asarray(devices), ('ray',)) if len(devices) > 1 else None
+        cache = ray_cache(root, option_type(), _stub_trace, identity='fixed', trace_mesh=mesh)
         evaluator = make_evaluator()
-        with cache.tracing(make_evaluator), cache.plane_archive('trace', 0):
+        with cache.plane_archive('trace', 0):
             first = cache.trace_cached(evaluator, seeds[:29], .1, 'first')
             second = cache.trace_cached(evaluator, seeds[20:], .1, 'second')
         observations.append((first, second, cache.book(), vars(evaluator)))
@@ -41,6 +45,44 @@ def test_polygon_trace_dispatch_keeps_batch_and_ledger_order(runtime_module, tmp
     serial, parallel = ({path.name: path.read_bytes() for path in root.iterdir()}
                         for root in roots)
     assert serial == parallel
+
+
+def test_ray_mesh_preserves_dense_output_and_rejects_cross_shard_sign_change():
+    import jax
+    import jax.numpy as jnp
+    from drbx.fci_nodal.geometry_build.compiled_fieldline_tracer import trace
+
+    devices = jax.local_devices(backend='cpu')[:2]
+    if len(devices) < 2:
+        pytest.skip('Requires two CPU devices on the ray mesh')
+    mesh = jax.sharding.Mesh(np.array(devices), ('ray',))
+
+    def evaluate(points):
+        radius, theta, _ = points.T
+        field = jnp.stack((jnp.full_like(radius, .1), jnp.zeros_like(radius),
+                           jnp.where(theta < 2., 1., -1.)), axis=1)
+        jac = jnp.broadcast_to(jnp.eye(3), (len(points), 3, 3))
+        return points, jac, field, jnp.linalg.norm(field, axis=1)
+
+    def evaluator():
+        return SimpleNamespace(_evaluate=evaluate, beta_min=np.inf, beta_max=-np.inf,
+                               max_u=0., trace_batch_size=8)
+
+    serial, sharded = evaluator(), evaluator()
+    seeds = np.column_stack((np.linspace(.5, .999, 19), np.ones((19, 2))))
+    expected = trace(serial, seeds, .1, steps=4)
+    actual = trace(sharded, seeds, .1, steps=4, mesh=mesh)
+    assert 0 < actual['hit'].sum() < len(seeds)
+    for name in expected:
+        np.testing.assert_array_equal(actual[name], expected[name])
+    assert (sharded.beta_min, sharded.beta_max, sharded.max_u) == (
+        serial.beta_min, serial.beta_max, serial.max_u)
+
+    # Opposite signs on two individually valid shards must still fail.
+    seeds[8:16, 1] = 3.
+    sharded.beta_min, sharded.beta_max = np.inf, -np.inf
+    with pytest.raises(ValueError, match=r'B\^eta zero or sign change'):
+        trace(sharded, seeds[:16], .1, steps=4, mesh=mesh)
 
 
 def test_polygon_trace_reads_each_archive_once_per_observation(runtime_module, tmp_path, monkeypatch):
@@ -179,6 +221,9 @@ def test_partial_replay_keeps_plane_prefix_and_hides_future_barycentres(tmp_path
     cache.close()
     packed, = tmp_path.glob('*.gds')
     prefix = packed.read_bytes()
+    journal = tmp_path/'calls.journal'
+    with journal.open('ab') as stream:
+        stream.write(b'partial call')
     with packed.open('ab') as stream:
         stream.write(b'uncommitted frame')
     replay = RayCache(tmp_path, options, _stub_trace, identity='metric A')
@@ -189,9 +234,9 @@ def test_partial_replay_keeps_plane_prefix_and_hides_future_barycentres(tmp_path
             np.testing.assert_array_equal(result['endpoint'], seeds[i:i+1] + .1)
     replay.check_replay_complete()
     replay.close()
-    assert set(tmp_path.iterdir()) == {packed, tmp_path/'ledger.json'}
+    assert set(tmp_path.iterdir()) == {packed, tmp_path/'calls.journal'}
     assert packed.read_bytes().startswith(prefix)
-    assert json.loads((tmp_path/'ledger.json').read_text())['new_rays'] == 3
+    assert replay.book()['new_rays'] == 3
     with pytest.raises(ValueError, match='checkpoint inputs differ'):
         RayCache(tmp_path, options, _stub_trace, identity='metric B')
 
@@ -219,18 +264,17 @@ def test_read_only_replay_preserves_missing_and_partial_checkpoints(runtime_modu
     assert snapshot == {p: p.read_bytes() for p in tmp_path.iterdir()}
 
 
-def test_polygon_budget_bounds_workers_and_retained_inputs(runtime_module):
+def test_polygon_budget_accounts_for_mesh_and_retained_inputs(runtime_module):
     from dataclasses import replace
     from drbx.fci_nodal.operator_build.parallel.driver import PolygonState, _polygon_budget
 
-    options = runtime_module().PolygonBuildOptions(workers=16)
+    options = runtime_module().PolygonBuildOptions()
     payload = {'coefficients': np.zeros(128)}
     table = SimpleNamespace(values=np.zeros((17, 32)))
     with pytest.raises(MemoryError, match='requires approximately .* available 100 bytes'):
-        _polygon_budget(options, payload, table, 100)
-    bounded, state = _polygon_budget(options, payload, table, 1 << 30)
-    assert 1 <= bounded.workers < options.workers
-    assert replace(bounded, workers=options.workers) == options
+        _polygon_budget(options, payload, table, 100, 4)
+    state = _polygon_budget(options, payload, table, 1 << 30, 4)
+    assert state.budget < _polygon_budget(options, payload, table, 1 << 30, 1).budget
     assert 0 < state.budget < 1 << 30
     state = PolygonState(4096)
     state.save('first', data=np.arange(128))

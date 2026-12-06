@@ -1,7 +1,9 @@
 """Compact canonical sparse rows and the addressable halo routes used to apply them."""
 from dataclasses import dataclass
+import hashlib
 
 import jax
+import jax.numpy as jnp
 import numpy as np
 from scipy import sparse
 
@@ -23,15 +25,34 @@ def padded(value, capacity, fill=0):
 
 
 def write_ids(writer, key, ids):
-    ids = np.asarray(ids)
-    if ids.ndim != 1 or ids.dtype.kind not in "iu":
-        raise ValueError(f"Expected a one-dimensional integer layout for {key}")
-    if len(ids) < 2 or (int(ids[-1])-int(ids[0])==len(ids)-1 and np.all(np.diff(ids)==1)):
-        first = int(ids[0]) if len(ids) else 0
-        writer.metadata.setdefault("ordinal_ranges",[]).append(key)
-        writer.write(key,np.asarray([first,first+len(ids)],dtype=np.int64))
+    if isinstance(ids, range) and ids.step == 1:
+        start, count = ids.start if len(ids) else 0, len(ids)
+        contiguous = True
     else:
-        writer.write(key,ids)
+        if not hasattr(ids, "shape"):
+            ids = np.asarray(ids)
+        if len(ids.shape) != 1 or ids.dtype.kind not in "iu":
+            raise ValueError(f"Expected a one-dimensional integer layout for {key}")
+        from ...case.storage import _array_chunks
+
+        count = len(ids)
+        start = int(ids[0]) if count else 0
+        contiguous = count < 2 or int(ids[-1]) - start == count - 1
+        if contiguous and count > 1:
+            offset = 0
+            for block in _array_chunks(ids):
+                # Every device checks its local span. Only a scalar crosses the
+                # host boundary, even for a global array with separate shards.
+                xp = jnp if isinstance(block, jax.Array) else np
+                if len(block) and not bool(xp.all(block == start + offset + xp.arange(len(block), dtype=ids.dtype))):
+                    contiguous = False
+                    break
+                offset += len(block)
+    if contiguous:
+        writer.metadata.setdefault("ordinal_ranges", []).append(key)
+        writer.write(key, np.asarray([start, start + count], dtype=np.int64))
+    else:
+        writer.write(key, ids)
 
 
 def read_ids(reader,key):
@@ -42,38 +63,17 @@ def read_ids(reader,key):
 
 
 def write_stencils(writer, owner, observations, *, budget=None, retained=0):
-    """Share entire ordered index rows between left and right observations."""
+    """Share ordered left and right interpolation supports in first-occurrence order."""
+    from ._stencil_codes import stencil_codes, index_blocks
+
     patterns = {}
     offsets = [0]
-    indices = []
-    for name, matrix in observations.items():
-        row_ids = np.empty(matrix.shape[0], np.int32)
-        for start in range(0, len(row_ids), 8192):
-            stop = min(start + 8192, len(row_ids))
-            if budget is not None:
-                # Only unseen supports enter the dictionary. Reserve the next
-                # row block as all misses, including Python keys and array views.
-                nnz = int(matrix.indptr[stop]) - int(matrix.indptr[start])
-                used = retained + row_ids.nbytes + 352 * len(indices) + 4 * offsets[-1]
-                budget.require(352 * (stop - start) + 4 * nnz, "Shared face stencils", retained=used)
-            pairs = zip(matrix.indptr[start:stop], matrix.indptr[start + 1:stop + 1])
-            for row, (a, b) in enumerate(pairs, start):
-                key = matrix.indices[a:b].astype(np.int32, copy=False).tobytes()
-                index = patterns.get(key)
-                if index is None:
-                    index = len(indices)
-                    patterns[key] = index
-                    indices.append(np.frombuffer(key, dtype=np.int32))
-                    offsets.append(offsets[-1] + int(b-a))
-                    if offsets[-1] > np.iinfo(np.int32).max:
-                        raise ValueError("Shared face stencil table exceeds the 32-bit sparse index limit")
-                row_ids[row] = index
-        writer.write(path(owner, f"parallel/faces/{name}/stencil"), row_ids)
-    if budget is not None:
-        used = retained + 352 * len(indices) + 4 * offsets[-1]
-        budget.require(4 * (offsets[-1] + len(offsets)), "Shared stencil index arrays", retained=used)
-    writer.write(path(owner, "parallel/faces/stencils/indices"), np.concatenate(indices) if indices else np.empty(0, np.int32))
-    writer.write(path(owner, "parallel/faces/stencils/indptr"), np.asarray(offsets, np.int32))
+    for side, matrix in observations.items():
+        codes = stencil_codes(matrix, patterns, offsets, budget, retained)
+        writer.write_chunks(path(owner, f"parallel/faces/{side}/stencil"), (matrix.shape[0],), np.int32, codes)
+    prefix = path(owner, "parallel/faces/stencils")
+    writer.write_chunks(prefix + "/indices", (offsets[-1],), np.int32, index_blocks(patterns))
+    writer.write(prefix + "/indptr", np.asarray(offsets, np.int32))
 
 
 def write_matrix(writer, name, matrices, cuts, *, stencils=False, patterns=None):
@@ -86,79 +86,86 @@ def write_matrix(writer, name, matrices, cuts, *, stencils=False, patterns=None)
 
 
 def write_matrix_owner(writer, name, owner, matrix, cuts, received, *, stencils=False, patterns=None):
-    matrix.sum_duplicates()
-    matrix.sort_indices()
-    if max(matrix.nnz,*matrix.shape) > np.iinfo(np.int32).max:
-        raise ValueError(f"Sparse matrix {name} on owner {owner} exceeds the 32-bit index limit")
-    prefix = path(owner, name)
-    writer.write(prefix + "/data", matrix.data)
-    if not stencils:
-        for key,values in (("indices",matrix.indices),("indptr",matrix.indptr)):
-            values = values.astype(np.int32,copy=False)
-            destination = prefix+"/"+key
-            candidates = [] if patterns is None else patterns.setdefault((owner,key,values.shape),[])
-            match = next((other for other,prior in candidates
-                          if all(np.array_equal(prior[a:a+131072], values[a:a+131072])
-                                 for a in range(0, len(values), 131072))), None)
-            if match is None:
-                writer.write(destination,values)
-                candidates.append((destination,values))
-            else:
-                writer.alias(destination,match)
-    _remote_columns(received, owner, cuts, (matrix,))
+    if hasattr(matrix, "device_windows"):
+        def leaves():
+            for _, _, ptr, cols, values in matrix.device_windows():
+                yield ptr, cols, values
+
+        _write_sparse_leaves(writer, path(owner, name), matrix.shape[0], matrix.nnz,
+                             matrix.dtype, leaves, stencils, patterns, owner)
+        if len(cuts) > 2:
+            _remote_columns(received, owner, cuts, (cols for _, _, _, cols, _ in matrix.device_windows()))
+        return
+    write_matrix_windows(writer, name, owner, [matrix], cuts, received,
+                         patterns=patterns, stencils=stencils)
 
 
-def _remote_columns(received, owner, cuts, blocks):
+def _remote_columns(received, owner, cuts, column_blocks):
     if len(cuts) == 2:
         return
     # A receiver needs a remote column only once, independently of how many
     # nonzeros reference it. This avoids sorting a copy of all off-slab nonzeros.
     present = np.zeros(cuts[-1], dtype=bool)
-    for matrix in blocks:
-        present[matrix.indices] = True
+    for cols in column_blocks:
+        if isinstance(cols, jax.Array):
+            cols = jax.numpy.unique(cols)
+        present[np.asarray(cols)] = True
     for source, (a, b) in enumerate(zip(cuts[:-1], cuts[1:])):
         if source != owner and present[a:b].any():
             received[owner, source] = (a + np.flatnonzero(present[a:b])).astype(np.int32)
 
 
-def write_matrix_windows(writer, name, owner, blocks, cuts, received, *, patterns=None):
+def _write_sparse_leaves(writer, prefix, rows, nnz, dtype, leaves, stencils, patterns, owner):
+    if max(nnz, rows) > np.iinfo(np.int32).max:
+        raise ValueError(f"Sparse matrix {prefix} exceeds the 32-bit sparse index limit")
+    writer.write_chunks(prefix + "/data", (nnz,), dtype, (data for _, _, data in leaves()))
+    if stencils:
+        return
+
+    def pointers():
+        yield np.zeros(1, np.int32)
+        offset = 0
+        for ptr, cols, _ in leaves():
+            yield offset + ptr[1:]
+            offset += len(cols)
+
+    for key, count, chunks in (("indices", nnz, lambda: (cols for _, cols, _ in leaves())),
+                               ("indptr", rows + 1, pointers)):
+        location = prefix + "/" + key
+        if patterns is not None:
+            # Match against the existing manifest hash independent of window boundaries.
+            # Hash at most one local index slice at a time.
+            candidates = patterns.setdefault((owner, key, count), {})
+            if candidates:
+                digest = hashlib.sha256()
+                for block in chunks():
+                    for start in range(0, len(block), 131072):
+                        digest.update(np.asarray(block[start:start + 131072], dtype="<i4", order="C"))
+                prior = candidates.get(digest.hexdigest())
+                if prior is not None:
+                    writer.alias(location, prior)
+                    continue
+        writer.write_chunks(location, (count,), np.int32, chunks())
+        if patterns is not None:
+            candidates[writer.content_digest(location)] = location
+
+
+def write_matrix_windows(writer, name, owner, blocks, cuts, received, *, patterns=None, stencils=False):
     """Stream consecutive CSR row windows into one canonical owner matrix."""
     for block in blocks:
         block.sum_duplicates()
         block.sort_indices()
     nnz = sum(block.nnz for block in blocks)
     rows = sum(block.shape[0] for block in blocks)
-    if max(nnz, rows, cuts[-1]) > np.iinfo(np.int32).max:
-        raise ValueError(f"Sparse matrix {name} on owner {owner} exceeds the 32-bit index limit")
+    if cuts[-1] > np.iinfo(np.int32).max:
+        raise ValueError(f"Sparse matrix {name} exceeds the 32-bit column limit")
 
-    def pointers():
-        yield np.zeros(1, np.int32)
-        offset = 0
-        for block in blocks:
-            yield offset + block.indptr[1:]
-            offset += block.nnz
+    def leaves():
+        return ((b.indptr, b.indices, b.data) for b in blocks)
 
-    prefix = path(owner, name)
-    writer.write_chunks(prefix + "/data", (nnz,), blocks[0].data.dtype, (b.data for b in blocks))
-    def write_pattern(key, count, chunks):
-        shape = (count,)
-        location = prefix + "/" + key
-        for prior_path, prior in (patterns or {}).get((owner,key,shape),()):
-            offset = 0
-            for chunk in chunks():
-                end = offset + len(chunk)
-                if not np.array_equal(prior[offset:end],chunk):
-                    break
-                offset = end
-            else:
-                if offset == count:
-                    writer.alias(location,prior_path)
-                    return
-        writer.write_chunks(location,shape,np.int32,chunks())
-
-    write_pattern("indices",nnz,lambda:(b.indices for b in blocks))
-    write_pattern("indptr",rows+1,pointers)
-    _remote_columns(received, owner, cuts, blocks)
+    _write_sparse_leaves(writer, path(owner, name), rows, nnz, blocks[0].dtype, leaves,
+                         stencils, patterns, owner)
+    _remote_columns(received, owner, cuts, (block.indices for block in blocks))
     return nnz
 
 

@@ -138,3 +138,51 @@ def test_owner_mms_cache_and_stage(tmp_path):
                                  wall_shape=(4,1),psi_mode='phi_plus_tau_pi')
     for a,b in zip(jax.tree.leaves(result),jax.tree.leaves(expected),strict=True):
         np.testing.assert_array_equal(a,b)
+
+
+@pytest.mark.parametrize("partition_axis", [0, 1])
+def test_perpendicular_windows_read_only_intersecting_device_rectangles(partition_axis):
+    from drbx.fci_nodal.build_mesh import build_mesh
+
+    values = np.arange(48 * 2, dtype=np.float32).reshape(8, 6, 2)
+    edges = (0, 4, 8)
+    with build_mesh(min(2, len(jax.local_devices()))) as mesh:
+        spec = jax.sharding.NamedSharding(mesh, P("work") if partition_axis == 0 else P(None, "work"))
+        slabs = [dict(tensor=jax.device_put(values[a:b], spec)) for a, b in zip(edges[:-1], edges[1:])]
+        geom = PerpendicularGeometry(SimpleNamespace(n=8, n_eta=8, P=6), edges, slabs, (1., 1., 1),
+                                     SimpleNamespace(symmetry="none", field_periods=1))
+        for a, b in [(-2, 2), (2, 7), (6, 12)]:
+            result = geom.read_window("tensor", a, b)
+            np.testing.assert_array_equal(result, values[np.arange(a, b) % 8])
+            if (b-a) % mesh.size == 0:
+                assert len(result.addressable_shards) == mesh.size
+
+
+def test_sharded_wall_energy_matches_the_periodic_neumann_action():
+    from drbx.fci_nodal.build_mesh import build_mesh
+    from drbx.fci_nodal.case._wall_data import _wall_map_window
+    from drbx.fci_nodal.operators.nodal.sbp_laplacian_assembly import LaplacianAssembly
+    from drbx.fci_nodal.operators.perp.sbp_laplacian_apply import F_HALO, PLAN_HALO
+
+    layout = build_zernike_core_ring_layout(16, n_eta=16)
+    e, p = layout.n_eta, layout.P
+    rng = np.random.default_rng(405)
+    raw = rng.standard_normal((e, p, 3, 3))
+    tensor = np.eye(3) + raw.swapaxes(-1, -2) @ raw
+    jac = rng.uniform(1, 2, (e, p))
+    ginv = np.broadcast_to(np.array([1., 0., 0.]), (e, p, 3))
+    metric = LaplacianMetric(tensor, jac, ginv)
+    with jax.enable_x64(), build_mesh(min(2, len(jax.local_devices()))) as mesh:
+        plan = build_laplacian_plan(layout, metric)
+        reference = LaplacianAssembly(plan).matrix("neumann")[:p]
+        a = np.arange(-F_HALO, 1 + F_HALO) % e
+        f = np.arange(-PLAN_HALO, 1 + PLAN_HALO) % e
+        # A runtime window may include metric rows on the mesh and a Fourier
+        # coefficient buffer already committed to just one of its devices.
+        tensor_slice = jax.device_put(tensor[a], jax.sharding.NamedSharding(mesh, P(None, "work")))
+        faces = jax.device_put(plan.aee_h[f], mesh.devices.flat[0])
+        _, rows, _ = _wall_map_window(layout, 0, 1, {"A": tensor_slice}, faces,
+                                     plan.tau, plan.tau_w, 512 << 20)
+        result = sparse.vstack([block for _, _, block in rows.windows()])
+    v = rng.standard_normal(e * p)
+    np.testing.assert_allclose(result @ v, reference @ v, rtol=2e-13, atol=2e-11)

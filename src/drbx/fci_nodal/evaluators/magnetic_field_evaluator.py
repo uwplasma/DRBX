@@ -460,13 +460,21 @@ def bfield_evaluator_from_makegrid(
                 f"currents must contain {group_count} finite coil-group values"
             )
 
+        # Stream bounded toroidal slabs in their native dimension order. Keep only
+        # the current-weighted field that the interpolation prefilter needs.
         combined = np.zeros((nphi, nz, nr, 3), dtype=np.float64)
-        for suffix, weight in zip(group_suffixes, current_array):
-            for component_index, prefix in enumerate(("br", "bp", "bz")):
-                variable = dataset.variables[f"{prefix}_{suffix}"]
-                combined[..., component_index] += weight * _component(
-                    variable, nr, nz, nphi, f"{prefix}_{suffix}"
-                )
+        for suffix, weight in zip(group_suffixes, current_array, strict=True):
+            for k, prefix in enumerate(("br", "bp", "bz")):
+                name = f"{prefix}_{suffix}"
+                var = dataset.variables[name]
+                order = _component_axes(var, nr, nz, nphi, name)
+                step = max(1, (8 << 20) // (8 * nz * nr))
+                for start in range(0, nphi, step):
+                    span = slice(start, min(start + step, nphi))
+                    selection = [slice(None)] * 3
+                    selection[order[0]] = span
+                    block = np.asarray(var[tuple(selection)], dtype=np.float64).transpose(order)
+                    combined[span, ..., k] += weight * block
 
     return ComponentSplineBFieldEvaluator(
         R,
@@ -556,15 +564,14 @@ def _makegrid_mode(dataset: Dataset) -> str:
     return mode
 
 
-def _component(
+def _component_axes(
     variable: Any,
     nr: int,
     nz: int,
     nphi: int,
     label: str,
-) -> np.ndarray:
-    data = np.asarray(variable[:], dtype=np.float64)
-    if data.ndim != 3:
+) -> tuple[int, int, int]:
+    if variable.ndim != 3:
         raise ValueError(f"{label} must be three-dimensional")
 
     aliases = {
@@ -583,7 +590,7 @@ def _component(
             found[matches[0]] = index
 
     if len(found) != 3:
-        if data.shape != (nphi, nz, nr):
+        if variable.shape != (nphi, nz, nr):
             raise ValueError(
                 f"{label} dimensions cannot be mapped to (phi, Z, R)"
             )
@@ -591,12 +598,11 @@ def _component(
     if len(set(found.values())) != 3:
         raise ValueError(f"{label} has ambiguous dimension names")
 
-    result = np.transpose(data, (found["phi"], found["z"], found["r"]))
-    if result.shape != (nphi, nz, nr):
-        raise ValueError(
-            f"{label} maps to shape {result.shape}, expected {(nphi, nz, nr)}"
-        )
-    return result
+    order = found["phi"], found["z"], found["r"]
+    shape = tuple(variable.shape[axis] for axis in order)
+    if shape != (nphi, nz, nr):
+        raise ValueError(f"{label} maps to shape {shape}, expected {(nphi, nz, nr)}")
+    return order
 
 
 __all__ = [

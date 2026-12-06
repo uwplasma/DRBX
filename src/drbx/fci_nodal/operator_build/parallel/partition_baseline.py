@@ -3,7 +3,6 @@
 """
 from ._classes import REACH_CLASSES, REACH_OUTPUT_STEMS
 import numpy as np
-import jax
 
 
 def bind(context):
@@ -20,27 +19,17 @@ def bind(context):
     seeds = context.seeds
     moment = context.moment
 
-    class Flux:
-     def __init__(self,ev):self.fn=jax.jit(ev.table.flux_density)
-     def __call__(self,q):
-      if not len(q):return np.empty(0)
-      out=[]
-      for lo in range(0,len(q),4096):
-       x=q[lo:lo+4096];n=len(x);pad=np.vstack([x,np.repeat(x[-1:],4096-n,axis=0)]);out.extend(np.asarray(self.fn(pad))[:n,2])
-      return np.abs(np.asarray(out))/q[:,0]
-
-
     def main():
-     ev=EVALUATOR;fl=Flux(ev);rows=[];detail=[]
+     rows=[];detail=[]
      for k in range(NP):
       p=load(ROOT/(f'base_polygon/plane_data/midpoint_trace_vertices_{k}'));tri=p['xy'][p['tri']];area=[];point=[]
-      for t in tri:
-       a,b,pt=moment(t,np.eye(3),'half');area.append(a);point.append(pt)
+      area, _, point = context.triangle_moments(tri, 'half')
       area=np.array(area);represented=np.zeros_like(area)
       for name in REACH_CLASSES:
        z=load(ROOT/(f'base_polygon/arrays/{REACH_OUTPUT_STEMS[name][0]}_{k}'))
-       for t,owner in zip(z['xy'],z['parent']):represented[owner]+=moment(t,np.eye(3),'half')[0]
-      gap=area-represented;classes=np.array([len(np.unique(p['classes'][ii])) for ii in p['tri']]);q=seeds(np.asarray(point),(k+1)*HOP);density=fl(q);rad=np.linalg.norm(np.asarray(point),axis=1);sample=np.where(rad>=1-.016/N,'outer_0016h',np.where(rad>=1-.16/N,'0016h_to_016h','below_016h'))
+       weights, _, _ = context.triangle_moments(z['xy'], 'half')
+       np.add.at(represented, z['parent'], weights)
+      gap=area-represented;classes=np.array([len(np.unique(p['classes'][ii])) for ii in p['tri']]);q=seeds(np.asarray(point),(k+1)*HOP);density=abs(context.field.flux(q)[:,2])/q[:,0];rad=np.linalg.norm(np.asarray(point),axis=1);sample=np.where(rad>=1-.016/N,'outer_0016h',np.where(rad>=1-.16/N,'0016h_to_016h','below_016h'))
       for nc in np.unique(classes):
        for r in np.unique(sample):
         m=(classes==nc)&(sample==r)
@@ -50,4 +39,4 @@ def bind(context):
      log(f'N{N} source partition audit complete; no rays')
 
 
-    return {'Flux': Flux, 'main': main}
+    return {'main': main}
