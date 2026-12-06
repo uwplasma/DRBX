@@ -86,7 +86,7 @@ def owner_action(graph,u,chi,mass):
     high=-(graph.K@u)*chi
 
     def flux(row,col,send,perm,i,v,u,uj,chi):
-        idx=_expand(u,send[0],graph.K.delta,mesh)[perm[0]]
+        idx=_expand(u,send,graph.K.delta,mesh)[perm[0]]
         mn=u.at[row[0]].min(idx[col[0]],mode='drop')
         mx=u.at[row[0]].max(idx[col[0]],mode='drop')
         f=v[0,:,None]*chi*(u[i[0]]-uj)

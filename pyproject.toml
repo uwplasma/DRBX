@@ -7,20 +7,25 @@ name = "drbx"
 version = "2.2.0"
 description = "JAX-first edge and scrape-off-layer plasma code with differentiable, hardware-agnostic solver infrastructure."
 readme = "README.md"
-requires-python = ">=3.12"
+requires-python = ">=3.10"
 license = "MIT"
 classifiers = [
     "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
 ]
 dependencies = [
-    "jax>=0.12,<0.13",
+    "jax",
     "scipy",
     "matplotlib",
     "netCDF4",
     "psutil",
     "rich",
     "solvax>=0.36.1",
+    "tomli; python_version < '3.11'",
 ]
 
 [project.optional-dependencies]

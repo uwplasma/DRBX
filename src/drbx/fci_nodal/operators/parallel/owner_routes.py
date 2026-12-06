@@ -127,6 +127,6 @@ def take_requests(mesh,request,x):
 @lru_cache(None)
 def _take(mesh,delta,width):
     def local(slots,send,x):
-        return _expand(x,send[0],delta,mesh)[slots[0]]
+        return _expand(x,send,delta,mesh)[slots[0]]
     return jax.jit(jax.shard_map(local,mesh=mesh,in_specs=(P('records'),)*3,
                                 out_specs=P('records'),check_vma=False))
