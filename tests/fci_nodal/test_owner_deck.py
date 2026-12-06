@@ -277,6 +277,7 @@ max_steps = 8
     monkeypatch.setattr(placement, "cpu_model", lambda: "Test CPU")
     monkeypatch.setattr(driver, "_local_gpu_models", lambda _: ("Test GPU",) * 4)
     monkeypatch.setenv("SLURM_JOB_NUM_NODES", "1")
+    monkeypatch.delenv("XLA_PYTHON_CLIENT_ALLOCATOR", raising=False)
 
     run, mms, field = initial["fci_nodal"], initial["mms"], initial["field_filter"]
     shared = dict(resolution=run.resolution, symmetry=run.symmetry, threads=run.threads,
@@ -312,6 +313,11 @@ max_steps = 8
     assert published["mms"].device == "cpu"
     short = placement.resolve_placement({**initial, "mms": replace(mms, max_steps=1)})
     assert short["fci_nodal"].owners == 1
+    monkeypatch.setenv("XLA_PYTHON_CLIENT_ALLOCATOR", "platform")
+    assert placement.resolve_placement(initial)["mms"].device == "cpu"
+    rows[1]["gpu_allocator"] = "platform"
+    mms.placement_profile.write_text(json.dumps(profile))
+    assert placement.resolve_placement(initial)["mms"].device == "gpu"
     monkeypatch.setattr(driver, "_local_gpu_models", lambda _: ("Different GPU",) * 4)
     constrained = placement.resolve_placement(initial)
     assert constrained["fci_nodal"].owners == 1

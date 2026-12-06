@@ -96,6 +96,10 @@ def _pick(profile, run, mms, geometry, field, *, checkpointed):
         models = row.get("gpu_models", ())
         if not isinstance(models, (list, tuple)) or any(not isinstance(model, str) for model in models):
             continue
+        if device == "gpu" and row.get("gpu_allocator", "default") != os.environ.get(
+            "XLA_PYTHON_CLIENT_ALLOCATOR", "default"
+        ):
+            continue
         eligible.append((elapsed, setup + first, owners, device, launch, preconditioner, tuple(models)))
 
     duration = "estimated run time" if mms.max_steps is not None else "warm step"

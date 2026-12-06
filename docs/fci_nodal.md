@@ -221,8 +221,10 @@ the resolution, symmetry, field periods, threads, and deck settings for geometry
 (`field_profile`, `wall_law`, `capture_static_rhs`, `face_record_chunk`,
 `ampere_rtol`, `stop_after_first`). Include `owners`, `device`, `launch_mode`,
 `ampere_preconditioner`, and `steps`. GPU rows also include `gpu_models` in
-JAX device order for the GPUs used on one node. Include `nodes` for scheduler
-rows and use a homogeneous allocation for multi-node GPU runs. The estimate
+JAX device order for the GPUs used on one node. If the benchmark sets
+`XLA_PYTHON_CLIENT_ALLOCATOR`, record its value as `gpu_allocator`.
+GPU rows without this field match the default allocator. Include `nodes` for
+scheduler rows and use a homogeneous allocation for multi-node GPU runs. The estimate
 adds `setup_seconds` and `first_step_seconds` to `warm_step_seconds` for each
 remaining step up to `mms.max_steps`. Without a step limit, the driver
 compares warm step times. Use the same reference preparation path when
