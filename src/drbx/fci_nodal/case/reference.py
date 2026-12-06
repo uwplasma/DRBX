@@ -50,8 +50,10 @@ def mms_reference(options, directory, owner_ids):
     edges = tuple(meta["owner_plane_offsets"])
     reference = _ReferenceSlabs(options.perpendicular, layout, edges, fields.provider, owner_ids)
     if hits is not None:
+        print("MMS using the wall observations stored in the case", flush=True)
         return fields.evaluator, _flow(), reference, hits.__getitem__
     # Cases published before wall coordinates were stored use the original ray replay.
+    print("MMS replaying the original ray calls on CPU", flush=True)
     _, wall = build_polygon(options.polygon, checkpoint_dir=directory/"tracing", metric_evaluator=fields.metric,
                 field_table=fields.table, input_identity=identity, replay_only=True,
                 memory_budget_bytes=budget.remaining("polygon"), log=lambda *_: None)

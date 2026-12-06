@@ -27,7 +27,7 @@ def prepare_case_rows(resolution, reference, *, wall_law, field_profile, chi, di
     local = addressable(resolution.q.mesh)
     cpu = jax.local_devices(backend="cpu")[0]
     with jax.default_device(cpu):
-        log("MMS replaying the case tracing checkpoint on CPU", flush=True)
+        log("MMS loading the manufactured reference on CPU", flush=True)
         evaluator, flow, perp, read_hits = reference(tuple(owner for owner,_ in local))
         coeff, modes = flow_inputs(flow)
     leaves = ("points","wall_points","h","jac","K","B","A","divA","wall_A_row","wall_J","wall_ginv_u")
