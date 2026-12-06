@@ -145,7 +145,12 @@ def load_case_resolution(reader, options, *, devices=None, mms=False):
     wall = dict(H=H,Om=replicate(mesh,md["boundary_measure"]),gi=replicate(mesh,1.),F=None)
     for key in ("Js","curvature_flux","hw","bn","trace_gram","mass_trace_gram","A0plus"):
         wall[key] = pw.put(rows("wall/"+key),mesh,1 if key in ("Js","trace_gram","mass_trace_gram") else 0)
-    wall["wall_foot_to_hit_area_ratio"] = hits.put(rows("parallel/wall_hits/area_ratio"),mesh,1)
+    area_ratio = hits.put(rows("parallel/wall_hits/area_ratio"),mesh,1)
+    wall["wall_foot_to_hit_area_ratio"] = area_ratio
+    # At each hit the midpoint volume is ell * (A_hit + A_mid) / 4.
+    from ..operators.parallel.owner_runtime import dirichlet_row_mass
+    volume = abs(q.p["leg"]) * q.p["mu"] * (1 + area_ratio) / 4
+    q.p["dirichlet_mass"] = dirichlet_row_mass(q.p["H"], (q.p["RT"] @ volume[:,None])[:,0], H)
     neg,pos = (replicate(mesh,admittance(s,0.)[0]) for s in (-1,1))
     wall["Y"] = jax.numpy.where((q.p["sg"]>0)[:,None,None],pos,neg)
     for key,adjoint in (("T","TT"),("Tc","TcT")):

@@ -11,6 +11,14 @@ from .status import checked, initial_status, status_add
 
 
 FLUX_BOX_ADVECTIVE_MASS_FIELDS = (True, True, True, True, True, False)
+# Smallest Dirichlet-row mass as a fraction of the P mass Hp. It bounds the leg stiffness 1/(ell*mass) of
+# short wall legs, so the Vi/Ve rate grows by at most 1/floor over the Hp rows; the rule dt has no Vi/Ve term.
+CUT_CELL_MASS_FLOOR = .5
+
+
+def dirichlet_row_mass(parallel_mass, wall_volume, perpendicular_mass):
+    """Use the midpoint cut volume, with a floor for the shortest wall legs."""
+    return jnp.maximum(parallel_mass - wall_volume, CUT_CELL_MASS_FLOOR * perpendicular_mass)
 
 
 @lru_cache(None)
@@ -113,7 +121,7 @@ def coupled_action(mesh,params,rhs_chunk,*,robust=True):
     from .absolute_flux import absolute_action
     tau,mu=params
 
-    def apply(p,B,BT,KN,KD,L,R,meta,U,psi,g,load_N,load_D,chi,mass_ratio,perpendicular_mass,
+    def apply(p,B,BT,KN,KD,L,R,meta,U,psi,g,load_N,load_D,chi,mass_ratio,dirichlet_mass,
               *,hit_active=None):
         t_A=g
         j_wall=g[:,0]*(g[:,3]-g[:,4])
@@ -138,7 +146,7 @@ def coupled_action(mesh,params,rhs_chunk,*,robust=True):
         pattern=jnp.array([True,True,True,False,False,True])
         neumann=(-1/p['H'])[:,None]*(KN@U)+load_N
         diffusion=chi[None,:]*jnp.where(pattern[None,:],neumann*mass_ratio[:,None],
-                   (load_D-KD@U)/perpendicular_mass[:,None])
+                   (load_D-KD@U)/dirichlet_mass[:,None])
         weight=jnp.where(jnp.asarray(FLUX_BOX_ADVECTIVE_MASS_FIELDS)[None,:],1.,mass_ratio[:,None])
         result=((center+jump+sat+potential)*weight+diffusion,status,
                 diffusion)
