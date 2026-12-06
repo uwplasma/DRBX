@@ -11,7 +11,89 @@ At each stage of explicit third-order SSP Runge–Kutta (SSPRK3), the backend
 solves for the electrostatic potential by polarization and for the parallel
 vector potential by Ampère's law with electron inertia. The manufactured
 configuration runs on CPU in float64, uses algebraic flux correction (AFC),
-and has magnetic flutter off.
+and has magnetic flutter off. [Running FCI nodal cases](fci_nodal_running.md)
+gives the commands, a minimal deck, build and step costs, and batch scripts.
+
+## Model
+
+The equations are read from `drb/owner_operator.py`,
+`operators/parallel/linear_ops.py` and `drb/walls.py`. Term by term they are the
+Boussinesq drift-reduced Braginskii set of GBS (Giacomin et al., J. Comput.
+Phys. 463, 111294, 2022), with \(1/B\) in the curvature operator. The evolved state is \(n, T_e, T_i, V_{\parallel i}, w, \omega\) with
+\(w = V_{\parallel e} - \mu A_\parallel\). Every right-hand-side evaluation
+first solves
+
+$$
+\rho_*^2 \nabla_\perp^2 \psi = \omega,\qquad \phi = \psi - \tau n T_i,\qquad
+\left(-\nabla_\perp^2 + \hat\beta \mu n\right) A_\parallel = \hat\beta n (V_{\parallel i} - w),
+$$
+
+and sets \(j = -\nabla_\perp^2 A_\parallel/\hat\beta\),
+\(V_{\parallel e} = V_{\parallel i} - j/n\), \(p_e = nT_e\), \(p_i = nT_i\). Then
+
+$$
+\begin{aligned}
+\partial_t n &= -\rho_*[\phi,n] + 2\rho_*\big(\mathcal C(p_e) - n\,\mathcal C(\phi)\big) - \nabla_\parallel\!\cdot(nV_{\parallel e}),\\
+\partial_t T_e &= -\rho_*[\phi,T_e] + \tfrac{4\rho_*}{3}\big(\tfrac72 T_e\mathcal C(T_e) + \tfrac{T_e^2}{n}\mathcal C(n) - T_e\mathcal C(\phi)\big)
+ - V_{\parallel e}\nabla_\parallel T_e + \tfrac{2T_e}{3n}\big(0.71\,\nabla_\parallel\!\cdot j - n\nabla_\parallel\!\cdot V_{\parallel e}\big) + \tfrac{2\nu}{3n} j^2,\\
+\partial_t T_i &= -\rho_*[\phi,T_i] + \tfrac{4\rho_*}{3}\big(T_i\mathcal C(T_e) + \tfrac{T_eT_i}{n}\mathcal C(n) - T_i\mathcal C(\phi)\big) - \tfrac{10}{3}\rho_*\tau T_i\mathcal C(T_i)
+ - V_{\parallel i}\nabla_\parallel T_i + \tfrac{2T_i}{3n}\big(\nabla_\parallel\!\cdot j - n\nabla_\parallel\!\cdot V_{\parallel i}\big),\\
+\partial_t V_{\parallel i} &= -\rho_*[\phi,V_{\parallel i}] - V_{\parallel i}\nabla_\parallel V_{\parallel i} - \nabla_\parallel(p_e + \tau p_i)/n,\\
+\partial_t w &= -\rho_*[\phi,V_{\parallel e}] - V_{\parallel e}\nabla_\parallel V_{\parallel e} - \mu\nabla_\parallel p_e/n - 0.71\mu\nabla_\parallel T_e + \mu\nabla_\parallel\phi + \mu\nu j,\\
+\partial_t \omega &= -\rho_*[\phi,\omega] + \tfrac{2\rho_* B^2}{n}\mathcal C(p_e + \tau p_i) - V_{\parallel i}\nabla_\parallel\omega + \tfrac{B^2}{n}\nabla_\parallel\!\cdot j,
+\end{aligned}
+$$
+
+plus \(\chi_f\nabla_\parallel^2 f + D_f\nabla_\perp^2 f\) on every field \(f\) and,
+in a manufactured run, the source \(S = \partial_t U^* - \mathrm{RHS}(U^*)\)
+evaluated from the continuum (`mms/evolved.py`). Parallel advection is in
+split form with characteristic upwind face dissipation (`owner_runtime.py`).
+
+| Symbol | Discretisation |
+| --- | --- |
+| \(\nabla_\parallel = H_q^{-1}C\), \(\nabla_\parallel\cdot = -H_q^{-1}C^T\) | flux-box SBP pair on traced field lines, \(H_q\) the parallel mass |
+| \([\phi,f]\) | split-form SBP E×B advection of \((\mathbf h\times\nabla\phi)\cdot\nabla f/\lvert J\rvert\) (`operators/perp/sbp_bracket.py`) |
+| \(\mathcal C(f)\) | SBP derivative along the curvature flux \(\lvert J\rvert\mathbf K/B\) (`operators/perp/sbp_curvature.py`) |
+| \(\nabla_\perp^2\) | nodal SBP Laplacian on the Zernike core-ring planes, nodal mass \(H_p\) |
+
+**Normalisation.** \(n\) in \(n_0\), temperatures in \(T_{e0}\), velocities in
+\(c_{s0}\), \(\phi\) in \(T_{e0}/e\), \(B\) in the reference field,
+\(\rho_* = \rho_{s0}/L = 4.5\times10^{-4}\), and time in \(L/c_{s0}\) as the unit
+coefficient of parallel advection implies; the code does not record \(L\).
+
+**Fixed parameters** (`drb/owner_load.py`; \(\chi\) and \(D\) are repeated in
+`case/_wall_data.py`). `RuntimeOptions` refuses anything else with
+`Supported model parameters require tau=1 and mu=1836`.
+
+| \(\tau\) | \(\mu\) | \(\nu\) | \(\hat\beta\) | \(\chi\): \(n, T_e, T_i, V_{\parallel i}, V_{\parallel e}, \omega\) | \(D\): \(n, T_e, T_i, \omega\) |
+| ---: | ---: | ---: | ---: | --- | --- |
+| 1 | 1836 | 0.0027 | 19.29 | 0.01, 400, 11, 5.6, 180, 0.06 | (1, 1.2, 1.4, 0.8) × 10⁻⁵ |
+
+**Absent from the model:** electron–ion energy exchange; temperature-dependent
+resistivity (\(\nu\) is constant) and parallel conduction (\(\chi\) is constant,
+no flux limiter); ion gyroviscosity and parallel viscosity; neutrals;
+magnetic flutter (`owner_actions` raises unless `flutter = 'off'`);
+\(0.71\,j\nabla_\parallel T_e/n\) in the heat flux (also absent in GBS).
+\(\chi_n\) and \(\chi_\omega\) are numerical diffusion.
+
+**Walls.** With `floating_wall`, the parallel targets impose Bohm outflow
+\(V_{\parallel i} = \sigma\max(\sigma V_{\parallel i}, c_s)\), \(c_s = \sqrt{T_e + \tau T_i}\),
+\(\sigma\) the outward field-line sign, \(V_{\parallel e} = V_{\parallel i}\) apart
+from the manufactured residual current, and the wall potential
+\(\phi = \Lambda T_e\) with \(\Lambda = \tfrac12\ln[\mu/(2\pi(1 + \tau T_i/T_e))]\),
+as in the magnetic-presheath conditions of Loizu et al., Phys. Plasmas 19,
+122307 (2012), without heat transmission or secondary emission.
+`conducting_wall` is a manufactured closure linearised about
+\(n = T_e = T_i = 1\), with its wall matrix built at \(\tau = 1\)
+(`case/_wall_data.py`); it is not a sheath model.
+
+**Time step.** SSPRK3 (Shu–Osher) with
+\(\Delta t = 0.9\min_{f\in\{n,T_e,T_i\}}\min_i H_{p,i}/(\chi_f d_i)\), the
+forward-Euler bound of the AFC low-order parallel diffusion, \(d_i\) its
+diagonal (`drb/afc.py`, `owner_timestep`). There is no advective, E×B,
+curvature, electron-wave or Alfvén limit. On the resolution 16 HSX case the
+bound is 1.46117 × 10⁻⁴ and \(\Delta t = 1.31506\times10^{-4}\); the two MMS
+targets are \(t = 6.906\times10^{-4}\) and \(t = 5\times10^{-3}\) (39 steps).
 
 ## Device inputs and symmetry
 
@@ -198,56 +280,56 @@ In either ranked mode, optionally set
 per-rank RSS cap and the launch wall-clock timeout. Omitting them leaves both
 deck limits unset. The worker guard and coordinator lifecycle limits still apply.
 
-Single-machine checks at resolution 16 used saved spline/exact inputs for wall_flat_temperature floating_wall.
-They exercised adopted one- and two-owner cases and a direct two-owner
-build from saved upstream products. A two-process loopback check compared
-the static raw and manufactured RHS and the third-step state per owner
-with the single-process owner run. The corresponding arrays matched byte
-for byte. Cold owner builds with fresh tracing, multi-node runs, other
-resolutions, additional owner layouts, and owner runs for other wall
-field profiles or wall laws are outside this evidence.
-Scheduler argument dispatch, rank identity and deck routing have data-free
-coverage. The opt-in resolution 16 scheduler comparison uses a local task command.
-Live scheduler-mode runs and cross-host comparisons are pending.
+On this commit every `per_owner` or `scheduler` run with more than one owner
+stops before its first step with
+`Q construction leaf checksum differs: .../wall_ids.npy`. Two owners in one
+process (`local`) agree with one owner to 2.3e-14 relative after 8 steps at
+resolution 16.
 
-## Not supported
+## Accuracy
 
-This backend runs manufactured solutions only. The following workflows are
-outside its interface.
+HSX, floating wall, `wall_flat_temperature`, one owner, one A100. Hp-RMS error over all nodes
+at \(t = 5\times10^{-3}\); \(p\) is the observed order from 16 to 32:
 
-- Physical initial states and physical time evolution, including restart,
-  checkpoints and snapshots. Setting `fci_nodal.initial_state` reports
-  the missing physical-state loader and layout validation.
-- A physical sheath wall model with current closure.
-- Implicit–explicit (IMEX) time stepping.
-- Coupled neutral transport and recycling.
+| Field | N = 16 | N = 24 | N = 32 | \(p\) |
+| --- | ---: | ---: | ---: | ---: |
+| \(n\) | 7.43e-3 | 4.38e-3 | 3.14e-3 | 1.25 |
+| \(T_e\) | 2.13e-2 | 5.92e-3 | 2.49e-3 | 3.09 |
+| \(T_i\) | 5.20e-3 | 2.50e-3 | 1.43e-3 | 1.86 |
+| \(V_{\parallel i}\) | 0.175 | 0.115 | 7.74e-2 | 1.17 |
+| \(w\) | 3.22 | 1.52 | 0.770 | 2.06 |
+| \(\Omega\) | 8.95e-4 | 6.96e-4 | 5.62e-4 | 0.67 |
+| \(V_{\parallel e}\) | 0.489 | 0.227 | 0.123 | 1.99 |
+| \(\phi\) | 1.00 | 0.362 | 0.217 | 2.21 |
+| \(A_\parallel\) | 1.63e-3 | 7.74e-4 | 4.02e-4 | 2.02 |
 
-## Verification status
+The error is accumulated spatial truncation error, dominated by the Dirichlet
+wall closure of the \(V_{\parallel i}\)/\(V_{\parallel e}\) parallel diffusion,
+which converges at order 0.6 in the outermost band (\(u > 0.95\)). The time step
+does not matter: the default \(\Delta t\) and a fixed \(\Delta t = 2.5\times10^{-5}\)
+give the same errors to 3 digits, and halving it at N = 16 changes none of them.
 
-Verification coverage for this backend is limited to resolution 16. A spline-map
-order-of-accuracy study is still outstanding.
+## Known limits
 
-### One resolution 16 example on a Mac laptop
-
-A cold spline/exact resolution 16 `nfp` case with CPU float64 reached three wall_flat_temperature floating_wall
-SSPRK3 steps in about 56 min 28 s. It traced 158,733 rays. Peak RSS was
-2.747 GiB in the metric stage. Tracing stages used one library thread.
-These figures describe the archived gathered build on one laptop. That build
-spent 758.577 s and traced 29,970 rays in the retired wall-entry stage.
-The archived nodal reference and magnetic companion stages took 0.996 s
-and 3.848 s, respectively.
-
-| Stage | Seconds | Peak RSS (GiB) | Rays |
-| --- | ---: | ---: | ---: |
-| Metric and cold spline fit | 175.459 | 2.747 | 0 |
-| Field table | 133.646 | 0.947 | 0 |
-| base polygon and wall classification/repaired polygon and merged wall rows | 1,129.557 | 1.330 | 71,579 |
-| Indexed geometry | 1,051.894 | 1.020 | 57,184 |
-| parallel operators | 32.342 | 1.081 | 0 |
-| perpendicular bundle | 33.586 | 1.547 | 0 |
-| Publish | 6.445 | 0.246 | 0 |
-| Wallfix preparation | 19.899 | 0.924 | 0 |
-| Wallfix floating_wall static and three steps | 26.639 | 1.578 | 0 |
-
-The time step was 1.31506e−4 and the positivity bound was 1.46117e−4 in
-normalized units. The third step ended at 3.94517e−4.
+- Only the manufactured-solution run exists on this branch. Physical initial
+  states, physical time evolution and their restart are not implemented;
+  setting `fci_nodal.initial_state` reports the missing physical-state loader.
+  There is no physical sheath with current closure, no IMEX stepping and no
+  coupled neutrals.
+- Particle content is not conserved to round-off. The parallel rows of \(n\),
+  \(T_e\), \(T_i\), \(V_{\parallel i}\) and \(w\) keep weight 1 and conserve in the
+  flux-box mass \(H_q\) (`FLUX_BOX_ADVECTIVE_MASS_FIELDS` in
+  `operators/parallel/owner_runtime.py`). Parallel diffusion, the vorticity
+  row, the perpendicular terms and AFC use the nodal mass \(H_p\) (`mass_ratio` \(= H_q/H_p\) in `drb/owner_load.py`).
+  Each term conserves in its own mass; their sum conserves in neither. On the
+  resolution 16 HSX case \(H_q/H_p\) ranges from 0.29 to 2.20 node by node.
+- The time step has no advective or wave limit (see Model); a smaller
+  \(\chi\) raises \(\Delta t\) without any other check. The driver stops
+  with `Nonfinite or nonpositive owner MMS state` when a stage leaves
+  \(n, T_e, T_i > 0\).
+- The MMS error grows between the two targets because of spatial truncation
+  error; see [Accuracy](#accuracy).
+- `jax.jvp` and `jax.grad` of the RHS fail in the AFC statistics (`drb/afc.py`)
+  with `Differentiation rule for 'pmin' not implemented`.
+- Multi-process owner runs fail; see
+  [Running FCI nodal cases](fci_nodal_running.md#owners-and-launch-modes).
