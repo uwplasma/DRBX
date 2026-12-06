@@ -56,7 +56,7 @@ def _write_rows(out, resolution, arrays, *, name):
             np.savez(root/"static_rhs.npz", **rows)
 
 
-def _first_gpu(jax):
+def _gpus(jax, owners):
     message = ("No GPU is visible to JAX. Select a visible GPU and use a GPU build "
                "matching the installed JAX version.")
     try:
@@ -65,7 +65,9 @@ def _first_gpu(jax):
         raise ValueError(message) from error
     if not devices:
         raise ValueError(message)
-    return devices[0]
+    if len(devices) < owners:
+        raise ValueError(f"{owners} owner(s) need {owners} visible GPU(s); JAX sees {len(devices)}")
+    return devices[:owners]
 
 
 def run(options, out, inputs, *, rank=None):
@@ -78,7 +80,8 @@ def run(options, out, inputs, *, rank=None):
     import jax.numpy as jnp
     import numpy as np
 
-    devices = (_first_gpu(jax),) if options.get("device") == "gpu" else None
+    platform = options.get("device", "cpu")
+    devices = _gpus(jax, options["runtime"].owner_count) if platform == "gpu" and rank is None else None
 
     from .storage import CaseReader
     from ..drb import Switches
@@ -104,11 +107,10 @@ def run(options, out, inputs, *, rank=None):
         if first:
             runtime.check_first_milestone(n)
         if rank is not None:
-            devices = sorted(jax.devices("cpu"),key=lambda d:(d.process_index,d.id))
+            devices = sorted(jax.devices(platform),key=lambda d:(d.process_index,d.id))
             if ([d.process_index for d in devices]!=list(range(parts))
                     or jax.process_index()!=rank["owner"] or jax.local_device_count()!=1):
-                raise ValueError("Expected one CPU device per owner in global rank order")
-        platform = devices[0].platform if devices else "cpu"
+                raise ValueError(f"Expected one {platform} device per owner in global rank order")
         log(f"MMS N={n}, {parts} owner(s), {platform}, Ampère {preconditioner}: load operators", flush=True)
         resolution = load_case_resolution(
             reader, runtime, devices=devices, mms=True, ampere_preconditioner=preconditioner,
@@ -157,18 +159,24 @@ def run(options, out, inputs, *, rank=None):
         _write_rows(outputs,resolution,dict(rhs=r,rhs_manufactured=f),name="rhs")
         log("MMS static RHS ready", flush=True)
 
-    first_rhs = True
-    rhs_stage = 0
+    first_rhs = None
+    warm_rhs_seconds = 0.
+    warm_rhs_count = rhs_stage = 0
 
     def rhs(u,m):
-        nonlocal first_rhs, rhs_stage
+        nonlocal first_rhs, rhs_stage, warm_rhs_seconds, warm_rhs_count
         rhs_stage += 1
-        action = "compile and evaluate" if first_rhs else "evaluate"
+        action = "compile and evaluate" if first_rhs is None else "evaluate"
         log(f"MMS step {steps + 1}, stage {rhs_stage}/3: {action} RHS", flush=True)
+        started_rhs = perf_counter()
         result, aux = jax.block_until_ready(force(u,m))
-        if first_rhs:
-            log("MMS first stage RHS ready", flush=True)
-            first_rhs = False
+        seconds = perf_counter() - started_rhs
+        if first_rhs is None:
+            first_rhs = seconds
+            log(f"MMS first stage RHS ready in {seconds:.3f} s", flush=True)
+        else:
+            warm_rhs_seconds += seconds
+            warm_rhs_count += 1
         return result, _solver_scalars(aux)
 
     check = jax.jit(lambda u: jnp.all(jnp.isfinite(u)) & jnp.all(u[:,:3]>0))
@@ -252,6 +260,8 @@ def run(options, out, inputs, *, rank=None):
                 log(f"MMS RHS evaluations using bracketed recovery: {recoveries}", flush=True)
                 return Paused(t, steps), 0
     log(f"MMS RHS evaluations using bracketed recovery: {recoveries}", flush=True)
+    if warm_rhs_count:
+        log(f"MMS mean coupled RHS after first evaluation: {warm_rhs_seconds / warm_rhs_count:.3f} s", flush=True)
     _write_rows(outputs,resolution,dict(U=u),name="state")
     info = dict(time=t,steps=steps,dt=dt,positivity_bound=bound,
                 field_profile=options["field_profile"],solves=stats,edges=resolution.slabs.edges)

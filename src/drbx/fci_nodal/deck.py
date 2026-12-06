@@ -71,7 +71,7 @@ class MmsConfig:
     segment_steps: int | None = None
     checkpoint_interval_seconds: float | None = None
     face_record_chunk: int | None = 131072
-    device: str = "cpu"
+    device: str = "auto"
     ampere_rtol: float = 2e-13
     ampere_preconditioner: str = "shifted"
 
@@ -80,7 +80,7 @@ class MmsConfig:
 
         segment_controls(vars(self))
         validate_face_record_chunk(self.face_record_chunk)
-        validate_mms_device(self.device, self.launch_mode)
+        validate_mms_device(self.device)
         if self.field_profile not in FIELD_PROFILE_NAMES or self.wall_law not in WALL_LAW_NAMES:
             raise ValueError("[mms] requires wall_flat_temperature or prescribed_wall_heat_flux and wall_law conducting_wall or floating_wall")
         if not 0 < self.ampere_rtol < 1 or self.ampere_preconditioner not in ("shifted", "plane"):
@@ -112,7 +112,6 @@ def resolve_case_options(config):
 
     run, geometry = config["fci_nodal"], config["geometry"]
     field, mms = config["field_filter"], config["mms"]
-    validate_mms_device(mms.device, mms.launch_mode, owners=run.owners)
     limits = mms.rank_rss_limit_bytes is not None or mms.run_timeout_seconds is not None
     if limits and mms.launch_mode == "local":
         raise ValueError("[mms] rank RSS and timeout options require launch_mode = 'per_owner'")
@@ -200,7 +199,7 @@ def run(config, say):
     run_options.update(segment_controls(vars(mms)))
     if mms.face_record_chunk is not None:
         run_options["face_record_chunk"] = mms.face_record_chunk
-    if mms.device == "gpu":
+    if mms.device != "cpu":
         run_options["device"] = mms.device
     result = run_mms(case_dir, run_options, stage_threads=options.stage_threads, build_options=options)
     if result.get("paused"):
