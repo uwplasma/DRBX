@@ -398,8 +398,8 @@ The example is `examples/inputs/fci_nodal_mms.toml`. See [FCI nodal manufactured
 | `geometry.vessel_path` | `Path` | `required` | Material vessel data. |
 | `geometry.makegrid_currents` | `tuple[float, ...]` | `required` | Currents in the archive's coil-group order. |
 | `geometry.rings` | `int` | `required` | Number of rings in the polygon band. |
-| `geometry.polygon_trace_substeps` | `int` | `16` | Positive number of RK4 substeps per full plane hop for dense polygon rays. |
 | `geometry.resolution` | `tuple[int, int, int]` | `required` | Cell-centre grid for the reference magnetic field normalization. |
+| `geometry.polygon_trace_substeps` | `int` | `16` | Positive number of RK4 substeps per full plane hop for dense polygon rays. |
 | `field_filter.max_harmonic_per_period` | `int` | `required` | Retained field-table harmonic cutoff. |
 | `field_filter.samples_per_period` | `int` | `required` | Samples of each column per field period. |
 | `field_filter.table_grid` | `tuple[int, int, float]` | `required` | Radial samples, poloidal samples and maximum logical radius. |
