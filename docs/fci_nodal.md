@@ -225,7 +225,8 @@ JAX device order for the GPUs used on one node. Include `nodes` for scheduler
 rows and use a homogeneous allocation for multi-node GPU runs. The estimate
 adds `setup_seconds` and `first_step_seconds` to `warm_step_seconds` for each
 remaining step up to `mms.max_steps`. Without a step limit, the driver
-compares warm step times. Use rows with a measured
+compares warm step times. Use the same reference preparation path when
+comparing capped runs. Use rows with a measured
 `maximum_relative_state_difference` against a one-owner CPU reference.
 When no compatible row is available, the driver uses the usual defaults.
 
