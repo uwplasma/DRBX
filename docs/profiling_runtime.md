@@ -98,7 +98,7 @@ The supporting JAX references are:
 
 ## GPU Workflow On Self-Hosted Machines
 
-The reachable `office` machine exposes two `NVIDIA RTX A4000` GPUs. Before
+The test workstation exposes two `NVIDIA RTX A4000` GPUs. Before
 profiling on a self-hosted GPU node, confirm the backend in the same shell you
 will run the profiler from:
 

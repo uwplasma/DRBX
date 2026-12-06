@@ -68,19 +68,19 @@ WOUT_PATH = resolve_essos_landreman_qa_wout(WOUT_PATH)  # raises with a hint if 
 OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
 
 # stage 1: the VMEC side (VMEX) ----------------------------------------
-print(f"loading VMEC equilibrium via VMEX: {WOUT_PATH.name}")
+print(f"loading VMEC equilibrium via VMEX: {WOUT_PATH.name}", flush=True)
 wout = load_vmex_wout(WOUT_PATH)
 summary = vmex_wout_summary(wout)
 print(f"  nfp = {summary['nfp']}, aspect ratio = {summary['aspect']:.3f}, "
       f"B0 = {summary['b0']:.3f} T, iota = {summary['iota_axis']:.4f} -> "
-      f"{summary['iota_edge']:.4f}")
+      f"{summary['iota_edge']:.4f}", flush=True)
 wout_axis_r0 = float(vmex_surface_rz(wout, s=0.0, theta=np.array(0.0), phi=np.array(0.0))[0])
 lcfs_r_raw, lcfs_z_raw = vmex_boundary_rz(wout, phi=0.0, n_theta=256)
 print(f"  wout phi = 0 magnetic axis R = {wout_axis_r0:.3f} m, LCFS spans "
-      f"R = {lcfs_r_raw.min():.3f}..{lcfs_r_raw.max():.3f} m (reactor scale)")
+      f"R = {lcfs_r_raw.min():.3f}..{lcfs_r_raw.max():.3f} m (reactor scale)", flush=True)
 
 # stage 2: locate the vacuum axis of the coil field at phi = 0 -------------
-print(f"probing the ESSOS coil field for its magnetic axis (seed R = {AXIS_PROBE_R} m)...")
+print(f"probing the ESSOS coil field for its magnetic axis (seed R = {AXIS_PROBE_R} m)...", flush=True)
 probe = np.array([[AXIS_PROBE_R, 0.0, 0.0]])
 probe_trajectory = trace_essos_coil_initial_conditions(
     probe, maxtime=AXIS_PROBE_MAXTIME, times_to_trace=3000
@@ -92,7 +92,7 @@ probe_r = np.hypot(x[:-1][crossing] + weight * np.diff(x)[crossing],
                    y[:-1][crossing] + weight * np.diff(y)[crossing])
 axis_r = 0.5 * (probe_r.min() + probe_r.max())
 axis_z = 0.0  # phi = 0 is the stellarator-symmetry plane of the coil set
-print(f"  vacuum magnetic axis at phi = 0: R = {axis_r:.4f} m")
+print(f"  vacuum magnetic axis at phi = 0: R = {axis_r:.4f} m", flush=True)
 
 # stage 3: rescale the wout LCFS to the coil-set size ----------------------
 # Same configuration, different scale: match the phi = 0 axis major radii.
@@ -103,7 +103,7 @@ lcfs_polygon = PolygonPath(np.stack([lcfs_r, lcfs_z], axis=1))
 lcfs_outboard = float(lcfs_r.max())
 minor_outboard = lcfs_outboard - axis_r
 print(f"  length ratio coil-set/wout = {scale:.4f}; scaled LCFS spans "
-      f"R = {lcfs_r.min():.3f}..{lcfs_outboard:.3f} m, Z = +-{lcfs_z.max():.3f} m")
+      f"R = {lcfs_r.min():.3f}..{lcfs_outboard:.3f} m, Z = +-{lcfs_z.max():.3f} m", flush=True)
 
 # stage 4: seed, trace and classify field lines ----------------------------
 closed_seeds_r = axis_r + minor_outboard * np.asarray(CLOSED_FRACTIONS)
@@ -114,16 +114,16 @@ n_closed_seeded = len(closed_seeds_r)
 print(f"seeding {n_closed_seeded} lines inside the LCFS "
       f"(R = {closed_seeds_r.min():.3f}..{closed_seeds_r.max():.3f} m) and "
       f"{len(edge_seeds_r)} across the edge transition (R = {edge_seeds_r.min():.3f}.."
-      f"{edge_seeds_r.max():.3f} m)")
+      f"{edge_seeds_r.max():.3f} m)", flush=True)
 print(f"tracing {len(seeds_r)} field lines through the ESSOS Biot-Savart coil field "
-      f"(maxtime = {MAXTIME:g}, {TIMES_TO_TRACE} samples each)...")
+      f"(maxtime = {MAXTIME:g}, {TIMES_TO_TRACE} samples each)...", flush=True)
 start = time.perf_counter()
 trajectories = trace_essos_coil_initial_conditions(
     seeds, maxtime=MAXTIME, times_to_trace=TIMES_TO_TRACE
 )
-print(f"  traced array: {trajectories.shape} in {time.perf_counter() - start:.1f} s")
+print(f"  traced array: {trajectories.shape} in {time.perf_counter() - start:.1f} s", flush=True)
 
-print(f"classifying each line (open = escapes {RHO_WALL} m from the axis circle):")
+print(f"classifying each line (open = escapes {RHO_WALL} m from the axis circle):", flush=True)
 sections, line_is_open, inside_fractions = [], [], []
 for index, trajectory in enumerate(trajectories):
     finite = np.all(np.isfinite(trajectory), axis=1)
@@ -151,12 +151,12 @@ for index, trajectory in enumerate(trajectories):
     kind = "OPEN  " if is_open else "closed"
     print(f"  line {index:2d} (seed R = {seeds_r[index]:.3f} m): {kind} "
           f"max rho = {max_rho:6.3f} m, {len(crossings):3d} crossings, "
-          f"{100.0 * inside_fraction:5.1f}% inside the LCFS")
+          f"{100.0 * inside_fraction:5.1f}% inside the LCFS", flush=True)
 
 n_open = sum(line_is_open)
 n_edge_closed = sum(not flag for flag in line_is_open[n_closed_seeded:])
 print(f"result: {n_closed_seeded} closed inside the LCFS, {n_edge_closed} closed "
-      f"vacuum surfaces beyond it, {n_open} open SOL lines")
+      f"vacuum surfaces beyond it, {n_open} open SOL lines", flush=True)
 assert not any(line_is_open[:n_closed_seeded]), "an LCFS-interior seed escaped: check the scaling"
 assert n_open >= 2, "no edge seed escaped: extend EDGE_OFFSETS or MAXTIME"
 assert all(fraction > 0.98 for fraction in inside_fractions[:n_closed_seeded]), \
@@ -168,10 +168,10 @@ open_inside = [fraction for fraction, is_open in
                zip(inside_fractions[n_closed_seeded:], line_is_open[n_closed_seeded:]) if is_open]
 assert all(fraction < 0.15 for fraction in open_inside), \
     "open-layer crossings penetrate deep into the LCFS"
-print("verified: the VMEC LCFS encloses every interior line; every edge line stays outside it")
+print("verified: the VMEC LCFS encloses every interior line; every edge line stays outside it", flush=True)
 
 # stage 5: plot ------------------------------------------------------------
-print("drawing the phi = 0 Poincare section with the VMEC LCFS overlay...")
+print("drawing the phi = 0 Poincare section with the VMEC LCFS overlay...", flush=True)
 fig, axis = plt.subplots(figsize=(7.2, 6.2))
 for index, (crossings, is_open) in enumerate(zip(sections, line_is_open)):
     if len(crossings) == 0:
@@ -204,4 +204,4 @@ fig.tight_layout()
 figure_path = OUTPUT_DIR / "closed_open_field_lines.png"
 fig.savefig(figure_path, dpi=170)
 plt.close(fig)
-print(f"wrote {figure_path}")
+print(f"wrote {figure_path}", flush=True)

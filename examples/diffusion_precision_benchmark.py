@@ -93,10 +93,10 @@ def run_precision_case(precision: str, repeat_index: int, input_path: Path, cach
 
 # --- run every precision in its own subprocess ------------------------------------
 wall_start = time.perf_counter()
-print("Requested precision benchmark")
-print(f"  input_template: {INPUT_TEMPLATE}")
-print(f"  output_root:    {OUTPUT_ROOT}")
-print(f"  repeats:        {REPEATS}")
+print("Requested precision benchmark", flush=True)
+print(f"  input_template: {INPUT_TEMPLATE}", flush=True)
+print(f"  output_root:    {OUTPUT_ROOT}", flush=True)
+print(f"  repeats:        {REPEATS}", flush=True)
 
 template_text = INPUT_TEMPLATE.read_text(encoding="utf-8")
 input_dir = OUTPUT_ROOT / "input"
@@ -106,8 +106,8 @@ results: list[dict[str, Any]] = []
 for precision in PRECISIONS:
     input_path = input_dir / f"{CASE_NAME}_{precision}.toml"
     input_path.write_text(rewrite_input_precision(template_text, precision), encoding="utf-8")
-    print(f"\nBenchmarking {precision}")
-    print(f"  input_file: {input_path}")
+    print(f"\nBenchmarking {precision}", flush=True)
+    print(f"  input_file: {input_path}", flush=True)
     with tempfile.TemporaryDirectory(prefix=f"drbx_precision_{precision}_") as cache_dir_raw:
         cache_dir = Path(cache_dir_raw)
         for repeat_index in range(REPEATS):
@@ -115,7 +115,7 @@ for precision in PRECISIONS:
             results.append(result)
             print(f"  repeat {result['repeat']}: {result['elapsed_seconds']:.3f} s, "
                   f"{result['warning_count']} float64-truncation warning(s), "
-                  f"run_dir {result['run_dir']}")
+                  f"run_dir {result['run_dir']}", flush=True)
 
 # --- write the analysis JSON ------------------------------------------------------
 data_dir = OUTPUT_ROOT / "data"
@@ -167,8 +167,8 @@ plot_path = images_dir / f"{CASE_NAME}_elapsed.png"
 figure.savefig(plot_path, dpi=180)
 plt.close(figure)
 
-print("\nGenerated artifacts")
-print(f"  analysis_json: {analysis_path}")
-print(f"  elapsed_plot:  {plot_path}")
-print(f"  speedup float32 vs float64 (last repeat): {analysis_payload['speedup_last_float32_vs_float64']}")
-print(f"  total wall time: {time.perf_counter() - wall_start:.1f} s")
+print("\nGenerated artifacts", flush=True)
+print(f"  analysis_json: {analysis_path}", flush=True)
+print(f"  elapsed_plot:  {plot_path}", flush=True)
+print(f"  speedup float32 vs float64 (last repeat): {analysis_payload['speedup_last_float32_vs_float64']}", flush=True)
+print(f"  total wall time: {time.perf_counter() - wall_start:.1f} s", flush=True)

@@ -118,7 +118,7 @@ def fig_poincare():
     fig.savefig(OUT_DIR / "island_tokamak_poincare.png", dpi=150)
     small = eps_scan <= 0.004
     rms = float(np.sqrt(np.mean((Wm[small] / Wp[small] - 1) ** 2)))
-    print(f"poincare figure written; pendulum-regime rms dev {100*rms:.0f}%")
+    print(f"poincare figure written; pendulum-regime rms dev {100*rms:.0f}%", flush=True)
 
 
 def fig_evolution(npz_path):
@@ -185,13 +185,13 @@ def fig_evolution(npz_path):
                  fontweight="bold", fontsize=12)
     fig.tight_layout(rect=(0, 0, 1, 0.91))
     fig.savefig(OUT_DIR / "island_tokamak_evolution.png", dpi=150)
-    print("evolution figure written")
+    print("evolution figure written", flush=True)
 
     # the movie: zeta = 0 density cross-section over time
     try:
         import imageio.v2 as imageio
     except ImportError:
-        print("imageio missing -- skipping the GIF")
+        print("imageio missing -- skipping the GIF", flush=True)
         return
     frames = []
     vmin, vmax = np.percentile(sl_n[len(sl_n) // 4:], [1, 99])
@@ -211,7 +211,7 @@ def fig_evolution(npz_path):
         frames.append(np.asarray(f.canvas.buffer_rgba())[:, :, :3].copy())
         plt.close(f)
     imageio.mimsave(OUT_DIR / "island_tokamak_evolution.gif", frames, fps=12, loop=0)
-    print(f"movie written ({len(frames)} frames)")
+    print(f"movie written ({len(frames)} frames)", flush=True)
 
 
 
@@ -310,7 +310,7 @@ def fig_3d(npz_path, eps_run=0.03):
                  fontweight="bold", fontsize=12.5)
     fig.tight_layout(rect=(0, 0, 1, 0.94))
     fig.savefig(OUT_DIR / "island_tokamak_3d.png", dpi=150)
-    print("3-D figure written")
+    print("3-D figure written", flush=True)
 
 def fig_dashboard(npz_path, eps_run=0.03):
     """The README movie: 3-D view + geometry context + evolving diagnostics.
@@ -331,7 +331,7 @@ def fig_dashboard(npz_path, eps_run=0.03):
     try:
         import imageio.v2 as imageio
     except ImportError:
-        print("imageio missing -- cannot build the dashboard movie")
+        print("imageio missing -- cannot build the dashboard movie", flush=True)
         return
     d = np.load(npz_path)
     xn = np.asarray(d["xn"]); times = np.asarray(d["times"])
@@ -341,7 +341,7 @@ def fig_dashboard(npz_path, eps_run=0.03):
     sinks = np.asarray(d["sheath_loss"]) + np.asarray(d["wall_loss"])
     sl = np.asarray(d["slice_density"])
     if sl.ndim != 4:
-        print("npz lacks 4-plane slices"); return
+        print("npz lacks 4-plane slices", flush=True); return
     bal = Path(str(npz_path).replace(".npz", "_balance.json"))
     src_norm = None
     if bal.exists():
@@ -476,17 +476,17 @@ def fig_dashboard(npz_path, eps_run=0.03):
         frames.append(np.asarray(fig.canvas.buffer_rgba())[:, :, :3].copy())
         plt.close(fig)
     imageio.mimsave(OUT_DIR / "island_tokamak_3d.gif", frames, fps=10, loop=0)
-    print(f"dashboard movie written ({len(frames)} frames)")
+    print(f"dashboard movie written ({len(frames)} frames)", flush=True)
 
 
 OUT_DIR.mkdir(parents=True, exist_ok=True)
 for name in FIGURES:
     t0 = time.perf_counter()
     if name != "poincare" and not NPZ_PATH.exists():
-        print(f"[{name}] skipped: {NPZ_PATH} missing (run island_tokamak_profiles.py)")
+        print(f"[{name}] skipped: {NPZ_PATH} missing (run island_tokamak_profiles.py)", flush=True)
         continue
     print(f"[{name}] rendering into {OUT_DIR}/ ...", flush=True)
     {"poincare": lambda: fig_poincare(), "evolution": lambda: fig_evolution(NPZ_PATH),
      "3d": lambda: fig_3d(NPZ_PATH, EPS_RUN),
      "dashboard": lambda: fig_dashboard(NPZ_PATH, EPS_RUN)}[name]()
-    print(f"[{name}] done in {time.perf_counter() - t0:.1f} s")
+    print(f"[{name}] done in {time.perf_counter() - t0:.1f} s", flush=True)

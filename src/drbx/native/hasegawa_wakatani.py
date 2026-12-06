@@ -1,7 +1,7 @@
 """JAX-native 2-D Hasegawa-Wakatani drift-wave turbulence model.
 
 This is the closed-field-line (periodic flux-tube) drift-wave turbulence
-flagship: a pseudo-spectral solver for the two-field Hasegawa-Wakatani system
+model: a pseudo-spectral solver for the two-field Hasegawa-Wakatani system
 in the perpendicular plane,
 
     d/dt zeta = -{phi, zeta} + alpha (phi - n) - nu * lap^2 zeta - mu * zeta

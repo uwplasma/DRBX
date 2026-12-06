@@ -4,8 +4,8 @@ Every example is a **flat pedagogical script** with the same anatomy: imports,
 a PARAMETERS block near the top (every physics and numerics choice in one
 place, commented), explicit setup, a run loop with progress prints, then
 plotting and a JSON/NPZ summary. Edit the constants, run the file, inspect the
-output directory — the SIMSOPT-style workflow. The narrative walkthroughs in
-the [Tutorials](tutorial_hasegawa_wakatani.md) section explain the flagship
+output directory, the SIMSOPT-style workflow. The narrative walkthroughs in
+the [Tutorials](tutorial_hasegawa_wakatani.md) section explain the main
 scripts line by line.
 
 Run any example from the repository root with:

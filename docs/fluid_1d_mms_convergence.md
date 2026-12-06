@@ -38,5 +38,5 @@ Artifacts:
 - full-resolution NPZ and PNG: release-hosted on
   `validation-artifacts-2026-04-28`
   (`docs__data__fluid_1d_mms_convergence_artifacts__data__fluid_1d_mms_convergence.npz`,
-  `...__images__fluid_1d_mms_convergence.png`; requires repository access) —
+  `...__images__fluid_1d_mms_convergence.png`; requires repository access),
   the figure above is the committed compressed copy.

@@ -45,7 +45,7 @@ used to create these artifacts.
 
 ![Stellarator FCI geometry validation](media/stellarator_fci_geometry_campaign.png)
 
-- Stellarator reduced SOL diagnostics — release-hosted figure: [`docs__data__stellarator_fci_validation_artifacts__showcase__images__stellarator_sol_showcase_diagnostics.png`](https://github.com/uwplasma/drbx/releases/download/validation-artifacts-2026-04-28/docs__data__stellarator_fci_validation_artifacts__showcase__images__stellarator_sol_showcase_diagnostics.png) (requires repository access)
+- Stellarator reduced SOL diagnostics, release-hosted figure: [`docs__data__stellarator_fci_validation_artifacts__showcase__images__stellarator_sol_showcase_diagnostics.png`](https://github.com/uwplasma/drbx/releases/download/validation-artifacts-2026-04-28/docs__data__stellarator_fci_validation_artifacts__showcase__images__stellarator_sol_showcase_diagnostics.png) (requires repository access)
 
 ![Stellarator reduced SOL opened 3D view](media/stellarator_sol_showcase_poster.png)
 

@@ -158,7 +158,7 @@ flux_initial = float(np.exp(float(ln_flux0)))
 flux_target = flux_initial / FLUX_REDUCTION
 print(
     f"initial saturated flux at alpha={ALPHA_START}: {flux_initial:.4f}  "
-    f"-> target {flux_target:.4f} ({FLUX_REDUCTION:.0f}x reduction)"
+    f"-> target {flux_target:.4f} ({FLUX_REDUCTION:.0f}x reduction)", flush=True
 )
 
 history = []
@@ -179,16 +179,16 @@ for iteration in range(NEWTON_MAX_ITER):
     print(
         f"iter={iteration:2d}  alpha={np.exp(ln_alpha):.4f}  "
         f"flux={np.exp(float(ln_flux)):.4f}  target={flux_target:.4f}  "
-        f"residual={residual:+.4f}  dlnflux/dlnalpha={float(slope):+.3f}"
+        f"residual={residual:+.4f}  dlnflux/dlnalpha={float(slope):+.3f}", flush=True
     )
     if abs(residual) < NEWTON_TOL:
         if converged_on_anchor:
-            print("converged: residual below tolerance on a refreshed anchor")
+            print("converged: residual below tolerance on a refreshed anchor", flush=True)
             break
         # Converged on this anchor: refresh the anchor to the saturated state
         # at the current alpha and confirm, so the answer carries no memory of
         # the ALPHA_START state (removes the settle-window bias).
-        print("  -> anchor refresh at current alpha, confirming ...")
+        print("  -> anchor refresh at current alpha, confirming ...", flush=True)
         zeta_anchor, density_anchor = window_state(
             ln_alpha, zeta_anchor, density_anchor
         )
@@ -205,7 +205,7 @@ for iteration in range(NEWTON_MAX_ITER):
 alpha_optimized = float(np.exp(ln_alpha))
 print(
     f"optimized adiabaticity alpha={alpha_optimized:.4f} "
-    f"(started {ALPHA_START}); optimization wall time {time.time() - time_start:.0f}s"
+    f"(started {ALPHA_START}); optimization wall time {time.time() - time_start:.0f}s", flush=True
 )
 
 # ----------------------------- VERIFICATION RUNS ----------------------------
@@ -243,12 +243,12 @@ for label, alpha in [("initial", ALPHA_START), ("optimized", alpha_optimized)]:
     print(
         f"verification alpha={alpha:.4f}: saturated flux "
         f"= {verify[label]['flux_mean']:.4f} +/- {verify[label]['flux_std']:.4f} "
-        f"(t > {T_VERIFY / 2:.0f})"
+        f"(t > {T_VERIFY / 2:.0f})", flush=True
     )
 achieved = verify["initial"]["flux_mean"] / verify["optimized"]["flux_mean"]
 print(
     f"achieved flux reduction: {achieved:.2f}x (target {FLUX_REDUCTION:.0f}x); "
-    f"total wall time {time.time() - time_start:.0f}s"
+    f"total wall time {time.time() - time_start:.0f}s", flush=True
 )
 
 # ----------------------------- SAVE AND PLOT --------------------------------
@@ -268,7 +268,7 @@ OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
         indent=2,
     )
 )
-print(f"wrote {OUTPUT_DIR / 'hasegawa_wakatani_optimization.json'}")
+print(f"wrote {OUTPUT_DIR / 'hasegawa_wakatani_optimization.json'}", flush=True)
 
 plt.rcParams.update({"font.size": 10})
 fig, axes = plt.subplots(
@@ -320,4 +320,4 @@ fig.suptitle(
 fig.savefig(OUTPUT_DIR / "hasegawa_wakatani_optimization.png", dpi=100,
             bbox_inches="tight")
 plt.close(fig)
-print(f"wrote {OUTPUT_DIR / 'hasegawa_wakatani_optimization.png'}")
+print(f"wrote {OUTPUT_DIR / 'hasegawa_wakatani_optimization.png'}", flush=True)

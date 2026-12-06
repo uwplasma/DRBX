@@ -67,7 +67,7 @@ EXTRA_N_UP = (2.25e19, 2.75e19, 3.5e19, 4.5e19, 5.5e19, 6.75e19)  # movie frames
 OUTPUT_DIR = Path("output/b6_detachment")
 
 OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
-print("== B6 SD1D 13.6eV scan ==")
+print("== B6 SD1D 13.6eV scan ==", flush=True)
 scan = sorted([(n, t, f) for n, t, f in SD1D] + [(n, None, None) for n in EXTRA_N_UP])
 rows, previous = [], None
 for n_up, t_ref, flux_ref in scan:
@@ -90,10 +90,10 @@ for n_up, t_ref, flux_ref in scan:
     if t_ref is not None:
         msg += (f" (SD1D {t_ref:6.2f}, {100 * (t_t / t_ref - 1):+5.2f}%) | Gamma_t A {flux:.3e} (SD1D {flux_ref:.3e}, "
                 f"{100 * (flux / flux_ref - 1):+5.2f}%)")
-    print(msg + f" | ledgers {ledger['particle_imbalance']:.0e}/{ledger['power_imbalance']:.0e}")
+    print(msg + f" | ledgers {ledger['particle_imbalance']:.0e}/{ledger['power_imbalance']:.0e}", flush=True)
 
 (OUTPUT_DIR / "summary.json").write_text(json.dumps([{k: v for k, v in r.items() if k != "profile"} for r in rows], indent=2))
-print(f"wrote {OUTPUT_DIR / 'summary.json'}")
+print(f"wrote {OUTPUT_DIR / 'summary.json'}", flush=True)
 
 # ---- composite figure: the flared leg (half-width ~ sqrt(flux-tube area)) coloured by the steady profiles ----
 _, area, length = sd1d_grid(DetachmentSolParameters(ny=NY, ionisation_energy=IONISATION_ENERGY))
@@ -152,4 +152,4 @@ frames = [draw_frame(k) for k in range(len(rows))]
 frames[-1].quantize(128).save(OUTPUT_DIR / "b6_detachment.png", optimize=True)
 quant = [f.quantize(64, dither=Image.Dither.NONE) for f in frames]
 quant[0].save(OUTPUT_DIR / "b6_detachment.gif", save_all=True, append_images=quant[1:], duration=450, loop=0, optimize=True)
-print(f"wrote {OUTPUT_DIR / 'b6_detachment.png'} and b6_detachment.gif")
+print(f"wrote {OUTPUT_DIR / 'b6_detachment.png'} and b6_detachment.gif", flush=True)

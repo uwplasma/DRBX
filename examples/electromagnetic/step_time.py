@@ -31,6 +31,7 @@ REPEATS = 16
 # ----------------------------------------------------------------------------
 
 for shape in SHAPES:
+    print(f"{jax.default_backend()} {shape}: build geometry", flush=True)
     geometry = build_shifted_torus_geometry(shape)
     parameters = Fci4FieldBlobParameters(phi_inversion_tol=5.0e-5, phi_inversion_maxiter=100, phi_inversion_restart=200)
     local = LocalStencilBuilder(build_local_stencil_from_field.build_fn)
@@ -48,10 +49,13 @@ for shape in SHAPES:
                                                            face_projectors=projectors),
             phi_guess=guess, electromagnetic=closure))
         state, guess, times = multi_mode_state(geometry), jnp.zeros(shape), []
+        mode = "electromagnetic" if electromagnetic else "electrostatic"
+        print(f"{shape} {mode}: compile RK4", flush=True)
         state, guess = jax.block_until_ready(step(state, guess))
+        print(f"{shape} {mode}: run {REPEATS} timed steps", flush=True)
         for _ in range(REPEATS):
             start = time.perf_counter()
             state, guess = jax.block_until_ready(step(state, guess))
             times.append(time.perf_counter() - start)
         print(f"{jax.default_backend()} {shape} {'electromagnetic' if electromagnetic else 'electrostatic  '}: "
-              f"median {1e3 * statistics.median(times):8.1f} ms/step, min {1e3 * min(times):8.1f}")
+              f"median {1e3 * statistics.median(times):8.1f} ms/step, min {1e3 * min(times):8.1f}", flush=True)

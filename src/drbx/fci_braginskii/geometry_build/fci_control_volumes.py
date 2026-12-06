@@ -191,7 +191,7 @@ def integrate_polar_regular_chart_cell_moments(
     volume, centroid, second_moment, third_moment:
         J-weighted volume and normalized central moments with shapes matching
         ``GlobalControlVolumeTopology3D`` raw moment arrays.
-        When ``return_logical_radial_moments=True``, the tuple additionally
+        When ``return_logical_radial_moments=True``, the tuple also
         contains the J-weighted logical-radial centroid, second central
         moment, and third central moment.  These are distinct from the first
         component of the regular Cartesian chart.

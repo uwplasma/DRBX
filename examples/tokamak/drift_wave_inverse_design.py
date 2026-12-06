@@ -96,7 +96,7 @@ fd = (
 ) / 2e-3
 print(
     f"d(energy)/d(kappa) at kappa={TARGET_GRADIENT}: "
-    f"autodiff={d_energy_d_kappa:.4e} FD={fd:.4e}"
+    f"autodiff={d_energy_d_kappa:.4e} FD={fd:.4e}", flush=True
 )
 
 # ----------------------------- OPTIMIZATION LOOP ----------------------------
@@ -115,11 +115,11 @@ for iteration in range(ITERATIONS):
     if iteration % 5 == 0 or iteration == ITERATIONS - 1:
         print(
             f"iteration={iteration:3d}  kappa={kappa:.4f}  "
-            f"loss={float(loss_value):.3e}  grad={float(grad):+.3e}"
+            f"loss={float(loss_value):.3e}  grad={float(grad):+.3e}", flush=True
         )
 print(
     f"recovered kappa={kappa:.4f} (target {TARGET_GRADIENT}); "
-    f"loss {history[0]['loss']:.3e} -> {history[-1]['loss']:.3e}"
+    f"loss {history[0]['loss']:.3e} -> {history[-1]['loss']:.3e}", flush=True
 )
 
 # ----------------------------- SAVE AND PLOT --------------------------------
@@ -136,7 +136,7 @@ OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
         indent=2,
     )
 )
-print(f"wrote {OUTPUT_DIR / 'drift_wave_inverse_design.json'}")
+print(f"wrote {OUTPUT_DIR / 'drift_wave_inverse_design.json'}", flush=True)
 
 iters = [h["iteration"] for h in history]
 fig, (ax_loss, ax_kappa) = plt.subplots(1, 2, figsize=(10.5, 4.2))
@@ -155,5 +155,5 @@ ax_kappa.grid(alpha=0.3)
 fig.tight_layout()
 fig.savefig(OUTPUT_DIR / "drift_wave_inverse_design.png", dpi=180)
 plt.close(fig)
-print(f"wrote {OUTPUT_DIR / 'drift_wave_inverse_design.png'}")
-print(f"[time] total wall-clock {time.perf_counter() - _T0:.1f} s")
+print(f"wrote {OUTPUT_DIR / 'drift_wave_inverse_design.png'}", flush=True)
+print(f"[time] total wall-clock {time.perf_counter() - _T0:.1f} s", flush=True)

@@ -26,15 +26,15 @@ There are no command-line flags: like every `drbx` example, the script is a
 flat pedagogical file configured by the PARAMETERS constants near the top.
 Edit and rerun:
 
-- `OUTPUT_ROOT` — artifact root; a **cwd-relative** path (default
+- `OUTPUT_ROOT`, artifact root; a **cwd-relative** path (default
   `docs/data/restartable_diffusion_demo_artifacts`), so run from the
   repository root or point it somewhere absolute;
-- `MAKE_MOVIE` — set `False` to skip the GIF (fastest QA loop);
-- `PRECISION` — `"float64"` (default) or `"float32"`, written into the
+- `MAKE_MOVIE`, set `False` to skip the GIF (fastest QA loop);
+- `PRECISION`, `"float64"` (default) or `"float32"`, written into the
   `[runtime]` section of the generated deck;
-- `CLI_PRECISION_OVERRIDE` — e.g. `"float32"` to exercise the CLI
+- `CLI_PRECISION_OVERRIDE`, e.g. `"float32"` to exercise the CLI
   `--precision` override path while the deck says `float64`;
-- `QUIET_RUNS` — set `True` to silence the per-run CLI progress output.
+- `QUIET_RUNS`, set `True` to silence the per-run CLI progress output.
 
 ## Generated Artifacts
 

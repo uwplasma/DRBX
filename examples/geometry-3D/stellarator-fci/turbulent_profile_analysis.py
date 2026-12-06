@@ -60,9 +60,9 @@ def _radial_bin_average(values: np.ndarray, radial: np.ndarray, edges: np.ndarra
 
 
 if not ARRAYS_PATH.exists():
-    print(f"Missing required artifact: {ARRAYS_PATH}")
-    print("This analysis post-processes the nonlinear SOL history; generate it first with")
-    print("  PYTHONPATH=src python examples/geometry-3D/stellarator-fci/nonlinear_turbulence.py")
+    print(f"Missing required artifact: {ARRAYS_PATH}", flush=True)
+    print("This analysis post-processes the nonlinear SOL history; generate it first with", flush=True)
+    print("  PYTHONPATH=src python examples/geometry-3D/stellarator-fci/nonlinear_turbulence.py", flush=True)
     raise SystemExit(1)
 
 OUTPUT_ROOT.mkdir(parents=True, exist_ok=True)
@@ -149,7 +149,7 @@ fig.suptitle("Synthetic stellarator reduced SOL turbulence profiles", fontsize=1
 fig.savefig(PROFILE_PATH, dpi=220)
 plt.close(fig)
 
-print(f"wrote profile analysis: {PROFILE_PATH}")
-print(f"final mean absolute fluctuation: {np.mean(np.abs(final)):.4e}")
-print(f"peak radial RMS: {np.nanmax(rms_profile):.4e}")
-print(f"integrated radial flux proxy: {np.trapezoid(flux_profile, centers):.4e}")
+print(f"wrote profile analysis: {PROFILE_PATH}", flush=True)
+print(f"final mean absolute fluctuation: {np.mean(np.abs(final)):.4e}", flush=True)
+print(f"peak radial RMS: {np.nanmax(rms_profile):.4e}", flush=True)
+print(f"integrated radial flux proxy: {np.trapezoid(flux_profile, centers):.4e}", flush=True)

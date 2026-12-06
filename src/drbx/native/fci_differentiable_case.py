@@ -1,6 +1,6 @@
 """Differentiable drift-reduced two-field FCI rollout on the shifted torus.
 
-Reusable pieces behind the Phase 6 non-axisymmetric differentiability flagship
+Reusable pieces behind the Phase 6 non-axisymmetric differentiability example
 (``examples/stellarator/fci_differentiable.py``) and its gate
 (``tests/test_fci_differentiable.py``):
 

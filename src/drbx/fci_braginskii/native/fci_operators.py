@@ -5280,7 +5280,7 @@ class LocalPerpLaplacianInverseSolver:
     ) -> jnp.ndarray | tuple[jnp.ndarray, SolvaxGmresInfo]:
         """Solve a projected-owner-space system explicitly.
 
-        Angular RLP additionally requires lower-radial axis regularity;
+        Angular RLP also requires lower-radial axis regularity;
         corner-edge owner agglomeration uses the ordinary square topology.
         """
         if self.control_volume_geometry is None or self.control_volume_boundary_bc is None:

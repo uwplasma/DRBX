@@ -100,7 +100,9 @@ density = jnp.array(noise_hat)   # spectral density n_k (same noise)
 # hw_run advances STEPS_PER_BLOCK RK4 steps inside a jitted lax.scan; the Python
 # loop only handles diagnostics, so the whole run is a handful of XLA calls.
 times, energies, fluxes, frames = [], [], [], []
+print(f"Hasegawa-Wakatani on {jax.default_backend()}: compile the first RK4 block", flush=True)
 for block in range(BLOCKS):
+    print(f"Advance block {block + 1}/{BLOCKS}", flush=True)
     zeta, density = hw_run(zeta, density, grid, params, dt=DT, steps=STEPS_PER_BLOCK)
     phi = potential_from_vorticity(zeta, grid)
     energy = float(jnp.sum(grid.k2 * jnp.abs(phi) ** 2 + jnp.abs(density) ** 2)) / N**4
@@ -111,7 +113,7 @@ for block in range(BLOCKS):
     frames.append(np.real(np.asarray(jnp.fft.ifft2(zeta))))
     print(
         f"step={STEPS_PER_BLOCK * (block + 1):6d}  t={times[-1]:7.1f}  "
-        f"energy={energy:.4e}  particle_flux={flux:+.4e}"
+        f"energy={energy:.4e}  particle_flux={flux:+.4e}", flush=True
     )
 
 vorticity = frames[-1]
@@ -121,7 +123,7 @@ OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
 (OUTPUT_DIR / "drift_wave_turbulence.json").write_text(
     json.dumps({"time": times, "energy": energies, "particle_flux": fluxes}, indent=2)
 )
-print(f"wrote {OUTPUT_DIR / 'drift_wave_turbulence.json'}")
+print(f"wrote {OUTPUT_DIR / 'drift_wave_turbulence.json'}", flush=True)
 
 
 def _write_vorticity_gif(frame_list, path, *, fps=8):
@@ -160,7 +162,7 @@ def _write_vorticity_gif(frame_list, path, *, fps=8):
 
 if SAVE_MOVIE:
     _write_vorticity_gif(frames, OUTPUT_DIR / "drift_wave_turbulence.gif")
-    print(f"wrote {OUTPUT_DIR / 'drift_wave_turbulence.gif'}")
+    print(f"wrote {OUTPUT_DIR / 'drift_wave_turbulence.gif'}", flush=True)
 
 fig, (ax_field, ax_energy, ax_flux) = plt.subplots(1, 3, figsize=(15.0, 4.4))
 im = ax_field.imshow(vorticity, cmap="RdBu_r", origin="lower")
@@ -181,5 +183,5 @@ ax_flux.grid(alpha=0.3)
 fig.tight_layout()
 fig.savefig(OUTPUT_DIR / "drift_wave_turbulence.png", dpi=180)
 plt.close(fig)
-print(f"wrote {OUTPUT_DIR / 'drift_wave_turbulence.png'}")
-print(f"[time] total wall-clock {time.perf_counter() - _T0:.1f} s")
+print(f"wrote {OUTPUT_DIR / 'drift_wave_turbulence.png'}", flush=True)
+print(f"[time] total wall-clock {time.perf_counter() - _T0:.1f} s", flush=True)

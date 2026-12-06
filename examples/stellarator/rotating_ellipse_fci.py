@@ -181,25 +181,25 @@ def _cross_section(geometry: FciGeometry3D, z_index: int):
 
 # --------------------------- Convergence study ------------------------------
 OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
-print("[study] parallel-gradient convergence on the rotating ellipse...")
+print("[study] parallel-gradient convergence on the rotating ellipse...", flush=True)
 direct_errors, fci_errors = [], []
 for resolution in RESOLUTIONS:
     shape = (resolution, resolution, resolution)
-    print(f"[study] res={resolution:3d}: building geometry (autodiff metric)...")
+    print(f"[study] res={resolution:3d}: building geometry (autodiff metric)...", flush=True)
     geometry = build_rotating_ellipse_geometry(shape, **GEOMETRY_KWARGS)
     expected = _expected_grad_parallel(geometry)
     direct_errors.append(_interior_rms(grad_parallel_op_direct(_direct_stencil(geometry), geometry), expected))
 
-    print(f"[study] res={resolution:3d}: tracing FCI field-line maps ({MAP_SUBSTEPS} substeps)...")
+    print(f"[study] res={resolution:3d}: tracing FCI field-line maps ({MAP_SUBSTEPS} substeps)...", flush=True)
     traced = build_rotating_ellipse_geometry(shape, construct_fci_maps=True,
                                              map_substeps=MAP_SUBSTEPS, **GEOMETRY_KWARGS)
     fci_errors.append(_interior_rms(grad_parallel_op_fci(_field_line_stencil(traced), traced), expected))
-    print(f"[study] res={resolution:3d}: direct rms={direct_errors[-1]:.4e}  fci-traced rms={fci_errors[-1]:.4e}")
+    print(f"[study] res={resolution:3d}: direct rms={direct_errors[-1]:.4e}  fci-traced rms={fci_errors[-1]:.4e}", flush=True)
 
 log_res = np.log(np.asarray(RESOLUTIONS, dtype=np.float64))
 direct_order = float(-np.polyfit(log_res, np.log(direct_errors), 1)[0])
 fci_order = float(-np.polyfit(log_res, np.log(fci_errors), 1)[0])
-print(f"[study] convergence order: direct={direct_order:.3f}  fci-traced={fci_order:.3f}")
+print(f"[study] convergence order: direct={direct_order:.3f}  fci-traced={fci_order:.3f}", flush=True)
 
 study = {
     "resolutions": list(RESOLUTIONS),
@@ -219,7 +219,7 @@ study["non_axisymmetry_zeta_variation"] = float(
 (OUTPUT_DIR / "summary.json").write_text(json.dumps(study, indent=2))
 
 # ------------------------------- Figure -------------------------------------
-print("[figure] rendering flux surfaces and convergence panels...")
+print("[figure] rendering flux surfaces and convergence panels...", flush=True)
 surface_geometry = build_rotating_ellipse_geometry(SURFACE_SHAPE, **GEOMETRY_KWARGS)
 z_indices = [int(round(frac * (surface_geometry.shape[2] - 1))) for frac in (0.0, 0.25, 0.5, 0.75)]
 
@@ -253,5 +253,5 @@ fig.suptitle("Rotating-ellipse FCI: geometry and operator convergence")
 fig.tight_layout()
 fig.savefig(OUTPUT_DIR / "rotating_ellipse_fci.png", dpi=100)
 plt.close(fig)
-print(f"[done] wrote {OUTPUT_DIR / 'rotating_ellipse_fci.png'} and summary.json")
-print(f"[time] total wall-clock {time.perf_counter() - _T0:.1f} s")
+print(f"[done] wrote {OUTPUT_DIR / 'rotating_ellipse_fci.png'} and summary.json", flush=True)
+print(f"[time] total wall-clock {time.perf_counter() - _T0:.1f} s", flush=True)

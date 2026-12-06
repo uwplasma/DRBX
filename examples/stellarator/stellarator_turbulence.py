@@ -155,18 +155,18 @@ def save_movie(run, geometry, title, path):
     movie = animation.FuncAnimation(fig, update, frames=len(run.times), interval=100, blit=False)
     movie.save(path, writer=animation.PillowWriter(fps=MOVIE_FPS), dpi=MOVIE_DPI)
     plt.close(fig)
-    print(f"[movie] wrote {path} ({Path(path).stat().st_size / 1e6:.1f} MB)")
+    print(f"[movie] wrote {path} ({Path(path).stat().st_size / 1e6:.1f} MB)", flush=True)
 
 
 # --------------------- Geometry: closed and limiter SOL ---------------------
 OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
-print("[geometry] building rotating-ellipse geometries (closed + limiter SOL)...")
+print("[geometry] building rotating-ellipse geometries (closed + limiter SOL)...", flush=True)
 closed_geometry = build_rotating_ellipse_geometry(
     SHAPE, r0=R0, elongation=ELONGATION, n_field_periods=NFP, iota=IOTA)
 open_geometry = build_rotating_ellipse_geometry(
     SHAPE, r0=R0, elongation=ELONGATION, n_field_periods=NFP, iota=IOTA,
     limiter_radius=LIMITER_RADIUS)
-print(f"[geometry] shape={SHAPE}, open SOL beyond x > {LIMITER_RADIUS}")
+print(f"[geometry] shape={SHAPE}, open SOL beyond x > {LIMITER_RADIUS}", flush=True)
 
 # ------------------- Run (or load) the two turbulence runs ------------------
 runs: dict[str, TurbulenceRun] = {}
@@ -177,11 +177,11 @@ for name, geometry, use_sheath in (("closed", closed_geometry, False),
         data = np.load(cache)
         runs[name] = TurbulenceRun(data["density"], data["omega"], data["times"],
                                    data["content"], data["flux"])
-        print(f"[run:{name}] loaded cached frames from {cache}")
+        print(f"[run:{name}] loaded cached frames from {cache}", flush=True)
         continue
 
     # Four-field model parameters and the operator scaffold, built explicitly.
-    print(f"[run:{name}] building four-field operator scaffold (stencils, curvature, phi solver)...")
+    print(f"[run:{name}] building four-field operator scaffold (stencils, curvature, phi solver)...", flush=True)
     parameters = Fci4FieldBlobParameters(rho_star=RHO_STAR, phi_inversion_tol=PHI_TOL,
                                          phi_inversion_maxiter=PHI_MAXITER,
                                          phi_inversion_restart=PHI_RESTART)
@@ -225,7 +225,7 @@ for name, geometry, use_sheath in (("closed", closed_geometry, False),
     # The stepping loop: classic RK4 on the four-field RHS (phi guess carried
     # between steps to keep the GMRES inversion warm), then -- on the open
     # geometry -- the explicit Bohm sheath density sink on the limiter cells.
-    print(f"[run:{name}] stepping {STEPS} RK4 steps, dt={DT:g} (first step compiles)...")
+    print(f"[run:{name}] stepping {STEPS} RK4 steps, dt={DT:g} (first step compiles)...", flush=True)
     phi_guess = None
     for step_index in range(1, STEPS + 1):
         state, phi_guess = four_field_rk4_step(
@@ -249,7 +249,7 @@ for name, geometry, use_sheath in (("closed", closed_geometry, False),
         progress = f"[run:{name}] step {step_index:3d}/{STEPS}  t={step_index * DT:.4f}  field energy={energy:.4e}"
         if use_sheath:
             progress += f"  sheath loss={sheath_loss:.4e}"
-        print(progress)
+        print(progress, flush=True)
 
         if step_index % FRAME_STRIDE == 0 or step_index == STEPS:
             density_frames.append(np.asarray(state.density, dtype=np.float32))
@@ -267,16 +267,16 @@ for name, geometry, use_sheath in (("closed", closed_geometry, False),
     np.savez_compressed(cache, density=runs[name].density_frames, omega=runs[name].omega_frames,
                         times=runs[name].times, content=runs[name].particle_content,
                         flux=runs[name].target_flux)
-    print(f"[run:{name}] done; cached frames in {cache}")
+    print(f"[run:{name}] done; cached frames in {cache}", flush=True)
 
 closed = runs["closed"]
 open_run = runs["open"]
 
 # ------------------------------- Movies -------------------------------------
-print("[movie] rendering closed-field-line movie...")
+print("[movie] rendering closed-field-line movie...", flush=True)
 save_movie(closed, closed_geometry, "Stellarator turbulence (closed field lines)",
            OUTPUT_DIR / "stellarator_turbulence_closed.gif")
-print("[movie] rendering open-field-line movie...")
+print("[movie] rendering open-field-line movie...", flush=True)
 save_movie(open_run, open_geometry, "Stellarator SOL turbulence (open field lines)",
            OUTPUT_DIR / "stellarator_turbulence_open.gif")
 
@@ -305,5 +305,5 @@ plt.close(fig)
     "final_limiter_flux": float(open_run.target_flux[-1]),
     "closed_omega_max": float(np.abs(closed.omega_frames[-1]).max()),
 }, indent=2))
-print(f"[done] wrote {OUTPUT_DIR / 'stellarator_turbulence_summary.png'} and summary.json")
-print(f"[time] total wall-clock {time.perf_counter() - _T0:.1f} s")
+print(f"[done] wrote {OUTPUT_DIR / 'stellarator_turbulence_summary.png'} and summary.json", flush=True)
+print(f"[time] total wall-clock {time.perf_counter() - _T0:.1f} s", flush=True)

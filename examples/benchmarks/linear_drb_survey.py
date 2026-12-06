@@ -53,9 +53,9 @@ def growth_and_frequency(operator):
 
 
 def survey_drift_wave():
-    print("\n=== 1. Resistive drift wave (Hasegawa-Wakatani, single mode) ===")
-    print("solving d/dt [phi_k, n_k] = A [phi_k, n_k] with A from the linearized")
-    print("HW equations; scanning the adiabaticity alpha at k_y = 0.5, kperp^2 = 1.25")
+    print("\n=== 1. Resistive drift wave (Hasegawa-Wakatani, single mode) ===", flush=True)
+    print("solving d/dt [phi_k, n_k] = A [phi_k, n_k] with A from the linearized", flush=True)
+    print("HW equations; scanning the adiabaticity alpha at k_y = 0.5, kperp^2 = 1.25", flush=True)
     k_y, kperp2, kappa = 0.5, 1.25, 1.0
     alphas = np.logspace(-2, 2, 41)
     growth, frequency = [], []
@@ -65,18 +65,18 @@ def survey_drift_wave():
         growth.append(gamma)
         frequency.append(omega)
     omega_star = float(drift_wave_adiabatic_frequency(k_y, kperp2, kappa))
-    print(f"  hydrodynamic (alpha={alphas[0]:.2f}): gamma={growth[0]:.4f}")
+    print(f"  hydrodynamic (alpha={alphas[0]:.2f}): gamma={growth[0]:.4f}", flush=True)
     print(f"  adiabatic    (alpha={alphas[-1]:.0f}):  |omega|={abs(frequency[-1]):.4f}"
-          f"  vs omega* = {omega_star:.4f}  (drift frequency)")
+          f"  vs omega* = {omega_star:.4f}  (drift frequency)", flush=True)
     # eigenvalues follow e^(lambda t): the wave frequency is |Im lambda|.
     assert abs(abs(frequency[-1]) - omega_star) < 0.02 * abs(omega_star)
     return alphas, np.asarray(growth), np.abs(np.asarray(frequency)), omega_star
 
 
 def survey_shear_alfven():
-    print("\n=== 2. Shear Alfven wave with electron inertia ===")
-    print("solving d/dt [phi_k, psi_k] = A [phi_k, psi_k]; scanning kperp at")
-    print("k_par = 0.1, vA = 1; electron skin depth de = 1 slows the wave")
+    print("\n=== 2. Shear Alfven wave with electron inertia ===", flush=True)
+    print("solving d/dt [phi_k, psi_k] = A [phi_k, psi_k]; scanning kperp at", flush=True)
+    print("k_par = 0.1, vA = 1; electron skin depth de = 1 slows the wave", flush=True)
     k_par, v_alfven = 0.1, 1.0
     kperps = np.linspace(0.0, 3.0, 31)
     numeric, analytic = [], []
@@ -90,15 +90,15 @@ def survey_shear_alfven():
     analytic = np.asarray(analytic).reshape(2, -1)
     error = float(np.max(np.abs(numeric - analytic)))
     print(f"  eigenvalue vs analytic omega = k_par vA / sqrt(1 + kperp^2 de^2):"
-          f" max |error| = {error:.2e}")
+          f" max |error| = {error:.2e}", flush=True)
     assert error < 1e-12
     return kperps, numeric, analytic
 
 
 def survey_interchange():
-    print("\n=== 3. Interchange / Rayleigh-Taylor ===")
-    print("solving d/dt [phi_k, n_k] = A [phi_k, n_k]; scanning the effective")
-    print("gravity g: unstable (gamma = sqrt(g kappa) k_y/kperp) only for g > 0")
+    print("\n=== 3. Interchange / Rayleigh-Taylor ===", flush=True)
+    print("solving d/dt [phi_k, n_k] = A [phi_k, n_k]; scanning the effective", flush=True)
+    print("gravity g: unstable (gamma = sqrt(g kappa) k_y/kperp) only for g > 0", flush=True)
     k_y, kperp2, kappa = 1.0, 2.0, 1.0
     gravities = np.linspace(-1.0, 1.0, 41)
     growth = [growth_and_frequency(interchange_operator(k_y, kperp2, g, kappa))[0]
@@ -106,18 +106,18 @@ def survey_interchange():
     analytic = [float(interchange_growth_rate(k_y, kperp2, g, kappa)) if g > 0 else 0.0
                 for g in gravities]
     stable = max(g for g, grav in zip(growth, gravities) if grav < 0)
-    print(f"  stable branch (g < 0): max gamma = {stable:.2e} (no instability)")
+    print(f"  stable branch (g < 0): max gamma = {stable:.2e} (no instability)", flush=True)
     print(f"  unstable branch matches sqrt(g kappa) k_y/kperp to "
-          f"{float(np.max(np.abs(np.asarray(growth) - analytic))):.2e}")
+          f"{float(np.max(np.abs(np.asarray(growth) - analytic))):.2e}", flush=True)
     return gravities, np.asarray(growth), np.asarray(analytic)
 
 
 def survey_general_engine():
-    print("\n=== 4. The general engine: linearize ANY right-hand side ===")
-    print("jacobian_operator(rhs, equilibrium) builds A = d(rhs)/d(state) with")
-    print("jax.jacfwd; the state must be real (complex spectral states are")
-    print("realified first, as in the Hasegawa-Wakatani gate). Here: a nonlinear")
-    print("interchange system in real variables, linearized at its equilibrium")
+    print("\n=== 4. The general engine: linearize ANY right-hand side ===", flush=True)
+    print("jacobian_operator(rhs, equilibrium) builds A = d(rhs)/d(state) with", flush=True)
+    print("jax.jacfwd; the state must be real (complex spectral states are", flush=True)
+    print("realified first, as in the Hasegawa-Wakatani gate). Here: a nonlinear", flush=True)
+    print("interchange system in real variables, linearized at its equilibrium", flush=True)
     k_y, kperp2, gravity, kappa = 1.0, 2.0, 0.5, 1.0
     # The complex interchange operator has purely imaginary couplings; in the
     # real variables (phi, i n) it becomes this real matrix with the same
@@ -133,13 +133,13 @@ def survey_general_engine():
     difference = float(jnp.max(jnp.abs(operator - linear_part)))
     gamma_general, _ = growth_and_frequency(operator)
     gamma_analytic = float(interchange_growth_rate(k_y, kperp2, gravity, kappa))
-    print(f"  |jacobian - linear part| = {difference:.2e}")
+    print(f"  |jacobian - linear part| = {difference:.2e}", flush=True)
     print(f"  growth rate from the general engine: {gamma_general:.6f}"
-          f"  (analytic sqrt(g kappa) k_y/kperp = {gamma_analytic:.6f})")
+          f"  (analytic sqrt(g kappa) k_y/kperp = {gamma_analytic:.6f})", flush=True)
     assert difference < 1e-12
     assert abs(gamma_general - gamma_analytic) < 1e-12
-    print("  (the same call linearizes the full nonlinear Hasegawa-Wakatani model;")
-    print("   see tests/test_linear_dispersion.py for that gate at ~1e-15)")
+    print("  (the same call linearizes the full nonlinear Hasegawa-Wakatani model;", flush=True)
+    print("   see tests/test_linear_dispersion.py for that gate at ~1e-15)", flush=True)
 
 
 # --- run the three regime surveys plus the general engine -------------------------
@@ -195,7 +195,7 @@ fig.suptitle("Linearized drift-reduced Braginskii: three regimes and the general
 fig.tight_layout()
 fig.savefig(OUTPUT_DIR / "linear_drb_survey.png", dpi=170)
 plt.close(fig)
-print(f"\nwrote {OUTPUT_DIR / 'linear_drb_survey.png'}")
-print(f"total wall time: {time.perf_counter() - wall_start:.1f} s")
+print(f"\nwrote {OUTPUT_DIR / 'linear_drb_survey.png'}", flush=True)
+print(f"total wall time: {time.perf_counter() - wall_start:.1f} s", flush=True)
 
 

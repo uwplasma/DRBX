@@ -200,7 +200,7 @@ parameters = FciDrbRhsParameters(potential_iterations=POTENTIAL_ITERATIONS)
 state = build_initial_state(geometry)
 
 print(f"vorticity/E x B bracket run: grid=({NX}, {NY}, {NZ}), {FRAMES} frames x {SUBSTEPS_PER_FRAME} substeps, "
-      f"dt={DT}, potential iterations={POTENTIAL_ITERATIONS}")
+      f"dt={DT}, potential iterations={POTENTIAL_ITERATIONS}", flush=True)
 history, potential_history, potential_residual_history, time = [], [], [], []
 start = clock.perf_counter()
 for frame in range(FRAMES):
@@ -210,7 +210,7 @@ for frame in range(FRAMES):
     potential_residual_history.append(float(residual))
     time.append(frame * SUBSTEPS_PER_FRAME * DT)
     print(f"  frame {frame + 1:2d}/{FRAMES}: t={time[-1]:.3f}, rms dn={np.sqrt(np.mean(history[-1] ** 2)):.4e}, "
-          f"potential residual={float(residual):.3e} ({clock.perf_counter() - start:.1f} s)")
+          f"potential residual={float(residual):.3e} ({clock.perf_counter() - start:.1f} s)", flush=True)
     state = clip_state(add_state(state, rhs, DT))
     for substep in range(1, SUBSTEPS_PER_FRAME):
         scalar_time = (frame * SUBSTEPS_PER_FRAME + substep) * DT
@@ -257,11 +257,11 @@ summary_path.write_text(json.dumps(summary, indent=2, sort_keys=True), encoding=
 save_stellarator_sol_snapshot_panel(geometry, history_array, time_array, snapshot_path)
 save_stellarator_sol_diagnostics_panel(geometry, history_array, time_array, diagnostics_path)
 
-print(f"passed: {summary['passed']}")
-print(f"final RMS fluctuation: {summary['density_fluctuation_rms_final']:.4e}")
-print(f"final potential residual L2: {summary['potential_residual_l2_final']:.4e}")
-print(f"radial flux proxy: {summary['radial_flux_proxy_final']:.4e}")
-print(f"wrote arrays:      {arrays_path}")
-print(f"wrote summary:     {summary_path}")
-print(f"wrote snapshots:   {snapshot_path}")
-print(f"wrote diagnostics: {diagnostics_path}")
+print(f"passed: {summary['passed']}", flush=True)
+print(f"final RMS fluctuation: {summary['density_fluctuation_rms_final']:.4e}", flush=True)
+print(f"final potential residual L2: {summary['potential_residual_l2_final']:.4e}", flush=True)
+print(f"radial flux proxy: {summary['radial_flux_proxy_final']:.4e}", flush=True)
+print(f"wrote arrays:      {arrays_path}", flush=True)
+print(f"wrote summary:     {summary_path}", flush=True)
+print(f"wrote snapshots:   {snapshot_path}", flush=True)
+print(f"wrote diagnostics: {diagnostics_path}", flush=True)

@@ -47,7 +47,7 @@ IOTA_EDGE = 0.58
 OUTPUT_ROOT.mkdir(parents=True, exist_ok=True)
 print(f"building synthetic stellarator geometry: grid=({NX}, {NY}, {NZ}), R0={MAJOR_RADIUS}, a={MINOR_RADIUS}, "
       f"nfp={FIELD_PERIODS}, island m={ISLAND_MODE} amp={ISLAND_AMPLITUDE}, mirror={MIRROR_AMPLITUDE}, "
-      f"iota {IOTA_AXIS}->{IOTA_EDGE}")
+      f"iota {IOTA_AXIS}->{IOTA_EDGE}", flush=True)
 start = time.perf_counter()
 geometry = build_synthetic_stellarator_geometry(
     nx=NX,
@@ -65,7 +65,7 @@ geometry = build_synthetic_stellarator_geometry(
 )
 
 report = build_stellarator_fci_geometry_report(geometry)
-print(f"geometry + QA report built in {time.perf_counter() - start:.1f} s")
+print(f"geometry + QA report built in {time.perf_counter() - start:.1f} s", flush=True)
 plot_path = save_stellarator_fci_geometry_plot(geometry, report, OUTPUT_ROOT / f"{CASE_LABEL}.png")
 arrays_path = OUTPUT_ROOT / f"{CASE_LABEL}.npz"
 np.savez_compressed(
@@ -81,8 +81,8 @@ np.savez_compressed(
     connection_length=np.asarray(geometry.connection_length, dtype=np.float32),
 )
 
-print(f"geometry family: {report['geometry']['geometry_family']}")
-print(f"metric residual: {report['metric']['inverse_residual_linf']:.3e}")
-print(f"mirror ratio: {report['magnetic_field']['mirror_ratio']:.3f}")
-print(f"wrote arrays: {arrays_path}")
-print(f"wrote plot:   {plot_path}")
+print(f"geometry family: {report['geometry']['geometry_family']}", flush=True)
+print(f"metric residual: {report['metric']['inverse_residual_linf']:.3e}", flush=True)
+print(f"mirror ratio: {report['magnetic_field']['mirror_ratio']:.3f}", flush=True)
+print(f"wrote arrays: {arrays_path}", flush=True)
+print(f"wrote plot:   {plot_path}", flush=True)

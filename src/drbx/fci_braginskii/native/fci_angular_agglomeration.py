@@ -1,7 +1,7 @@
 """Native lowering for production polar angular RLP.
 
 The default operator remains the projected fine-grid action ``R A_f P``.
-For experiments which request it explicitly, this module can additionally
+For experiments which request it explicitly, this module can also
 compile the radial coarse--fine transition faces into canonical shared-face
 rows.  Their scalar traces are fitted directly from aggregate cell averages
 and their physical moments, then inserted into the ordinary fine-grid radial

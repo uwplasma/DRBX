@@ -61,12 +61,12 @@ LEARNING_RATE = 0.05      # optimizer learning rate
 # --- problem setup through the public autodiff-diffusion API ----------------------
 wall_start = time.perf_counter()
 print("building differentiable diffusion setup "
-      f"(nx={NX}, ny={NY}, timestep={TIMESTEP}, steps={STEPS})...")
+      f"(nx={NX}, ny={NY}, timestep={TIMESTEP}, steps={STEPS})...", flush=True)
 setup = build_diffusion_autodiff_setup(nx=NX, ny=NY, timestep=TIMESTEP, steps=STEPS)
 target_parameters = jnp.asarray(TARGET_PARAMETERS, dtype=jnp.float64)
 initial_guess_parameters = jnp.asarray(INITIAL_GUESS_PARAMETERS, dtype=jnp.float64)
 
-print("simulating the synthetic target final state...")
+print("simulating the synthetic target final state...", flush=True)
 target_history = simulate_density_history_from_physical(
     setup,
     anomalous_D=target_parameters[0],
@@ -104,8 +104,12 @@ theta0 = physical_to_theta(
 )
 
 # --- gradient-based optimization --------------------------------------------------
-print(f"optimizing the design ({ITERATIONS} iterations, learning rate {LEARNING_RATE})...")
-result = optimize_inverse_design(objective, theta0, iterations=ITERATIONS, learning_rate=LEARNING_RATE)
+print(f"optimizing the design ({ITERATIONS} iterations, learning rate {LEARNING_RATE})...", flush=True)
+print("Compile the objective and its gradient on the first iteration", flush=True)
+result = optimize_inverse_design(
+    objective, theta0, iterations=ITERATIONS, learning_rate=LEARNING_RATE,
+    progress=lambda iteration, loss: print(f"Iteration {iteration}/{ITERATIONS}: loss={loss:.6e}", flush=True),
+)
 optimized_physical = theta_to_physical(result["theta"])
 optimized_parameters = np.asarray(
     [
@@ -118,11 +122,11 @@ optimized_parameters = np.asarray(
 )
 final_loss = float(result["final_loss"])
 loss_history = np.asarray(result["loss_history"], dtype=np.float64)
-print(f"  final loss: {final_loss:.6e}")
-print(f"  target parameters:    {np.asarray(target_parameters)}")
-print(f"  optimized parameters: {optimized_parameters}")
+print(f"  final loss: {final_loss:.6e}", flush=True)
+print(f"  target parameters:    {np.asarray(target_parameters)}", flush=True)
+print(f"  optimized parameters: {optimized_parameters}", flush=True)
 
-print("simulating initial-guess and optimized final states for the profile panel...")
+print("simulating initial-guess and optimized final states for the profile panel...", flush=True)
 initial_history = simulate_density_history_from_physical(
     setup,
     anomalous_D=initial_guess_parameters[0],
@@ -158,7 +162,7 @@ analysis_path.write_text(
     ),
     encoding="utf-8",
 )
-print(f"wrote analysis JSON: {analysis_path}")
+print(f"wrote analysis JSON: {analysis_path}", flush=True)
 
 # --- three-panel summary figure ---------------------------------------------------
 def radial_mean(field: jnp.ndarray) -> np.ndarray:
@@ -204,5 +208,5 @@ annotate_bars(axes[2], x, optimized_parameters, fmt="{:.2f}", fontsize=8.2)
 
 plot_path = images_dir / "autodiff_diffusion_inverse_design.png"
 save_publication_figure(figure, plot_path)
-print(f"wrote summary plot: {plot_path}")
-print(f"total wall time: {time.perf_counter() - wall_start:.1f} s")
+print(f"wrote summary plot: {plot_path}", flush=True)
+print(f"total wall time: {time.perf_counter() - wall_start:.1f} s", flush=True)

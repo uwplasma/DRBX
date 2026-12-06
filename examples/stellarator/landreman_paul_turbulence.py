@@ -93,7 +93,7 @@ if not essos_runtime_available():
     )
 OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
 
-print("building the Landreman-Paul FCI geometry from the VMEC equilibrium...")
+print("building the Landreman-Paul FCI geometry from the VMEC equilibrium...", flush=True)
 imported = build_essos_imported_fci_geometry(
     map_source="vmec",
     nx=NX,
@@ -125,9 +125,9 @@ b_contra = np.asarray(open_geometry.cell_bfield.B_contra)
 iota_estimate = float(np.nanmedian(b_contra[..., 1] / np.maximum(b_contra[..., 2], 1e-30)))
 sol_shells = int(np.sum(rho_axis > LIMITER_RHO))
 print(f"  grid (rho, theta, phi) = {open_geometry.shape}, |B| ~ {bmag.mean():.2f} T, "
-      f"iota ~ {iota_estimate:.3f}")
+      f"iota ~ {iota_estimate:.3f}", flush=True)
 print(f"  limiter at rho = {LIMITER_RHO}: {NX - sol_shells} closed radial shells, "
-      f"{sol_shells} open SOL shells ({open_mask.mean() * 100:.0f}% of cells open on targets)")
+      f"{sol_shells} open SOL shells ({open_mask.mean() * 100:.0f}% of cells open on targets)", flush=True)
 
 # Shared numerical pieces: stencil builders, boundary conditions, phi solver.
 parameters = Fci4FieldBlobParameters(
@@ -160,7 +160,7 @@ def run_turbulence(geometry, *, sheath_sink, label):
         content.append(float(np.sum(np.asarray(current.density, dtype=np.float64) * jacobian)))
 
     record(state)
-    print(f"\n[{label}] advancing {N_STEPS} RK4 steps (dt = {DT})...")
+    print(f"\n[{label}] advancing {N_STEPS} RK4 steps (dt = {DT})...", flush=True)
     for step in range(1, N_STEPS + 1):
         state, phi_guess = four_field_rk4_step(
             state, geometry=geometry, timestep=DT, parameters=parameters,
@@ -177,7 +177,7 @@ def run_turbulence(geometry, *, sheath_sink, label):
         if step % 8 == 0 or step == N_STEPS:
             energy = float(jnp.sum(jnp.asarray(state.omega) ** 2))
             print(f"  step {step:3d}  t = {step * DT:.3f}  vorticity energy = {energy:.4e}"
-                  f"  sheath loss = {step_flux:.4e}")
+                  f"  sheath loss = {step_flux:.4e}", flush=True)
     return state, np.asarray(content), np.asarray(flux)
 
 # run ----------------------------------------------------------------------
@@ -188,17 +188,17 @@ closed_state, closed_content, _ = run_turbulence(closed_geometry, sheath_sink=Fa
 open_drop = 100.0 * (open_content[0] - open_content[-1]) / open_content[0]
 closed_drop = 100.0 * (closed_content[0] - closed_content[-1]) / closed_content[0]
 final_vorticity = float(jnp.max(jnp.abs(jnp.asarray(open_state.omega))))
-print("\nphysics summary:")
-print(f"  interchange vorticity generated from the pure-density seed: max |omega| = {final_vorticity:.3e}")
-print(f"  particle content change: open SOL {open_drop:+.2f}%  vs closed reference {closed_drop:+.2f}%")
-print(f"  total sheath particle loss over the run: {float(np.sum(open_flux)):.4e}")
+print("\nphysics summary:", flush=True)
+print(f"  interchange vorticity generated from the pure-density seed: max |omega| = {final_vorticity:.3e}", flush=True)
+print(f"  particle content change: open SOL {open_drop:+.2f}%  vs closed reference {closed_drop:+.2f}%", flush=True)
+print(f"  total sheath particle loss over the run: {float(np.sum(open_flux)):.4e}", flush=True)
 assert np.all(np.isfinite(np.asarray(open_state.density))), "open run went non-finite"
 assert final_vorticity > 0.0, "no interchange vorticity was generated"
 assert open_drop > closed_drop, "the open SOL did not drain faster than the closed reference"
-print("  verified: the open SOL drains through the sheath while the closed core is retained")
+print("  verified: the open SOL drains through the sheath while the closed core is retained", flush=True)
 
 # plot ---------------------------------------------------------------------
-print("\ndrawing the closed/open turbulence figure...")
+print("\ndrawing the closed/open turbulence figure...", flush=True)
 final_density = np.asarray(open_state.density, dtype=np.float64)
 phi_plane = final_density.shape[2] // 2
 density_slice = final_density[:, :, phi_plane] - 1.0  # fluctuation about the background
@@ -234,5 +234,5 @@ fig.tight_layout()
 figure_path = OUTPUT_DIR / "landreman_paul_turbulence.png"
 fig.savefig(figure_path, dpi=150)
 plt.close(fig)
-print(f"wrote {figure_path}")
-print(f"[time] total wall-clock {time.perf_counter() - _T0:.1f} s")
+print(f"wrote {figure_path}", flush=True)
+print(f"[time] total wall-clock {time.perf_counter() - _T0:.1f} s", flush=True)

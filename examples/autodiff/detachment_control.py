@@ -47,11 +47,11 @@ TOLERANCE_EV = 1e-3
 OUTPUT_DIR = Path("output/detachment_control")
 
 wall_start = time.perf_counter()
-print(f"SD1D-matched detachment model: {NY} cells, power flux {POWER_FLUX:.2e} W/m^2, target T_t = {TARGET_EV} eV")
+print(f"SD1D-matched detachment model: {NY} cells, power flux {POWER_FLUX:.2e} W/m^2, target T_t = {TARGET_EV} eV", flush=True)
 OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
 params = DetachmentSolParameters(ny=NY, upstream_density=INITIAL_DENSITY, power_flux=POWER_FLUX)
 guess = detachment_sol_run(params)
-print(f"== start: n_up = {INITIAL_DENSITY:.3e}, residual {guess.residual:.1e}")
+print(f"== start: n_up = {INITIAL_DENSITY:.3e}, residual {guess.residual:.1e}", flush=True)
 
 density, history = INITIAL_DENSITY, []
 for iteration in range(ITERATIONS):
@@ -64,12 +64,12 @@ for iteration in range(ITERATIONS):
     jac = jax.jacfwd(outputs)(theta)
     t_t, dt_dn = float(value[0]), float(jac[0, 0])
     history.append(dict(iteration=iteration, n_up=density, T_t=t_t, dT_dn=dt_dn))
-    print(f"   iter {iteration} ({time.perf_counter() - wall_start:6.1f} s): n_up = {density:.5e}  T_t = {t_t:8.4f} eV  dT_t/dn_up = {dt_dn:.3e} eV m^3")
+    print(f"   iter {iteration} ({time.perf_counter() - wall_start:6.1f} s): n_up = {density:.5e}  T_t = {t_t:8.4f} eV  dT_t/dn_up = {dt_dn:.3e} eV m^3", flush=True)
     if iteration == 0:
         h = 1e-3 * density
         fd = (float(outputs(theta + jnp.asarray([h, 0.0]))[0]) - float(outputs(theta - jnp.asarray([h, 0.0]))[0])) / (2 * h)
         print(f"   check: central difference {fd:.6e} vs implicit derivative {dt_dn:.6e} "
-              f"(rel. diff {abs(fd / dt_dn - 1):.1e})")
+              f"(rel. diff {abs(fd / dt_dn - 1):.1e})", flush=True)
     if abs(t_t - TARGET_EV) < TOLERANCE_EV:
         break
     step = -(np.log(t_t) - np.log(TARGET_EV)) / (dt_dn / t_t)
@@ -77,7 +77,7 @@ for iteration in range(ITERATIONS):
     guess = detachment_sol_run(DetachmentSolParameters(ny=NY, upstream_density=density, power_flux=POWER_FLUX),
                                guess.state, source_scale=guess.source_scale)
 
-print(f"== result: n_up = {history[-1]['n_up']:.5e} gives T_t = {history[-1]['T_t']:.4f} eV")
+print(f"== result: n_up = {history[-1]['n_up']:.5e} gives T_t = {history[-1]['T_t']:.4f} eV", flush=True)
 (OUTPUT_DIR / "summary.json").write_text(json.dumps(history, indent=2))
 
 fig, ax = plt.subplots(figsize=(5.6, 4.0))
@@ -88,5 +88,5 @@ ax.set_title("Target-temperature control with implicit derivatives")
 ax.grid(True, which="both", ls=":", alpha=0.4)
 fig.tight_layout()
 fig.savefig(OUTPUT_DIR / "detachment_control.png", dpi=150)
-print(f"wrote {OUTPUT_DIR / 'detachment_control.png'} and {OUTPUT_DIR / 'summary.json'}")
-print(f"total wall time: {time.perf_counter() - wall_start:.1f} s")
+print(f"wrote {OUTPUT_DIR / 'detachment_control.png'} and {OUTPUT_DIR / 'summary.json'}", flush=True)
+print(f"total wall time: {time.perf_counter() - wall_start:.1f} s", flush=True)

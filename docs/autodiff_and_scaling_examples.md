@@ -95,15 +95,15 @@ Run locally on CPU only:
 PYTHONPATH=src python examples/strong_scaling_diffusion.py
 ```
 
-Like every example, the script has no command-line flags — the sweep is
+Like every example, the script has no command-line flags, the sweep is
 configured by the PARAMETERS constants near the top:
 
-- `CPU_DEVICE_COUNTS = (1, 2, 4)` — laptop-sized sweep; office-scale runs use
+- `CPU_DEVICE_COUNTS = (1, 2, 4)`, laptop-sized sweep; larger workstation runs use
   `(1, 2, 4, 8)`;
-- `TOTAL_BATCH = 16` — fixed global workload (must divide by every device
+- `TOTAL_BATCH = 16`, fixed global workload (must divide by every device
   count), which is what makes this a strong-scaling plot;
-- `NX`, `NY`, `STEPS`, `REPEATS` — per-sample workload and timing repeats;
-- `RUN_REMOTE_GPU = False` — set `True` to add remote-GPU points over SSH,
+- `NX`, `NY`, `STEPS`, `REPEATS`, per-sample workload and timing repeats;
+- `RUN_REMOTE_GPU = False`, set `True` to add remote-GPU points over SSH,
   with `GPU_DEVICE_COUNTS = (1, 2)` and `REMOTE_HOST` naming the machine.
 
 The CPU artifact measures two distinct local modes:
@@ -144,9 +144,9 @@ Interpretation:
 
 - several CPU cores can be used on this machine in both execution modes
 - on the currently committed heavier workload, the local process-group mode is slightly better than host-device `pmap`, but both CPU curves are modest
-- explicit host-device `pmap` is still a real supported mode, but it is not a strong-scaling headline result on this benchmark
+- explicit host-device `pmap` is still a real supported mode, but it is not a strong-scaling result in this benchmark
 - the honest conclusion on this MacBook is that CPU parallelism is available and measurable, but the reviewer-facing strong-scaling claim should still stay bounded
-- all curves are measured on a differentiable objective, not just a forward solve
+- all curves time a differentiable objective and its gradient
 
 ## Notes On Method
 

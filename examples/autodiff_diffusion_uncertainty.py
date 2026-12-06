@@ -33,15 +33,15 @@ RANDOM_SEED = 7     # PRNG seed for the parameter samples
 # --- run the uncertainty package --------------------------------------------------
 wall_start = time.perf_counter()
 print("running the autodiff diffusion uncertainty package "
-      f"({SAMPLE_COUNT} Monte Carlo samples, seed {RANDOM_SEED})...")
+      f"({SAMPLE_COUNT} Monte Carlo samples, seed {RANDOM_SEED})...", flush=True)
 artifacts = create_autodiff_diffusion_uncertainty_package(
     output_root=OUTPUT_ROOT,
     sample_count=SAMPLE_COUNT,
     random_seed=RANDOM_SEED,
 )
 
-print("== Autodiff Diffusion Uncertainty ==")
-print(f"  - analysis_json: {artifacts.analysis_json_path}")
-print(f"  - arrays_npz: {artifacts.arrays_npz_path}")
-print(f"  - plot_png: {artifacts.plot_png_path}")
-print(f"total wall time: {time.perf_counter() - wall_start:.1f} s")
+print("== Autodiff Diffusion Uncertainty ==", flush=True)
+print(f"  - analysis_json: {artifacts.analysis_json_path}", flush=True)
+print(f"  - arrays_npz: {artifacts.arrays_npz_path}", flush=True)
+print(f"  - plot_png: {artifacts.plot_png_path}", flush=True)
+print(f"total wall time: {time.perf_counter() - wall_start:.1f} s", flush=True)
