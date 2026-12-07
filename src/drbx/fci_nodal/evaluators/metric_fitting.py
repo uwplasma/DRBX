@@ -9,8 +9,7 @@ from .magnetic_field_evaluator import bfield_evaluator_from_makegrid
 from .metric_evaluator import build_metric_evaluator as build_base_metric
 from .exact_plane_metric import ExactPlaneMetricEvaluator
 from .._metric_contract import (
-    BASE_MESH_SHAPE, BASE_POLOIDAL_MODES, BASE_PROJECTIONS, BASE_RADIAL_DEGREE, BASE_TOROIDAL_MODES,
-    SPLINE_COARSE_FIT, SPLINE_FIT,
+    BASE_PROJECTIONS, DEFAULT_BASE_FIT, DEFAULT_SPLINE_FIT, SPLINE_COARSE_FIT, SPLINE_FIT,
 )
 from .spline_scalar_potential import spline_scalar_potential_evaluator_from_bfield
 
@@ -23,6 +22,8 @@ def build_metric_evaluator(
     vessel_path: Path,
     resolution: tuple[int, int, int],
     makegrid_currents: object | None = None,
+    base_fit: tuple[int, int, int, int] = DEFAULT_BASE_FIT,
+    spline_fit: tuple[float, int] = DEFAULT_SPLINE_FIT,
 ) -> tuple[ExactPlaneMetricEvaluator, object, object, int]:
     """Fit the spline eta, construct its Fourier–Zernike base and wrap exact planes."""
     nu, nv, neta = (int(value) for value in resolution)
@@ -72,7 +73,8 @@ def build_metric_evaluator(
 
     stage_start = time.perf_counter()
     eta_evaluator = spline_scalar_potential_evaluator_from_bfield(
-        load_bfield, wall, **SPLINE_FIT, coarse=dict(SPLINE_COARSE_FIT),
+        load_bfield, wall, **dict(SPLINE_FIT, h=spline_fit[0], nphi=spline_fit[1]),
+        coarse=dict(SPLINE_COARSE_FIT, h=2 * spline_fit[0], nphi=spline_fit[1] // 2),
         log=lambda message: print(message, flush=True),
     )
     print(f"[geometry] spline fit completed in {time.perf_counter() - stage_start:.3f} s", flush=True)
@@ -83,10 +85,11 @@ def build_metric_evaluator(
             f"{bfield.nfp} != {wall.nfp}"
         )
     stage_start = time.perf_counter()
+    mesh, degree, poloidal, toroidal = base_fit
     metric_evaluator = build_base_metric(
-        eta_evaluator, topology="toroidal", wall_evaluator=wall, mesh_shape=BASE_MESH_SHAPE,
-        radial_degree=BASE_RADIAL_DEGREE, poloidal_modes=BASE_POLOIDAL_MODES,
-        toroidal_modes=BASE_TOROIDAL_MODES, projection_iterations=BASE_PROJECTIONS,
+        eta_evaluator, topology="toroidal", wall_evaluator=wall, mesh_shape=(mesh,) * 3,
+        radial_degree=degree, poloidal_modes=poloidal,
+        toroidal_modes=toroidal, projection_iterations=BASE_PROJECTIONS,
     )
     print(f"[geometry] Fourier–Zernike base built in {time.perf_counter() - stage_start:.3f} s", flush=True)
     stage_start = time.perf_counter()

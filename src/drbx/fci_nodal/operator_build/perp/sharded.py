@@ -35,7 +35,9 @@ def sample_geometry(options, layout, provider, mesh, memory_budget_bytes):
     if tile < mesh.size:
         raise MemoryError("Perpendicular geometry requires room for one column on each build device")
 
-    @partial(jax.shard_map, mesh=mesh, in_specs=(P(axis), P(axis)), out_specs=P(axis))
+    # Every output column stays on its input shard. JAX 0.6.2 checks the
+    # replicated identity used inside the batched matrix inverse too strictly.
+    @partial(jax.shard_map, mesh=mesh, in_specs=(P(axis), P(axis)), out_specs=P(axis), check_vma=False)
     def nodes(uv, coefficients):
         q = jnp.stack((jnp.repeat(uv[:,0], E), jnp.repeat(uv[:,1], E), jnp.tile(eta,len(uv))), axis=1)
         arg = jnp.asarray(eta)[:, None] * nfp * jnp.arange(1, modes+1)
@@ -104,7 +106,7 @@ def sample_geometry(options, layout, provider, mesh, memory_budget_bytes):
     extra = (-len(wr)) % mesh.size
     points = jax.device_put(np.pad(wr,((0,extra),(0,0)),mode="edge"),split)
 
-    @partial(jax.shard_map, mesh=mesh, in_specs=P(axis), out_specs=P(axis))
+    @partial(jax.shard_map, mesh=mesh, in_specs=P(axis), out_specs=P(axis), check_vma=False)
     def wall(q):
         m = metric.evaluate(q, reject_nonpositive_J=False)
         return jnp.abs(m.J), m.g_contra[:,0]

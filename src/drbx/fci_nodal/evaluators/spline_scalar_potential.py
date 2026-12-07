@@ -264,8 +264,10 @@ class JaxSplinePotential:
             return lax.fori_loop(0, iterations, body, start)
 
         def tangent_solve(linear, rhs):
-            # The residual is pointwise, so its linearization is diagonal.
-            return rhs / linear(jnp.ones_like(rhs))
+            # A pointwise residual has diagonal linearization. Preserve the
+            # local shard variation of rhs when probing its diagonal.
+            probe = jnp.copysign(jnp.ones_like(rhs), rhs)
+            return (rhs * probe) / linear(probe)
 
         return lax.custom_root(residual, lax.stop_gradient(phi_start), solve, tangent_solve)
 

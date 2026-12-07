@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from ._metric_contract import DEFAULT_BASE_FIT, DEFAULT_SPLINE_FIT
 from .options import (
     DEFAULT_POLYGON_TRACE_SUBSTEPS, FIELD_PROFILE_NAMES, WALL_LAW_NAMES,
     validate_face_record_chunk, validate_mms_device,
@@ -44,6 +45,8 @@ class GeometryConfig:
     resolution: tuple[int, int, int]
     polygon_trace_substeps: int = DEFAULT_POLYGON_TRACE_SUBSTEPS
     polygon_trace_batch_size: int | None = None
+    base_fit: tuple[int, int, int, int] = DEFAULT_BASE_FIT
+    spline_fit: tuple[float, int] = DEFAULT_SPLINE_FIT
 
 
 @dataclass(frozen=True)
@@ -134,7 +137,8 @@ def resolve_case_options(config):
         raise ValueError("[geometry] makegrid_currents must list the device coil currents")
     metric = MetricOptions(makegrid_path=geometry.makegrid_path, vessel_path=geometry.vessel_path,
                            makegrid_currents=geometry.makegrid_currents, resolution=geometry.resolution,
-                           field_filter=spec, table_grid=field.table_grid, filter_map=field.filter_map)
+                           field_filter=spec, table_grid=field.table_grid, filter_map=field.filter_map,
+                            base_fit=geometry.base_fit, spline_fit=geometry.spline_fit)
     layout = dict(resolution=run.resolution, symmetry=run.symmetry, field_periods=run.field_periods)
     polygon = PolygonBuildOptions(**layout, rings=geometry.rings, field_filter=spec,
                                   trace_substeps=geometry.polygon_trace_substeps,

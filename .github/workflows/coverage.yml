@@ -60,6 +60,10 @@ jobs:
             tests/test_mms_shifted_torus_EB.py \
             tests/test_multigrid_preconditioner.py \
             tests/test_shifted_torus_EB_blob.py
+      - name: Cold build and MMS on an analytic device
+        run: |
+          uv run pytest -q -m synthetic_case --cov=drbx --cov-branch --cov-append \
+            tests/fci_nodal/test_synthetic_device.py
       - name: Fetch the QA wout and coil JSON from ESSOS
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

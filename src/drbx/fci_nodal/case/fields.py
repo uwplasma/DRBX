@@ -66,7 +66,8 @@ def build_fields(options, identity):
         raise ValueError("Nodal tracing requires a filtered field")
     metric, _, spline_field, nfp = build_metric_evaluator(
         makegrid_path=options.makegrid_path, vessel_path=options.vessel_path,
-        resolution=options.resolution, makegrid_currents=options.makegrid_currents)
+        resolution=options.resolution, makegrid_currents=options.makegrid_currents,
+        base_fit=options.base_fit, spline_fit=options.spline_fit)
     if nfp < 1 or options.resolution[2] % nfp:
         raise ValueError("The metric toroidal resolution must span whole field periods")
     if options.filter_map:

@@ -4,6 +4,7 @@ import hashlib
 import json
 
 from .._hashing import sha256_file
+from .._metric_contract import DEFAULT_BASE_FIT, DEFAULT_SPLINE_FIT
 
 
 def settings(options):
@@ -24,6 +25,10 @@ def settings(options):
         perpendicular=dict(layout_kind=options.perpendicular.layout_kind,
                            period_counts=options.perpendicular.period_counts),
         owners=options.owners, tau=options.runtime.tau, mu=options.runtime.mu)
+    if metric.base_fit != DEFAULT_BASE_FIT:
+        values["metric"]["base_fit"] = metric.base_fit
+    if metric.spline_fit != DEFAULT_SPLINE_FIT:
+        values["metric"]["spline_fit"] = metric.spline_fit
     return json.loads(json.dumps(values))
 
 

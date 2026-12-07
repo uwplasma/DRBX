@@ -68,7 +68,7 @@ def field_workspace_bytes(options, *, checkpoint_bytes=None):
     import math
     from netCDF4 import Dataset
     import numpy as np
-    from .._metric_contract import BASE_MESH_SHAPE, SPLINE_FIT, SPLINE_KNOT_SNAP
+    from .._metric_contract import SPLINE_FIT, SPLINE_KNOT_SNAP
     from ..evaluators._wall import parse_kisslinger
     from ..evaluators.magnetic_field_evaluator import _scalar_int
 
@@ -86,18 +86,19 @@ def field_workspace_bytes(options, *, checkpoint_bytes=None):
         return int(field + 3 * checkpoint_bytes)
 
     wall = parse_kisslinger(options.vessel_path)["RZ"]
-    h, pad = SPLINE_FIT["h"], SPLINE_FIT["pad"]
+    h, nphi = options.spline_fit
+    pad = SPLINE_FIT["pad"]
     # The fit clips this radial box against the field table, which can only shrink it.
     knots_r = math.ceil((np.ptp(wall[..., 0]) + 2 * pad) / h)
     z_half = math.ceil((np.max(np.abs(wall[..., 1])) + pad) / SPLINE_KNOT_SNAP) * SPLINE_KNOT_SNAP
     knots_z = math.ceil(2 * z_half / h)
-    knots = knots_r * knots_z * SPLINE_FIT["nphi"]
+    knots = knots_r * knots_z * nphi
     gauss = knots * SPLINE_FIT["gauss"] ** 3
     # Four residual channels occupy the quadrature grid. Allow the RHS, LSMR
     # state and matvec/rmatvec temporaries to coexist with masks and indices.
     # Evaluation and transfer of a solver result can overlap its next input.
     spline = 8 * (26 * gauss + 16 * knots)
-    base_map = 8 * 96 * math.prod(BASE_MESH_SHAPE)
+    base_map = 8 * 96 * options.base_fit[0] ** 3
     nu, ntheta, _ = options.table_grid
     filter_spec = options.field_filter
     coefficients = 3 * filter_spec.n_coefficients * nu * ntheta
