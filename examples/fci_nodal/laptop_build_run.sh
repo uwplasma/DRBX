@@ -13,4 +13,4 @@ drbx inspect "$DECK"
 drbx build "$DECK" "${SETS[@]}"
 drbx build "$DECK" "${SETS[@]}" --verify-only
 drbx run "$DECK" "${SETS[@]}"
-ls "$CASE"/mms_run/attempt-*/
+ls "$CASE"/mms_run/*/result.json
