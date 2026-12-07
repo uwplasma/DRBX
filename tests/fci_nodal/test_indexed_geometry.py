@@ -193,13 +193,28 @@ def test_reused_midpoints_match_tile_traces_across_waves(devices):
         for plane in (0, 3):
             eta = jax.device_put(np.full(devices, (plane + 1) * kernels.hop), sharding)
             cache = kernels.plane_observations(shared.trace_batches, eta)
+            stored_flags, stored_points = map(np.asarray, cache)
+            stored_flags = stored_flags.ravel()
+            stored_points = stored_points.reshape(-1, stored_points.shape[-1])
             for wave, direct in zip(shared.waves, fallback.waves, strict=True):
                 assert direct[-1] is None
                 active = np.asarray(direct[4]).any(axis=1)
-                expected = kernels.observations(direct[0], eta)[:2]
-                actual = kernels._lookup(wave[-1], *cache)
-                for left, right in zip(actual, expected, strict=True):
-                    np.testing.assert_array_equal(np.asarray(left)[active], np.asarray(right)[active])
+                direct_flags, direct_points, _ = kernels.observations(direct[0], eta)
+                cached_flags, cached_points = kernels._lookup(wave[-1], *cache)
+                ids = np.asarray(wave[-1])
+                np.testing.assert_array_equal(cached_flags, stored_flags[ids])
+                np.testing.assert_array_equal(cached_points, stored_points[ids])
+                np.testing.assert_array_equal(np.asarray(cached_flags)[active], np.asarray(direct_flags)[active])
+                cached_crossings, _ = kernels.crossings(wave[2], cached_flags)
+                direct_crossings, _ = kernels.crossings(direct[2], direct_flags)
+                np.testing.assert_array_equal(np.asarray(cached_crossings)[active], np.asarray(direct_crossings)[active])
+
+                cached = np.asarray(cached_points)[active]
+                retraced = np.asarray(direct_points)[active]
+                unchanged_columns = [0, 1, 6]
+                np.testing.assert_array_equal(cached[..., unchanged_columns], retraced[..., unchanged_columns])
+                # Repacking the same vertices can change the seed norm by a last bit on JAX 0.5.3.
+                np.testing.assert_allclose(cached[..., 2:6], retraced[..., 2:6], rtol=0, atol=1e-15, equal_nan=False)
 
 
 def test_sharded_index_reads_virtual_periods_without_reordering():
