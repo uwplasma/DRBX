@@ -32,6 +32,7 @@ KEYS = ("n_up", "T_t", "T_up", "L_iz")
 
 
 def willett(t):
+    """Return the SD1D/Hermes ionisation rate in m³/s."""
     c = (
         -3.271397e1,
         1.353656e1,

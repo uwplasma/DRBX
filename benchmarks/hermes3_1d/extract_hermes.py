@@ -7,9 +7,17 @@ over the last 10 outputs (steady-state check).
 
 import json
 import sys
+from pathlib import Path
 
 import numpy as np
 from boutdata import collect
+
+if __package__:
+    from .compare import willett
+else:
+    # The benchmark runner uses isolated Python, which omits the script directory.
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from compare import willett
 
 d, out = sys.argv[1:3]
 
@@ -59,22 +67,6 @@ pw = Nn * Tn * 1.602176634e-19 * om  # W m^-3 per normalised energy rate
 
 def vint(f):  # volume integral per upstream m^2, last output
     return float(np.sum(f[-1] * vol))
-
-
-def willett(t):  # SD1D/Hermes `ionisation` rate [m^3/s]
-    c = (
-        -3.271397e1,
-        1.353656e1,
-        -5.739329,
-        1.563155,
-        -2.877056e-1,
-        3.482560e-2,
-        -2.631976e-3,
-        1.119544e-4,
-        -2.039150e-6,
-    )
-    x = np.log(np.maximum(t, 0.025))
-    return np.exp(sum(ci * x**k for k, ci in enumerate(c))) * 1e-6
 
 
 riz = ne * nn * willett(te)  # cell-centre ionisation rate [m^-3 s^-1]
