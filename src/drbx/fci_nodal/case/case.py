@@ -142,9 +142,9 @@ def _execute(name, options, out, inputs, settings):
                     pickle.dump((options, inputs), child.stdin)
                 value = pickle.load(reply)
             except (EOFError, BrokenPipeError):
-                raise RuntimeError(f"{name} worker exited with status {child.wait()}") from None
+                raise ValueError(f"Stage {name} failed with exit status {child.wait()}; its error is above") from None
             if child.wait():
-                raise RuntimeError(f"{name} worker exited with status {child.returncode}")
+                raise ValueError(f"Stage {name} failed with exit status {child.returncode}; its error is above")
     return value
 
 

@@ -26,8 +26,11 @@ def peak_rss():
 
 
 def write_json(path, data):
-    path.write_text(json.dumps(data, indent=2, sort_keys=True, default=str, allow_nan=False) + "\n",
-                    encoding="utf-8")
+    with open(path, "w", encoding="utf-8") as stream:
+        stream.write(json.dumps(data, indent=2, sort_keys=True, default=str, allow_nan=False) + "\n")
+        stream.flush()
+        # Callers rename this file into place; without fsync a crash can publish it empty.
+        os.fsync(stream.fileno())
 
 
 # Listing and hashing a product tree wait on the file system for each file, so both are spread over threads.
