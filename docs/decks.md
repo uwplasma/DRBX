@@ -27,7 +27,7 @@ print(out["results"], out["paths"])
 
 ## Example decks
 
-Most example decks run in under a minute. Reduced-model decks use `drbx run` and write to the deck's `[output] directory`. The test suite exercises those decks. The nodal example uses `drbx build` with separate device inputs before `drbx run`.
+Most example decks run in under a minute. Reduced-model decks use `drbx run` and write to the deck's `[output] directory`. The test suite exercises those decks. The nodal examples use `drbx build` with separate device inputs before `drbx run`.
 
 | Deck | Case | Time | What you get |
 | --- | --- | --- | --- |
@@ -42,6 +42,7 @@ Most example decks run in under a minute. Reduced-model decks use `drbx run` and
 | [`fci_differentiable.toml`](../examples/inputs/fci_differentiable.toml) | Autodiff versus finite difference through an FCI rollout | 12 s | gradient and finite difference agree to about 1e-10 |
 | [`restartable_diffusion.toml`](../examples/inputs/restartable_diffusion.toml) | Restart (BOUT-style deck) | 5 s | summary, arrays and a restart file; `--restart-in` continues it |
 | [`fci_nodal_mms.toml`](../examples/inputs/fci_nodal_mms.toml) | N16 HSX manufactured solution | Separate case build | `case.nc`, final nodal state and optional static RHS |
+| [`fci_nodal_movie_case.toml`](../examples/inputs/fci_nodal_movie_case.toml) | N32 HSX density-blob movie | Separate case build and GPU rollout | Case and wall data for the movie data generator |
 
 The Hasegawa-Wakatani deck in full:
 
