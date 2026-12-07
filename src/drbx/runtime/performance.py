@@ -59,30 +59,36 @@ def configure_jax_runtime(
     if resolved_host_device_count is not None:
         os.environ["DRBX_HOST_DEVICE_COUNT"] = str(resolved_host_device_count)
         _configure_host_device_count_xla_flags(resolved_host_device_count)
-    if os.environ.get("DRBX_DISABLE_COMPILATION_CACHE", "").strip().lower() in {"1", "true", "yes", "on"}:
-        cache_dir = None
-    else:
-        cache_dir = _compilation_cache_dir()
-        cache_dir.mkdir(parents=True, exist_ok=True)
 
     import jax
-    jax.config.update("jax_enable_x64", resolved_precision == "float64")
-    if cache_dir is not None:
-        from jax.experimental.compilation_cache import compilation_cache as compilation_cache
 
-        jax.config.update("jax_enable_compilation_cache", True)
-        jax.config.update("jax_compilation_cache_dir", str(cache_dir))
-        if "DRBX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS" in os.environ:
-            min_compile_time = float(os.environ["DRBX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS"])
-        else:
-            min_compile_time = 0.0
-        if "DRBX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES" in os.environ:
-            min_entry_size = int(os.environ["DRBX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES"])
-        else:
-            min_entry_size = 0
-        jax.config.update("jax_persistent_cache_min_compile_time_secs", min_compile_time)
-        jax.config.update("jax_persistent_cache_min_entry_size_bytes", min_entry_size)
-        compilation_cache.set_cache_dir(str(cache_dir))
+    jax.config.update("jax_enable_x64", resolved_precision == "float64")
+    drbx_opt_out = os.environ.get("DRBX_DISABLE_COMPILATION_CACHE", "").strip().lower()
+    jax_cache_flag = os.environ.get("JAX_ENABLE_COMPILATION_CACHE", "").lower()
+    if (
+        drbx_opt_out in {"1", "true", "yes", "on"}
+        or jax_cache_flag in {"0", "false", "f", "no", "n", "off"}
+    ):
+        jax.config.update("jax_enable_compilation_cache", False)
+        return None
+
+    from jax.experimental.compilation_cache import compilation_cache as compilation_cache
+
+    cache_dir = _compilation_cache_dir()
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    jax.config.update("jax_enable_compilation_cache", True)
+    jax.config.update("jax_compilation_cache_dir", str(cache_dir))
+    if "DRBX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS" in os.environ:
+        min_compile_time = float(os.environ["DRBX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS"])
+    else:
+        min_compile_time = 0.0
+    if "DRBX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES" in os.environ:
+        min_entry_size = int(os.environ["DRBX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES"])
+    else:
+        min_entry_size = 0
+    jax.config.update("jax_persistent_cache_min_compile_time_secs", min_compile_time)
+    jax.config.update("jax_persistent_cache_min_entry_size_bytes", min_entry_size)
+    compilation_cache.set_cache_dir(str(cache_dir))
     return cache_dir
 
 

@@ -209,7 +209,8 @@ By default DRBX runs float64 on JAX's default device, with a persistent compilat
 | `DRBX_HOST_DEVICE_COUNT=N` | not set: one CPU device, XLA threads | Running a device-parallel transform; set it before importing `drbx` or `jax` |
 | `DRBX_PRECISION` | `float64` | You have checked that `float32` keeps the accuracy you need |
 | `XLA_PYTHON_CLIENT_PREALLOCATE=false` | JAX preallocates most GPU memory | Several processes share one GPU |
-| `DRBX_CACHE_DIR`, `DRBX_DISABLE_COMPILATION_CACHE=1` | cache on | The cache filesystem is slow or small |
+| `DRBX_CACHE_DIR` | per-Python cache directory | Store the cache on a different filesystem |
+| `DRBX_DISABLE_COMPILATION_CACHE=1` or `JAX_ENABLE_COMPILATION_CACHE=false` | cache on | Disable disk caching, including when a cache directory is already configured |
 
 ### Parallelization Model
 
