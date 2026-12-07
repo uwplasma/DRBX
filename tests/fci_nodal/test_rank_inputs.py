@@ -1,7 +1,7 @@
 """Compact storage reconstructs sparse routes for the owners on this process."""
 from types import SimpleNamespace
 import jax
-from jax.sharding import Mesh
+from jax.sharding import Mesh, PartitionSpec
 import numpy as np
 import pytest
 from scipy import sparse
@@ -15,6 +15,7 @@ from drbx.fci_nodal.operators.parallel.case_sparse import (
     finish_matrix, load_matrix, path, read_csr, read_stencils, write_matrix, write_matrix_windows, write_stencils,
 )
 from drbx.fci_nodal.operators.parallel.owner_products import LocalLayout
+from tests.fci_nodal.support.backend import enable_x64
 
 
 @pytest.mark.parametrize("parts",[1,2])
@@ -198,7 +199,7 @@ def test_dirichlet_stiffness_and_wall_load_use_perpendicular_mass(tmp_path,new_w
     with CaseWriter(filename) as writer:
         patterns = {}
         write_matrix(writer,"parallel/nodal/stiffness",[o["K_N"] for o in owners],cuts,patterns=patterns)
-        with jax.enable_x64():
+        with enable_x64():
             _write_dirichlet(writer,owners,cuts,2,patterns,BuildBudget(256<<20),0)
     coef = wall[:,6]*ratio/wall[:,8]
     with CaseReader(filename) as reader:
@@ -249,7 +250,7 @@ def test_stencil_codes_preserve_first_occurrence_across_shards_and_hash_collisio
         codes = arrays.arrays[path(0, "parallel/faces/L/stencil")][2]
         assert len(codes) == 2 and all(isinstance(x, jax.Array) for x in codes)
         assert tuple(x.device for x in codes) == tuple(mesh.devices.flat[k % devices] for k in range(2))
-        samples = jax.device_put(np.asarray([3, 4, 4, 6], np.int32), jax.sharding.NamedSharding(mesh, jax.P("work")))
+        samples = jax.device_put(np.asarray([3, 4, 4, 6], np.int32), jax.sharding.NamedSharding(mesh, PartitionSpec("work")))
         write_ids(arrays, "samples", samples)
         write_ids(arrays, "ordered", range(17, 29))
         filename = tmp_path / "stencils.nc"

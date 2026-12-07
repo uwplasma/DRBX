@@ -27,6 +27,17 @@ def _reference_rows(shared, ids, products, reach):
     return result
 
 
+def _without_repeated_vertices(vertices):
+    # A clipped vertex on an edge can appear twice without changing the polygon.
+    distinct = []
+    for vertex in vertices:
+        if not distinct or not np.allclose(vertex, distinct[-1], rtol=0., atol=1e-13):
+            distinct.append(vertex)
+    if len(distinct) > 1 and np.allclose(distinct[0], distinct[-1], rtol=0., atol=1e-13):
+        distinct.pop()
+    return np.asarray(distinct)
+
+
 def test_polygon_mesh_keeps_triangle_moments_and_overlap_order():
     options = PolygonBuildOptions(resolution=16)
     shared = polygon.bind(options, None)
@@ -44,8 +55,11 @@ def test_polygon_mesh_keeps_triangle_moments_and_overlap_order():
         refs = _reference_rows(shared, ids, products, c) if c != 3 else []
         for row, expected in zip(rows, refs, strict=True):
             assert row[:2] == expected[:2]
-            for v, ref in zip(row[2:], expected[2:], strict=True):
+            for v, ref in zip(row[2:-1], expected[2:-1], strict=True):
                 np.testing.assert_allclose(v, ref, rtol=1e-12, atol=1e-13)
+            np.testing.assert_allclose(_without_repeated_vertices(row[-1]),
+                                       _without_repeated_vertices(expected[-1]),
+                                       rtol=1e-12, atol=1e-13)
 
 
 def test_source_moment_keeps_original_outer_ring_cutoff():

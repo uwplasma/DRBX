@@ -11,6 +11,7 @@ from drbx.fci_nodal.geometry_build.indexed import IndexedGeometry, RowBlocks
 from drbx.fci_nodal.operator_build.parallel import ParallelBuildOptions, memory
 from drbx.fci_nodal.operator_build.parallel.assemble_joint import PeriodicPolygonFaces
 from drbx.fci_nodal.operator_build.parallel.weights import build_fit_table
+from tests.fci_nodal.support.backend import enable_x64
 
 
 def _geometry(layout, mesh, symmetry):
@@ -60,7 +61,7 @@ def test_selected_records_follow_canonical_order_across_owners(symmetry, constra
 
     options = ParallelBuildOptions(resolution=16, eta_planes=4, field_periods=2, symmetry=symmetry)
     layout = memory.Layout.from_options(options)
-    with jax.enable_x64(), build_mesh(min(2, len(jax.local_devices()))) as mesh:
+    with enable_x64(), build_mesh(min(2, len(jax.local_devices()))) as mesh:
         geometry = _geometry(layout, mesh, symmetry)
         used, wall_keys, routed, _ = memory._routes(geometry, layout)
         table = build_fit_table(layout, used, wall_keys, options)
@@ -113,7 +114,7 @@ def test_matrix_and_records_share_only_one_packed_interface(monkeypatch, decline
     monkeypatch.setattr(face_bank, '_pack', pack)
     options = ParallelBuildOptions(resolution=16, eta_planes=4, field_periods=2, symmetry='nfp')
     layout = memory.Layout.from_options(options)
-    with jax.enable_x64(), build_mesh(min(2, len(jax.local_devices()))) as mesh:
+    with enable_x64(), build_mesh(min(2, len(jax.local_devices()))) as mesh:
         geometry = _geometry(layout, mesh, 'nfp')
         used, wall_keys, routes, _ = memory._routes(geometry, layout)
         table = build_fit_table(layout, used, wall_keys, options)

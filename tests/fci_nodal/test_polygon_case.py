@@ -6,6 +6,8 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
+from tests.fci_nodal.support.backend import enable_x64
+
 
 def _stub_trace(evaluator, seeds, delta, *, steps, mesh=None):
     evaluator.beta_min = min(evaluator.beta_min, float(seeds[:, 0].min()))
@@ -202,14 +204,13 @@ def test_polygon_bisection_option_reaches_geometry(runtime_module):
 
 def test_geometry_field_refuses_incompatible_table(runtime_module):
     from dataclasses import replace
-    import jax
 
     geometry = runtime_module('geometry_build')
     spec = runtime_module('evaluators.eta_filtered_field').EtaFilterSpec()
     options = geometry.GeometryOptions(field_filter=spec)
     inputs = dict(evaluator=SimpleNamespace(filter_spec=spec),
                   polygon_faces=np.empty((0, 11)), polygon_wall=np.empty((0, 10)))
-    with jax.enable_x64():
+    with enable_x64():
         with pytest.raises(ValueError, match='configured filtered field'):
             geometry.build_indexed_geometry(replace(options, field_filter=replace(spec, max_harmonic_per_period=2)), **inputs)
         with pytest.raises(ValueError, match='field-period counts differ'):

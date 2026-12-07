@@ -11,10 +11,11 @@ from drbx.fci_nodal.evaluators.eta_filtered_field import EtaFilterSpec
 from drbx.fci_nodal.geometry_build.face_bank import InterfaceFaces,interface_view,with_interface
 from drbx.fci_nodal.geometry_build.indexed import IndexedGeometry,RowBlocks
 from drbx.fci_nodal.operator_build.parallel.assemble_joint import PeriodicPolygonFaces
+from tests.fci_nodal.support.backend import enable_x64
 
 @pytest.fixture(autouse=True)
 def _build_precision():
-    with jax.enable_x64():
+    with enable_x64():
         yield
 
 def fixture(mesh,periodic):

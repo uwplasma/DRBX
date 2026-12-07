@@ -6,6 +6,7 @@ from drbx.fci_nodal.evaluators.eta_filtered_field import EtaFilterSpec
 from drbx.fci_nodal.geometry_build.indexed import IndexedGeometry
 from drbx.fci_nodal.geometry_build.indexed_kernels import quadrature_values
 from drbx.fci_nodal.geometry_build.options import GeometryOptions
+from tests.fci_nodal.support.backend import enable_x64
 
 
 @pytest.mark.parametrize("symmetry,nfp", [("nfp", 2), ("none", 2)])
@@ -42,7 +43,6 @@ def test_canonical_geometry_reads_preserve_caller_order(symmetry, nfp):
 
 
 def test_metric_face_quadrature_preserves_area_and_field_projection():
-    import jax
     records = np.zeros((2, 10))
     records[:, -1] = [3., 2.]
     records[:, 2:4] = [[0, .5], [-.75, 0]]
@@ -50,7 +50,7 @@ def test_metric_face_quadrature_preserves_area_and_field_projection():
         A = np.broadcast_to(np.diag([2., 3., 4.]), (len(q), 3, 3))
         B = np.broadcast_to([1., 0., -2.], (len(q), 3))
         return q, A, B, np.full(len(q), 4.)
-    with jax.enable_x64():
+    with enable_x64():
         q, mu, valid = quadrature_values(records, np.ones(2, bool), .75, field)
     assert np.all(valid)
     np.testing.assert_allclose(q, [[.5, np.pi/2, .75], [.75, np.pi, .75]])
@@ -71,7 +71,7 @@ def test_indexed_quadrature_is_identical_when_neighbor_tiles_have_more_faces():
     rng = np.random.default_rng(177)
     rows = rng.uniform(.1, .6, size=(101, 10))
     context = SimpleNamespace(evaluator=SimpleNamespace(fn=evaluate))
-    with jax.enable_x64():
+    with enable_x64():
         inputs = (jnp.asarray(rows), jnp.arange(len(rows)), jnp.ones(len(rows), bool),
                   jnp.asarray(rows[:, -1]), .71)
         kernel = jax.jit(lambda size, *args: IndexedKernels._quadrature(context, size, *args),
@@ -92,7 +92,7 @@ def test_tile_query_counts_overflow_and_keeps_canonical_ids():
     corners = centers - .12, centers + .12
     lows = np.array([[-1., -1.], [-.25, -.25], [2., 2.], corners[1][11]])
     highs = np.array([[1., 1.], [.25, .25], [3., 3.], corners[1][11]])
-    with jax.enable_x64():
+    with enable_x64():
         index = TileCandidates(*corners)
         for capacity in (2, 120):
             ids, counts = jax.jit(jax.vmap(lambda a, b: index.query(a, b, capacity)))(
@@ -106,7 +106,6 @@ def test_tile_query_counts_overflow_and_keeps_canonical_ids():
 
 @pytest.mark.parametrize("steps", [3, 4])
 def test_compact_midpoint_matches_dense_hit_and_hermite_sample(steps):
-    import jax
     import jax.numpy as jnp
     from types import SimpleNamespace
     from drbx.fci_nodal.geometry_build.compiled_fieldline_tracer import _make
@@ -115,7 +114,7 @@ def test_compact_midpoint_matches_dense_hit_and_hermite_sample(steps):
         B = jnp.broadcast_to(jnp.array([.5, .1, 1.]), q.shape)
         return q, jnp.broadcast_to(jnp.eye(3), (len(q), 3, 3)), B, jnp.linalg.norm(B, axis=1)
 
-    with jax.enable_x64():
+    with enable_x64():
         ev = SimpleNamespace(_evaluate=field)
         seeds = jnp.array([[.3, .4, 6.2], [.99, .8, 6.2], [.94, .3, 0.]])
         delta = jnp.array([-.2, .2, .2])
@@ -138,7 +137,6 @@ def test_compact_midpoint_matches_dense_hit_and_hermite_sample(steps):
 
 
 def test_midpoint_only_checks_the_interval_it_traces():
-    import jax
     import jax.numpy as jnp
     from types import SimpleNamespace
     from drbx.fci_nodal.geometry_build.compiled_fieldline_tracer import _make
@@ -148,7 +146,7 @@ def test_midpoint_only_checks_the_interval_it_traces():
         B = jnp.broadcast_to(jnp.array([0., .1, 1.]), q.shape)
         return position, jnp.broadcast_to(jnp.eye(3), (len(q), 3, 3)), B, jnp.linalg.norm(B, axis=1)
 
-    with jax.enable_x64():
+    with enable_x64():
         ev = SimpleNamespace(_evaluate=field)
         full = _make(ev, 4, midpoint=True)
         short = _make(ev, 4, midpoint=True, stop_at_midpoint=True)
@@ -184,7 +182,7 @@ def test_reused_midpoints_match_tile_traces_across_waves(devices):
     square = np.array([[-1., -1.], [1., -1.], [1., 1.], [-1., 1.]])
     tiles = [square], np.array([0]), square.min(0)[None], square.max(0)[None]
     view = SimpleNamespace(_evaluate=field, beta_min=np.inf, beta_max=-np.inf)
-    with jax.enable_x64(), build_mesh(devices) as mesh:
+    with enable_x64(), build_mesh(devices) as mesh:
         shared = topology(xy, triangles, mesh, 1)
         fallback = topology(xy, triangles, mesh, 1, cache_budget=0)
         assert not fallback.trace_batches and fallback.cache_bytes == 0
@@ -215,7 +213,7 @@ def test_sharded_index_reads_virtual_periods_without_reordering():
                               field_filter=EtaFilterSpec(nfp=2))
     source = [np.ones((2, 11)), np.ones((3, 11))]
     context = SimpleNamespace(copies=2, period_angle=np.pi, gu=SimpleNamespace(P=10), N=4, NP=2)
-    with jax.enable_x64(), build_mesh(d):
+    with enable_x64(), build_mesh(d):
         poly = PeriodicPolygonFaces([jax.device_put(np.arange(22.).reshape(2, 11))], context)
         index = IndexedGeometry(options, 10, poly, np.empty((0, 10)), source)
         assert index.face_period_planes == 2

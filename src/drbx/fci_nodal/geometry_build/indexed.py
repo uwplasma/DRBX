@@ -6,6 +6,7 @@ from dataclasses import asdict
 
 import jax
 import jax.numpy as jnp
+from jax.sharding import PartitionSpec
 import numpy as np
 
 from ..build_mesh import current_mesh
@@ -259,7 +260,7 @@ class IndexedGeometry:
         ids = self._ids(name, ids)
         if self.mesh is None:
             return self._take_on_device(name, ids, None, columns)
-        sharding = jax.sharding.NamedSharding(self.mesh, jax.P(self.mesh.axis_names[0]))
+        sharding = jax.sharding.NamedSharding(self.mesh, PartitionSpec(self.mesh.axis_names[0]))
         if len(ids) % self.mesh.size:
             pad = self.mesh.size - len(ids) % self.mesh.size
             ids = np.pad(ids, (0, pad), mode="edge")

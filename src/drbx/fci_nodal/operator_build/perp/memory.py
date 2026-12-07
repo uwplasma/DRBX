@@ -1,6 +1,7 @@
 """Build SBP metric slabs and periodic face coefficients on the build owner."""
 import jax
 import jax.numpy as jnp
+from jax.sharding import PartitionSpec
 
 import numpy as np
 
@@ -127,7 +128,7 @@ class PerpendicularGeometry:
             blocks.append(pieces[0] if len(pieces) == 1 else jnp.concatenate(pieces))
         if len(blocks) == 1:
             return blocks[0]
-        partition = jax.sharding.NamedSharding(mesh, jax.P(mesh.axis_names[0]))
+        partition = jax.sharding.NamedSharding(mesh, PartitionSpec(mesh.axis_names[0]))
         return jax.make_array_from_single_device_arrays((len(planes), *sample.shape[1:]), partition, blocks)
 
     def read_owner_sbp(self, owner, *, edges):

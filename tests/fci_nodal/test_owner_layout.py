@@ -23,6 +23,7 @@ from drbx.fci_nodal.operators.nodal.sbp_laplacian_assembly import global_assembl
 from drbx.fci_nodal.operators.perp.sbp_owner import SlabLayout, exchange_owner_halo
 from drbx.fci_nodal.operators.parallel.owner_products import LocalLayout
 from drbx.fci_nodal.operators.parallel.owner_routes import owner_array
+from tests.fci_nodal.support.backend import enable_x64
 
 
 def cpu_mesh(parts):
@@ -172,7 +173,7 @@ def test_sharded_wall_energy_matches_the_periodic_neumann_action():
     jac = rng.uniform(1, 2, (e, p))
     ginv = np.broadcast_to(np.array([1., 0., 0.]), (e, p, 3))
     metric = LaplacianMetric(tensor, jac, ginv)
-    with jax.enable_x64(), build_mesh(min(2, len(jax.local_devices()))) as mesh:
+    with enable_x64(), build_mesh(min(2, len(jax.local_devices()))) as mesh:
         plan = build_laplacian_plan(layout, metric)
         reference = LaplacianAssembly(plan).matrix("neumann")[:p]
         a = np.arange(-F_HALO, 1 + F_HALO) % e

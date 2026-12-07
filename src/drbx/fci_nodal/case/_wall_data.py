@@ -83,6 +83,7 @@ def _wall_maps(p, owner, layout, budget, retained):
 def _wall_rows(p, owner, layout, magnetic, metric, budget, retained):
     import jax
     import jax.numpy as jnp
+    from jax.sharding import PartitionSpec
 
     from ..build_mesh import current_mesh
     from ..operators.nodal.sbp_operators import radial_block
@@ -103,7 +104,8 @@ def _wall_rows(p, owner, layout, magnetic, metric, budget, retained):
     ref = p.read(owner, leaves=("wall_J", "wall_ginv_u"))
     nsites = (b-a)*N
     mesh = current_mesh()
-    spec = jax.sharding.NamedSharding(mesh, jax.P(mesh.axis_names[0])) if mesh is not None else None
+    spec = PartitionSpec(mesh.axis_names[0]) if mesh is not None else None
+    sharding = jax.sharding.NamedSharding(mesh, spec) if mesh is not None else None
     weight = np.asarray(layout.wxy)[nodes]
     wm = np.array([2., 1.5, 1.5])
     A = np.array([[4, 2, 2], [8/3, 14/3, 4/3], [8/3, 4/3, -2.]])
@@ -120,7 +122,7 @@ def _wall_rows(p, owner, layout, magnetic, metric, budget, retained):
         pad = -nsites % mesh.size
         if pad:
             values = jnp.concatenate((values, jnp.broadcast_to(values[-1], (pad, *values.shape[1:]))))
-        return jax.device_put(values, spec)
+        return jax.device_put(values, sharding)
 
     def evaluate(h, jac, B, Ku, bu, wall_j, g_uu, w):
         root = jnp.sqrt(g_uu)
@@ -141,7 +143,7 @@ def _wall_rows(p, owner, layout, magnetic, metric, budget, retained):
               ref["wall_J"].ravel(), ref["wall_ginv_u"][..., 0].ravel(),
               np.broadcast_to(weight, (b-a, *weight.shape)).reshape(nsites, nradial))
     fn = evaluate if mesh is None else jax.shard_map(evaluate, mesh=mesh,
-            in_specs=jax.P(mesh.axis_names[0]), out_specs=jax.P(mesh.axis_names[0]), check_vma=False)
+            in_specs=spec, out_specs=spec, check_vma=False)
     rows = {key: value[:nsites] for key, value in jax.jit(fn)(*(place(x) for x in inputs)).items()}
     if not all(bool(jnp.isfinite(value).all()) for value in rows.values()):
         raise ValueError("Nonfinite wall operator input or measure")
