@@ -39,7 +39,8 @@ def _coerce(hint: Any, value: object, label: str, base_dir: Path) -> object:
     origin = typing.get_origin(hint)
     if origin in (typing.Union, types.UnionType):
         options = [a for a in typing.get_args(hint) if a is not type(None)]
-        return _coerce(Path if Path in options else options[0], value, label, base_dir)
+        selected = Path if Path in options else next((option for option in options if type(value) is option), options[0])
+        return _coerce(selected, value, label, base_dir)
     if dataclasses.is_dataclass(hint):
         if not isinstance(value, dict):
             raise ValueError(f"{label} must be a table")

@@ -330,3 +330,35 @@ def test_limiter_exchange_routes_respect_memory_budget(monkeypatch, limit, direc
     assert path(0, "limiter/entries") in arrays.arrays
     assert (path(0, "limiter/forward/slots") in arrays.arrays) == (direction == "reverse")
     assert path(1, "limiter/reverse/slots") not in arrays.arrays
+
+
+def test_mms_reference_loads_original_wall_observations(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from drbx.fci_nodal.case import reference
+    from drbx.fci_nodal.operators.parallel.case_sparse import path, write_ids
+
+    settings = {"layout": "test"}
+    sources = {"vessel": "test vessel", "makegrid": "test field"}
+    options = SimpleNamespace(metric=object(), perpendicular=object(), memory_budget_bytes=None)
+    metadata = dict(resolution=16, eta_planes=16, owner_plane_offsets=[0, 8, 16],
+                    scientific_settings=settings, sources=sources, fitted_field_sha256="test fit")
+    ids = np.array([2, 3, 5])
+    observations = np.arange(12, dtype=np.float64).reshape(3, 4)
+    with CaseWriter(tmp_path / "case.nc", metadata) as writer:
+        write_ids(writer, path(1, "layout/hit_ids"), ids)
+        writer.write(path(1, "parallel/wall_hits/mms_coordinates"), observations)
+    fields = SimpleNamespace(evaluator=object(), provider=object())
+    monkeypatch.setattr(reference, "settings", lambda _: settings)
+    monkeypatch.setattr(reference, "source_hashes", lambda _: sources)
+    monkeypatch.setattr(reference, "field_identity", lambda *_: "test field")
+    monkeypatch.setattr(reference, "available_budget", lambda _: 2**30)
+    monkeypatch.setattr(reference, "checkpoint_fields", lambda *_args, **_kwargs: fields)
+    monkeypatch.setattr(reference, "build_polygon", lambda **_: pytest.fail("Ray replay should be skipped"))
+
+    evaluator, _, slabs, read_hits = reference.mms_reference(options, tmp_path, (1,))
+    assert evaluator is fields.evaluator
+    assert slabs.owners == (1,)
+    actual_ids, actual_observations = read_hits(1)
+    np.testing.assert_array_equal(actual_ids, ids)
+    np.testing.assert_array_equal(actual_observations, observations)

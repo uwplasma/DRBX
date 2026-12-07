@@ -17,7 +17,7 @@ def _parallel_geometry(evaluator, nodes, hits):
     return dict(b=b,c=magnetic["along_db"]-along[:,None]*b,along_logmag=along,hit_b=hit_b)
 
 
-def prepare_case_rows(resolution, reference, *, wall_law, field_profile, chi, diffusion):
+def prepare_case_rows(resolution, reference, *, wall_law, field_profile, chi, diffusion, log=print):
     import jax
     from types import SimpleNamespace
     from .cache import place_mms_rows
@@ -25,8 +25,11 @@ def prepare_case_rows(resolution, reference, *, wall_law, field_profile, chi, di
     from ..drb.owner_route_store import addressable
 
     local = addressable(resolution.q.mesh)
-    evaluator, flow, perp, read_hits = reference(tuple(owner for owner,_ in local))
-    coeff, modes = flow_inputs(flow)
+    cpu = jax.local_devices(backend="cpu")[0]
+    with jax.default_device(cpu):
+        log("MMS loading the manufactured reference on CPU", flush=True)
+        evaluator, flow, perp, read_hits = reference(tuple(owner for owner,_ in local))
+        coeff, modes = flow_inputs(flow)
     leaves = ("points","wall_points","h","jac","K","B","A","divA","wall_A_row","wall_J","wall_ginv_u")
     rows, launches = {}, {}
     for owner, device in local:
@@ -35,10 +38,13 @@ def prepare_case_rows(resolution, reference, *, wall_law, field_profile, chi, di
         if not np.array_equal(ids,expected[expected>=0]):
             raise ValueError("Manufactured hit ordinals differ from case")
         hit = wall[:,1:4]
-        ref = SimpleNamespace(**perp.read(owner,leaves=leaves))
         launches[owner] = wall[:,0].astype(np.int64)
-        with jax.default_device(device):
+        log(f"MMS owner {owner}: sampling reference geometry on CPU", flush=True)
+        with jax.default_device(cpu):
+            ref = SimpleNamespace(**perp.read(owner,leaves=leaves))
             geometry = _parallel_geometry(evaluator,ref.points.reshape(-1,3),hit)
+        log(f"MMS owner {owner}: preparing fields on {device.platform}", flush=True)
+        with jax.default_device(device):
             data = _manufactured_field_rows(ref,hit,geometry,-geometry["along_logmag"],
                 jax.device_put(coeff,device),modes,jax.device_put(chi,device),jax.device_put(diffusion,device),
                 wall_law=wall_law,field_profile=field_profile,c_j=C_J)

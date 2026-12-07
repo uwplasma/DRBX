@@ -56,7 +56,7 @@ def _write_rows(out, resolution, arrays, *, name):
             np.savez(root/"static_rhs.npz", **rows)
 
 
-def _first_gpu(jax):
+def _gpus(jax, owners):
     message = ("No GPU is visible to JAX. Select a visible GPU and use a GPU build "
                "matching the installed JAX version.")
     try:
@@ -65,7 +65,9 @@ def _first_gpu(jax):
         raise ValueError(message) from error
     if not devices:
         raise ValueError(message)
-    return devices[0]
+    if len(devices) < owners:
+        raise ValueError(f"{owners} owner(s) need {owners} visible GPU(s); JAX sees {len(devices)}")
+    return devices[:owners]
 
 
 def run(options, out, inputs, *, rank=None):
@@ -78,7 +80,8 @@ def run(options, out, inputs, *, rank=None):
     import jax.numpy as jnp
     import numpy as np
 
-    devices = (_first_gpu(jax),) if options.get("device") == "gpu" else None
+    platform = options.get("device", "cpu")
+    devices = _gpus(jax, options["runtime"].owner_count) if platform == "gpu" and rank is None else None
 
     from .storage import CaseReader
     from ..drb import Switches
@@ -90,6 +93,9 @@ def run(options, out, inputs, *, rank=None):
     from ..mms.restart import CHECKPOINT_DIR, Checkpoint, Paused
 
     runtime = options["runtime"]
+    log = print if rank is None or rank["owner"] == 0 else lambda *args, **kwargs: None
+    solve = {key: options[key] for key in ("ampere_rtol", "ampere_preconditioner") if key in options}
+    preconditioner = solve.get("ampere_preconditioner", "plane")
     with CaseReader(inputs["case"]) as reader:
         expected_id = rank["case_id"] if rank is not None else inputs.get("case_id")
         if expected_id is not None and expected_id != reader.case_id:
@@ -101,17 +107,22 @@ def run(options, out, inputs, *, rank=None):
         if first:
             runtime.check_first_milestone(n)
         if rank is not None:
-            devices = sorted(jax.devices("cpu"),key=lambda d:(d.process_index,d.id))
+            devices = sorted(jax.devices(platform),key=lambda d:(d.process_index,d.id))
             if ([d.process_index for d in devices]!=list(range(parts))
                     or jax.process_index()!=rank["owner"] or jax.local_device_count()!=1):
-                raise ValueError("Expected one CPU device per owner in global rank order")
-        resolution = load_case_resolution(reader,runtime,devices=devices,mms=True)
+                raise ValueError(f"Expected one {platform} device per owner in global rank order")
+        log(f"MMS N={n}, {parts} owner(s), {platform}, Ampère {preconditioner}: load operators", flush=True)
+        resolution = load_case_resolution(
+            reader, runtime, devices=devices, mms=True, ampere_preconditioner=preconditioner,
+        )
+    log("MMS operators ready", flush=True)
     max_steps = options.get("max_steps")
     if max_steps is not None and max_steps<0:
         raise ValueError("max_steps must be nonnegative")
     wall_law = options["wall_law"]
+    log("MMS prepare manufactured data", flush=True)
     data, launches = prepare_case_rows(resolution,inputs["mms_reference"],wall_law=wall_law,
-        field_profile=options["field_profile"],chi=CHI,diffusion=D)
+        field_profile=options["field_profile"],chi=CHI,diffusion=D,log=log)
     if rank is not None:
         from ..drb.rank_runtime import verify_replicas
         verify_replicas(resolution.q.mesh,(resolution.plan,resolution.q.arrays(),data),
@@ -119,35 +130,53 @@ def run(options, out, inputs, *, rank=None):
     stage = owner_stage(resolution,data,wall_law=wall_law)
     switches = Switches(em="on",wall=wall_law,limiter="afc")
     chunk = options.get("face_record_chunk")
-    optimistic = options.get("device") == "gpu"
+    # Optimistic roots on every device: 20 % of the CPU RHS at resolution 32, bracketed recovery when a root fails.
     raw,force,project = owner_actions(
-        resolution, switches=switches, face_record_chunk=chunk, optimistic_recovery=optimistic,
+        resolution, switches=switches, face_record_chunk=chunk, optimistic_recovery=True, **solve,
     )
     recoveries = 0
-    if optimistic:
-        @cache
-        def full_actions():
-            return owner_actions(resolution, switches=switches, face_record_chunk=chunk)
 
-        def recover(index, *args):
-            nonlocal recoveries
-            recoveries += 1
-            return full_actions()[index](*args)
+    @cache
+    def full_actions():
+        return owner_actions(resolution, switches=switches, face_record_chunk=chunk, **solve)
 
-        raw = _with_root_recovery(raw, lambda *args: recover(0, *args))
-        force = _with_root_recovery(force, lambda *args: recover(1, *args))
+    def recover(index, *args):
+        nonlocal recoveries
+        recoveries += 1
+        return full_actions()[index](*args)
+
+    raw = _with_root_recovery(raw, lambda *args: recover(0, *args))
+    force = _with_root_recovery(force, lambda *args: recover(1, *args))
     outputs = out/"owners"
     outputs.mkdir(exist_ok=True)
     stats = {"stages":[]}
     if options.get("capture_static_rhs"):
+        log("MMS compile and evaluate static RHS", flush=True)
         manufactured = stage(TARGET_TIMES[0])
         r,r_aux = jax.block_until_ready(raw(manufactured.exact,manufactured.wall))
         f,f_aux = jax.block_until_ready(force(manufactured.exact,manufactured))
         stats.update(static=_solver_scalars(r_aux), static_forced=_solver_scalars(f_aux))
         _write_rows(outputs,resolution,dict(rhs=r,rhs_manufactured=f),name="rhs")
+        log("MMS static RHS ready", flush=True)
+
+    first_rhs = None
+    warm_rhs_seconds = 0.
+    warm_rhs_count = rhs_stage = 0
 
     def rhs(u,m):
+        nonlocal first_rhs, rhs_stage, warm_rhs_seconds, warm_rhs_count
+        rhs_stage += 1
+        action = "compile and evaluate" if first_rhs is None else "evaluate"
+        log(f"MMS step {steps + 1}, stage {rhs_stage}/3: {action} RHS", flush=True)
+        started_rhs = perf_counter()
         result, aux = jax.block_until_ready(force(u,m))
+        seconds = perf_counter() - started_rhs
+        if first_rhs is None:
+            first_rhs = seconds
+            log(f"MMS first stage RHS ready in {seconds:.3f} s", flush=True)
+        else:
+            warm_rhs_seconds += seconds
+            warm_rhs_count += 1
         return result, _solver_scalars(aux)
 
     check = jax.jit(lambda u: jnp.all(jnp.isfinite(u)) & jnp.all(u[:,:3]>0))
@@ -155,6 +184,7 @@ def run(options, out, inputs, *, rank=None):
         if not bool(_local(check(u))):
             raise ArithmeticError("Nonfinite or nonpositive owner MMS state")
 
+    log("MMS compile timestep bound and prepare initial stage", flush=True)
     bound,dt = owner_timestep(resolution)
     dt = float(_local(dt))
     bound = {name:np.asarray(_local(value)).tolist() for name,value in bound.items()}
@@ -198,6 +228,8 @@ def run(options, out, inputs, *, rank=None):
     while t<targets[-1]-2e-15 and (max_steps is None or steps<max_steps):
         target = next(x for x in targets if x>t+2e-15)
         h = min(dt,target-t)
+        log(f"MMS step {steps + 1}: t={t:.6g}, dt={h:.6g}", flush=True)
+        rhs_stage = 0
         begin = perf_counter()
         u,info,m0 = owner_step(rhs,u,t,h,prepare=stage,project=project,observe=observe,m0=m0)
         report["seconds"].append(perf_counter()-begin)
@@ -205,8 +237,10 @@ def run(options, out, inputs, *, rank=None):
         cache_time = t
         steps += 1
         stats["stages"].append(info)
+        log(f"MMS step {steps} ready in {report['seconds'][-1]:.3f} s", flush=True)
         reached = abs(t-target)<2e-15
         if reached:
+            log(f"MMS evaluate milestone at t={target:.6g}", flush=True)
             milestone = m0 if t == target else stage(target)
             t = target
             _, aux = jax.block_until_ready(raw(u,milestone.wall))
@@ -223,11 +257,11 @@ def run(options, out, inputs, *, rank=None):
                                         stages=stats["stages"], targets=report["targets"], seconds=report["seconds"]))
                 next_checkpoint = perf_counter()+interval
             if pause:
-                if optimistic:
-                    print(f"MMS RHS evaluations using bracketed recovery: {recoveries}", flush=True)
+                log(f"MMS RHS evaluations using bracketed recovery: {recoveries}", flush=True)
                 return Paused(t, steps), 0
-    if optimistic:
-        print(f"MMS RHS evaluations using bracketed recovery: {recoveries}", flush=True)
+    log(f"MMS RHS evaluations using bracketed recovery: {recoveries}", flush=True)
+    if warm_rhs_count:
+        log(f"MMS mean coupled RHS after first evaluation: {warm_rhs_seconds / warm_rhs_count:.3f} s", flush=True)
     _write_rows(outputs,resolution,dict(U=u),name="state")
     info = dict(time=t,steps=steps,dt=dt,positivity_bound=bound,
                 field_profile=options["field_profile"],solves=stats,edges=resolution.slabs.edges)

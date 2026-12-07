@@ -83,3 +83,26 @@ def test_scheduler_rejects_existing_reply(tmp_path, monkeypatch):
     monkeypatch.setenv("INDEX", "1")
     with pytest.raises(ValueError, match="Duplicate rank reply for owner 1"):
         launcher._scheduler_rank("node1:1234", "2", launch, "INDEX")
+
+
+def test_rank_progress_relays_only_mms_status(tmp_path, capsys):
+    with launcher._rank_progress(tmp_path):
+        (tmp_path / "rank0000.log").write_text("internal log\nMMS step 1 ready\n")
+    assert capsys.readouterr().out == "MMS step 1 ready\n"
+
+
+@pytest.mark.parametrize("visible, rank, local, scheduled, expected", [
+    ("4,5,6,7", 2, "0", False, "6"),
+    ("0,1,2,3", 5, "1", True, "1"),
+    ("3", 7, "3", True, "3"),
+    ("GPU-1,GPU-2", 5, "1", True, "GPU-2"),
+])
+def test_rank_gpu_selects_local_device(visible, rank, local, scheduled, expected):
+    env = {"CUDA_VISIBLE_DEVICES": visible, "SLURM_LOCALID": local}
+    assert launcher._rank_gpu(env, rank, scheduled) == expected
+
+
+@pytest.mark.parametrize("visible, rank, scheduled", [("0,1", 2, False), ("", 0, True), ("-1", 0, False)])
+def test_rank_gpu_rejects_missing_device(visible, rank, scheduled):
+    with pytest.raises(ValueError, match="Place at most one rank per GPU"):
+        launcher._rank_gpu({"CUDA_VISIBLE_DEVICES": visible}, rank, scheduled)

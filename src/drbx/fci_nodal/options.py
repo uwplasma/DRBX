@@ -21,14 +21,9 @@ def validate_face_record_chunk(value):
         raise ValueError("[mms] face_record_chunk must be a positive integer")
 
 
-def validate_mms_device(device, launch_mode, *, owners=1):
-    if device not in ("cpu", "gpu"):
-        raise ValueError("[mms] device must be 'cpu' or 'gpu'")
-    if device == "gpu":
-        if launch_mode != "local":
-            raise ValueError("[mms] GPU runs require local launch mode")
-        if owners != 1:
-            raise ValueError("[mms] GPU runs require exactly one owner")
+def validate_mms_device(device):
+    if device not in ("auto", "cpu", "gpu"):
+        raise ValueError("[mms] device must be 'auto', 'cpu' or 'gpu'")
 
 
 @dataclass(frozen=True)
@@ -40,7 +35,7 @@ class RuntimeOptions:
     symmetry: str | None = None
     field_periods: int | None = None
     cpu_device_count: int = 1
-    single_owner_from_resolution: int | None = 32
+    single_owner_from_resolution: int | None = None
     first_milestone_resolution: int | None = 16
 
     def __post_init__(self):

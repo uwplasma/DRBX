@@ -158,6 +158,28 @@ def build_case(options: CaseOptions, case_dir):
         return _execute("build", options, directory, {}, settings)
 
 
+def _local_gpu_models(stage_threads):
+    """Query JAX device models without initializing the accelerator in the driver."""
+    from importlib.util import find_spec
+
+    if os.environ.get("CUDA_VISIBLE_DEVICES") in ("", "-1") or find_spec("jax_plugins") is None:
+        return ()
+    env = {**os.environ, **_settings("mms_run", stage_threads=stage_threads, device="gpu")}
+    probe = "import json, jax; print(json.dumps([d.device_kind for d in jax.devices('gpu')]))"
+    try:
+        result = subprocess.run([sys.executable, "-c", probe], env=env, text=True,
+                                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=30)
+        return tuple(json.loads(result.stdout)) if result.returncode == 0 else ()
+    except (ValueError, subprocess.TimeoutExpired):
+        return ()
+
+
+def _auto_device(launch, owners, stage_threads):
+    if launch == "local" and len(_local_gpu_models(stage_threads)) >= owners:
+        return "gpu"
+    return "cpu"
+
+
 def run_mms(case_dir, mms_options, *, stage_threads=2, build_options=None, reference=None):
     """Load the built operators and construct the requested manufactured reference."""
     from functools import partial
@@ -172,7 +194,7 @@ def run_mms(case_dir, mms_options, *, stage_threads=2, build_options=None, refer
     device = options.get("device", "cpu")
     if launch not in ("local", "per_owner", "scheduler"):
         raise ValueError("Invalid MMS launch mode")
-    validate_mms_device(device, launch, owners=options["runtime"].owner_count)
+    validate_mms_device(device)
     validate_face_record_chunk(options.get("face_record_chunk"))
     if type(stage_threads) is not int or stage_threads < 1:
         raise ValueError("stage_threads must be a positive integer")
@@ -188,7 +210,6 @@ def run_mms(case_dir, mms_options, *, stage_threads=2, build_options=None, refer
         runtime = options["runtime"]
         if runtime.owner_count not in (1, parts) or runtime.cpu_device_count not in (1, parts):
             raise ValueError("Requested runtime owner layout differs from the built case")
-        validate_mms_device(device, launch, owners=parts)
         if controls and (parts != 1 or launch != "local"):
             raise ValueError("MMS checkpoint controls require one local owner")
         if reference is None:
@@ -199,6 +220,16 @@ def run_mms(case_dir, mms_options, *, stage_threads=2, build_options=None, refer
             reference = partial(mms_reference, build_options, directory)
         inputs = dict(case=case, case_id=case_id, mms_reference=reference)
         options["runtime"] = replace(runtime, owner_count=parts, cpu_device_count=parts)
+        if device == "auto":
+            print(f"MMS auto placement: checking {launch} capacity for {parts} owner(s)", flush=True)
+            device = _auto_device(launch, parts, stage_threads)
+            options.pop("device")
+            if device == "gpu":
+                options["device"] = device
+        override = "cpu" if device == "gpu" else "gpu"
+        preconditioner = options.get("ampere_preconditioner", "plane")
+        print(f'MMS route: {device}, {launch}, {parts} owner(s), owner PCG, Ampère {preconditioner}. '
+              f'Override with mms.device = "{override}".', flush=True)
         scientific = {k:v for k,v in options.items() if k not in controls}
         scientific["runtime"] = asdict(options["runtime"])
         # Keep independent laws/profiles and incompatible runs in separate output directories.

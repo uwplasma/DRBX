@@ -9,6 +9,7 @@ from .storage import CaseReader
 from ..operators.nodal.nodal_layout_specs import build_zernike_core_ring_layout
 from ..operator_build.parallel.driver import build_polygon
 from ..operator_build.perp.memory import sample_perpendicular_slab
+from ..operators.parallel.case_sparse import path, read_ids
 
 
 class _ReferenceSlabs:
@@ -28,8 +29,14 @@ class _ReferenceSlabs:
 
 
 def mms_reference(options, directory, owner_ids):
+    owner_ids = tuple(owner_ids)
+    hits = None
     with CaseReader(directory/"case.nc") as case:
         meta = case.metadata
+        coordinates = {owner: path(owner, "parallel/wall_hits/mms_coordinates") for owner in owner_ids}
+        if all(key in case.entries for key in coordinates.values()):
+            hits = {owner: (read_ids(case, path(owner, "layout/hit_ids")), case.read(key))
+                    for owner, key in coordinates.items()}
     science, digests = settings(options), source_hashes(options)
     if science != meta["scientific_settings"] or digests != meta["sources"]:
         raise ValueError("MMS reference geometry or device inputs differ from the built case")
@@ -41,8 +48,12 @@ def mms_reference(options, directory, owner_ids):
         raise FileNotFoundError("MMS requires the fitted evaluator from the case tracing checkpoint")
     layout = build_zernike_core_ring_layout(meta["resolution"], n_eta=meta["eta_planes"])
     edges = tuple(meta["owner_plane_offsets"])
-    reference = _ReferenceSlabs(options.perpendicular, layout, edges, fields.provider, tuple(owner_ids))
-    # Each MMS rank replays committed calls locally.
+    reference = _ReferenceSlabs(options.perpendicular, layout, edges, fields.provider, owner_ids)
+    if hits is not None:
+        print("MMS using the wall observations stored in the case", flush=True)
+        return fields.evaluator, _flow(), reference, hits.__getitem__
+    # Cases published before wall coordinates were stored use the original ray replay.
+    print("MMS replaying the original ray calls on CPU", flush=True)
     _, wall = build_polygon(options.polygon, checkpoint_dir=directory/"tracing", metric_evaluator=fields.metric,
                 field_table=fields.table, input_identity=identity, replay_only=True,
                 memory_budget_bytes=budget.remaining("polygon"), log=lambda *_: None)

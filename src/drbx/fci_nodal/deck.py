@@ -18,7 +18,7 @@ class NodalConfig:
     symmetry: str
     field_periods: int
     initial_state: Path | None = None
-    owners: int = 1
+    owners: int | str = 1
     threads: int = 2
     memory_budget_bytes: int | None = None
     build_devices: int = 1
@@ -29,8 +29,8 @@ class NodalConfig:
                              "to accept initial_state. This entry starts from manufactured data.")
         if min(self.resolution, self.field_periods) < 1:
             raise ValueError("resolution and field_periods must be positive")
-        if self.owners < 1:
-            raise ValueError("[fci_nodal] owners must be a positive integer")
+        if self.owners != "auto" and (type(self.owners) is not int or self.owners < 1):
+            raise ValueError("[fci_nodal] owners must be a positive integer or 'auto'")
         if type(self.threads) is not int or self.threads < 1:
             raise ValueError("[fci_nodal] threads must be a positive integer")
 
@@ -70,21 +70,26 @@ class MmsConfig:
     segment_wall_seconds: float | None = None
     segment_steps: int | None = None
     checkpoint_interval_seconds: float | None = None
-    face_record_chunk: int | None = None
-    device: str = "cpu"
+    face_record_chunk: int | None = 131072
+    device: str = "auto"
+    ampere_rtol: float = 2e-13
+    ampere_preconditioner: str = "shifted"
+    placement_profile: Path | None = None
 
     def __post_init__(self):
         from .mms.restart import segment_controls
 
         segment_controls(vars(self))
         validate_face_record_chunk(self.face_record_chunk)
-        validate_mms_device(self.device, self.launch_mode)
+        validate_mms_device(self.device)
         if self.field_profile not in FIELD_PROFILE_NAMES or self.wall_law not in WALL_LAW_NAMES:
             raise ValueError("[mms] requires wall_flat_temperature or prescribed_wall_heat_flux and wall_law conducting_wall or floating_wall")
+        if not 0 < self.ampere_rtol < 1 or self.ampere_preconditioner not in ("auto", "shifted", "plane"):
+            raise ValueError("[mms] ampere_rtol must lie in (0, 1) and ampere_preconditioner be 'auto', 'shifted' or 'plane'")
         if self.max_steps is not None and self.max_steps < 1:
             raise ValueError("[mms] max_steps must be positive")
-        if self.launch_mode not in ("local", "per_owner", "scheduler"):
-            raise ValueError("[mms] launch_mode must be local, per_owner or scheduler")
+        if self.launch_mode not in ("auto", "local", "per_owner", "scheduler"):
+            raise ValueError("[mms] launch_mode must be auto, local, per_owner or scheduler")
         if self.rank_rss_limit_bytes is not None and self.rank_rss_limit_bytes <= 0:
             raise ValueError("[mms] rank_rss_limit_bytes must be positive")
         timeout = self.run_timeout_seconds
@@ -98,6 +103,12 @@ def tables():
 
 
 def resolve_case_options(config):
+    from .placement import resolve_placement
+
+    return _case_options(resolve_placement(config))
+
+
+def _case_options(config):
     from .geometry_build import GeometryOptions
     from .operator_build.perp import PerpendicularBuildOptions
     from .operator_build.parallel import ParallelBuildOptions
@@ -108,7 +119,6 @@ def resolve_case_options(config):
 
     run, geometry = config["fci_nodal"], config["geometry"]
     field, mms = config["field_filter"], config["mms"]
-    validate_mms_device(mms.device, mms.launch_mode, owners=run.owners)
     limits = mms.rank_rss_limit_bytes is not None or mms.run_timeout_seconds is not None
     if limits and mms.launch_mode == "local":
         raise ValueError("[mms] rank RSS and timeout options require launch_mode = 'per_owner'")
@@ -158,11 +168,27 @@ def _check_publication(case_dir, options, *, verify_only=False):
     return path
 
 
+def _resolve_options(config, *, use_publication=False):
+    from .placement import resolve_placement
+    from .case.storage import CaseReader
+
+    run = config["fci_nodal"]
+    case_dir = run.case_dir.resolve()
+    owners = None
+    if use_publication and run.owners == "auto":
+        path = case_dir / "case.nc"
+        if not path.is_file():
+            raise ValueError(f"No published case at {case_dir}. Run drbx build with this deck first.")
+        with CaseReader(path) as reader:
+            owners = reader.metadata["owners"]
+    config = resolve_placement(config, published_owners=owners)
+    return config, _case_options(config), case_dir
+
+
 def build(config, say, *, verify_only=False):
     from .case import build_case
 
-    case_dir = config["fci_nodal"].case_dir.resolve()
-    options = resolve_case_options(config)
+    _, options, case_dir = _resolve_options(config, use_publication=verify_only)
     if verify_only:
         manifest = _check_publication(case_dir, options, verify_only=True)
         say(f"verified {manifest}")
@@ -180,13 +206,13 @@ def run(config, say):
     from .case._rank_launch import SCHEDULER_OPTIONS
     from .mms.restart import segment_controls
 
-    case_dir = config["fci_nodal"].case_dir.resolve()
-    options = resolve_case_options(config)
+    config, options, case_dir = _resolve_options(config, use_publication=True)
     _check_publication(case_dir, options)
     mms = config["mms"]
     run_options = dict(runtime=options.runtime, field_profile=mms.field_profile, wall_law=mms.wall_law,
                        max_steps=mms.max_steps, stop_after_first=mms.stop_after_first,
-                       capture_static_rhs=mms.capture_static_rhs)
+                       capture_static_rhs=mms.capture_static_rhs, ampere_rtol=mms.ampere_rtol,
+                       ampere_preconditioner=mms.ampere_preconditioner)
     run_options.update(launch_mode=mms.launch_mode,
                        rank_rss_limit_bytes=mms.rank_rss_limit_bytes,
                        run_timeout_seconds=mms.run_timeout_seconds)
@@ -195,11 +221,11 @@ def run(config, say):
     run_options.update(segment_controls(vars(mms)))
     if mms.face_record_chunk is not None:
         run_options["face_record_chunk"] = mms.face_record_chunk
-    if mms.device == "gpu":
+    if mms.device != "cpu":
         run_options["device"] = mms.device
     result = run_mms(case_dir, run_options, stage_threads=options.stage_threads, build_options=options)
     if result.get("paused"):
         say(f"paused after {result['steps']} steps at t={result['time']:.6g}; run again to resume")
         raise SystemExit(3)
-    stage = "mms_run"
-    say(f"advanced {result['steps']} MMS steps to t={result['time']:.6g} in {case_dir / stage}")
+    run_dir = Path(result["owner_state"]).parent
+    say(f"advanced {result['steps']} MMS steps to t={result['time']:.6g} in {run_dir}")

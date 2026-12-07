@@ -86,23 +86,67 @@ def test_gpu_run_refuses_missing_device(monkeypatch, missing_backend):
 
     monkeypatch.setattr(jax, "devices", devices)
     with pytest.raises(ValueError, match="No GPU is visible to JAX.*GPU build matching the installed JAX"):
-        _mms_stages.run({"device": "gpu"}, None, {})
+        _mms_stages.run({"device": "gpu", "runtime": RuntimeOptions()}, None, {})
 
 
-def test_gpu_selection_uses_first_visible_device(monkeypatch):
-    devices = [Device("gpu", 3), Device("gpu", 1)]
+def test_gpu_selection_uses_one_visible_device_per_owner(monkeypatch):
+    devices = [Device("gpu", 3), Device("gpu", 1), Device("gpu", 2)]
     monkeypatch.setattr(jax, "devices", lambda _: devices)
-    assert _mms_stages._first_gpu(jax) is devices[0]
+    assert _mms_stages._gpus(jax, 2) == devices[:2]
+    with pytest.raises(ValueError, match=r"4 owner\(s\) need 4 visible GPU\(s\); JAX sees 3"):
+        _mms_stages._gpus(jax, 4)
 
 
-@pytest.mark.parametrize("launch, message", [
-    ("per_owner", "require local launch mode"),
-    ("scheduler", "require local launch mode"),
-    ("local", "require exactly one owner"),
-])
-def test_run_mms_refuses_unsupported_gpu_layout(tmp_path, monkeypatch, launch, message):
+@pytest.mark.parametrize("launch, visible", [("local", ""), ("per_owner", "0"), ("scheduler", "0")])
+def test_auto_device_uses_cpu_without_a_local_allocation(monkeypatch, launch, visible):
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", visible)
+
+    def probe(*args, **kwargs):
+        pytest.fail("GPU probe should be skipped")
+
+    monkeypatch.setattr(driver.subprocess, "run", probe)
+    assert driver._auto_device(launch, 2, 4) == "cpu"
+
+
+@pytest.mark.parametrize("returncode, expected", [(0, "gpu"), (1, "cpu")])
+def test_auto_device_probes_owner_capacity(monkeypatch, returncode, expected):
+    import importlib.util
+
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "2,3")
+    monkeypatch.setattr(importlib.util, "find_spec", lambda _: object())
+
+    def probe(command, *, env, **kwargs):
+        assert "jax.devices('gpu')" in command[-1]
+        assert env["CUDA_VISIBLE_DEVICES"] == "2,3"
+        assert env["XLA_PYTHON_CLIENT_PREALLOCATE"] == "false"
+        return SimpleNamespace(returncode=returncode, stdout='["A", "B"]')
+
+    monkeypatch.setattr(driver.subprocess, "run", probe)
+    assert driver._auto_device("local", 2, 4) == expected
+
+
+@pytest.mark.parametrize("device", ["cpu", "gpu"])
+def test_run_mms_resolves_auto_from_published_owner_count(tmp_path, monkeypatch, capsys, device):
     from drbx.fci_nodal.case.storage import CaseWriter
-    with CaseWriter(tmp_path/"case.nc",dict(owners=2)) as writer:
-        writer.write("grid/owner_plane_offsets",np.array([0,4,8]))
-    with pytest.raises(ValueError, match=message):
-        driver.run_mms(tmp_path, dict(runtime=RuntimeOptions(), device="gpu", launch_mode=launch))
+
+    with CaseWriter(tmp_path / "case.nc", {"owners": 2}):
+        pass
+
+    def auto(launch, owners, threads):
+        assert (launch, owners, threads) == ("local", 2, 4)
+        return device
+
+    def execute(name, options, out, inputs, env):
+        assert options.get("device", "cpu") == device
+        assert options["runtime"].owner_count == 2
+        assert (env["JAX_PLATFORMS"] == "cuda,cpu") == (device == "gpu")
+        return {"steps": 1}
+
+    monkeypatch.setattr(driver, "_auto_device", auto)
+    monkeypatch.setattr(driver, "_execute", execute)
+    assert driver.run_mms(tmp_path, {"runtime": RuntimeOptions(), "device": "auto"},
+                          stage_threads=4, reference=object()) == {"steps": 1}
+    output = capsys.readouterr().out
+    assert f"MMS route: {device}, local, 2 owner(s), owner PCG, Ampère plane." in output
+    override = "cpu" if device == "gpu" else "gpu"
+    assert f'Override with mms.device = "{override}".' in output

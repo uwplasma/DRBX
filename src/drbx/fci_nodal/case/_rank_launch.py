@@ -1,4 +1,5 @@
-"""One-CPU-device-per-rank owner MMS launch and publication."""
+"""One-device-per-rank owner MMS launch and publication."""
+from contextlib import contextmanager
 import json
 import math
 import os
@@ -7,7 +8,7 @@ import pickle
 import socket
 import subprocess
 import sys
-from threading import Thread
+from threading import Event, Thread
 import time
 
 from .._hashing import sha256_file as digest
@@ -74,15 +75,33 @@ def _coordinator():
         return f'127.0.0.1:{reservation.getsockname()[1]}'
 
 
-def _rank_environment(settings):
+def _rank_environment(settings, gpu=False):
     env = {key:value for key,value in {**os.environ,**settings}.items()
            if not key.lower().endswith('_proxy')}
     for key in ('DRBX_HOST_DEVICE_COUNT','JAX_NUM_CPU_DEVICES','JAX_CPU_COLLECTIVES_IMPLEMENTATION'):
         env.pop(key,None)
     env.update(XLA_FLAGS='--xla_force_host_platform_device_count=1 --xla_cpu_multi_thread_eigen=false',
-               GLOO_SOCKET_IFNAME='lo0' if sys.platform=='darwin' else 'lo',
-               JAX_PLATFORMS='cpu',CUDA_VISIBLE_DEVICES='')
+               GLOO_SOCKET_IFNAME='lo0' if sys.platform=='darwin' else 'lo')
+    if gpu:
+        env.update(JAX_PLATFORMS="cuda,cpu", XLA_PYTHON_CLIENT_PREALLOCATE="false")
+    else:
+        env.update(JAX_PLATFORMS="cpu", CUDA_VISIBLE_DEVICES="")
     return env
+
+
+def _rank_gpu(env, rank, scheduled):
+    if "CUDA_VISIBLE_DEVICES" in env:
+        visible = [entry.strip() for entry in env["CUDA_VISIBLE_DEVICES"].split(",") if entry.strip() not in ("", "-1")]
+    else:
+        gpus = Path("/proc/driver/nvidia/gpus")
+        visible = [str(i) for i, _ in enumerate(gpus.iterdir())] if gpus.is_dir() else []
+    if scheduled and len(visible) == 1:
+        return visible[0]
+    local = int(env.get("SLURM_LOCALID", rank)) if scheduled else rank
+    if not 0 <= local < len(visible):
+        raise ValueError(f"Owner rank {rank} has local index {local} with {len(visible)} visible GPU(s). "
+                         "Place at most one rank per GPU on each node or bind one GPU to each task.")
+    return visible[local]
 
 
 def _stop(children):
@@ -95,6 +114,41 @@ def _stop(children):
         except subprocess.TimeoutExpired:
             child.kill()
             child.wait()
+
+
+@contextmanager
+def _rank_progress(directory):
+    done = Event()
+
+    path = directory / "rank0000.log"
+    offset = 0
+
+    def relay():
+        nonlocal offset
+        try:
+            with path.open("rb") as log:
+                log.seek(offset)
+                for line in log:
+                    if not line.endswith(b"\n"):
+                        break
+                    offset += len(line)
+                    if line.startswith(b"MMS "):
+                        print(line.decode(errors="replace").rstrip(), flush=True)
+        except FileNotFoundError:
+            pass
+
+    def follow():
+        while not done.wait(.2):
+            relay()
+        relay()
+
+    reporter = Thread(target=follow)
+    reporter.start()
+    try:
+        yield
+    finally:
+        done.set()
+        reporter.join()
 
 
 def _team(directory, payloads, env, timeout):
@@ -181,7 +235,7 @@ def _scheduler_rank(address, parts, directory, index_env):
         os.dup2(log.fileno(),1)
         os.dup2(log.fileno(),2)
         print(json.dumps(dict(rank=rank, hostname=host, pid=os.getpid())),flush=True)
-        rank_worker(address,rank,parts,directory/f'{name}.pkl')
+        rank_worker(address,rank,parts,directory/f'{name}.pkl',scheduled=True)
 
 
 def _verify_replies(out, parts, edges, width, capture, rank_rss_limit):
@@ -234,7 +288,8 @@ def launch_rank_run(options, out, inputs, settings):
     """Run the manufactured solver with one addressable case owner per worker."""
     from .storage import CaseReader
     scheduler = scheduler_options(options,owners=True)
-    env = _rank_environment(settings)
+    gpu = options.get("device") == "gpu"
+    env = _rank_environment(settings, gpu)
     if scheduler is not None:
         command,index_env,interface = scheduler
         if interface is None:
@@ -246,6 +301,8 @@ def launch_rank_run(options, out, inputs, settings):
         env[RANK_RSS_ENV] = str(rank_rss_limit)
 
     parts = options['runtime'].owner_count
+    if gpu and scheduler is None:
+        _rank_gpu(env, parts - 1, False)
     with CaseReader(inputs["case"]) as reader:
         if parts != reader.metadata["owners"] or inputs.get("case_id",reader.case_id)!=reader.case_id:
             raise ValueError("Rank launch differs from the selected case")
@@ -254,13 +311,15 @@ def launch_rank_run(options, out, inputs, settings):
     out = Path(mkdtemp(prefix="rank-run-",dir=out))
     directory = out/"launch"
     directory.mkdir()
+    print(f"MMS: launching {parts} ranks. Live rank logs in {directory}", flush=True)
     (out/"ranks").mkdir()
     payloads = [(options,out,inputs,dict(owner=p,owner_count=parts,edges=edges[p:p+2],case_id=case_id))
                 for p in range(parts)]
-    if scheduler is None:
-        seconds = _team(directory,payloads,env,timeout)
-    else:
-        seconds = _scheduler_team(directory,payloads,env,timeout,command,index_env)
+    with _rank_progress(directory):
+        if scheduler is None:
+            seconds = _team(directory,payloads,env,timeout)
+        else:
+            seconds = _scheduler_team(directory,payloads,env,timeout,command,index_env)
     from ..mms.error_report import merge_reports
 
     summary,rss,sources,reports = _verify_replies(
@@ -290,18 +349,21 @@ def _guard():
     Thread(target=watch,daemon=True).start()
 
 
-def rank_worker(address, owner, parts, payload):
+def rank_worker(address, owner, parts, payload, *, scheduled=False):
     _guard()
+    owner, parts = int(owner), int(parts)
+    if os.environ.get("JAX_PLATFORMS") == "cuda,cpu":
+        os.environ["CUDA_VISIBLE_DEVICES"] = _rank_gpu(os.environ, owner, scheduled)
+        print(f"MMS rank {owner}: using GPU {os.environ['CUDA_VISIBLE_DEVICES']}", flush=True)
+    with Path(payload).open("rb") as stream:
+        options, out, inputs, rank = pickle.load(stream)
+    if (owner, parts) != (rank["owner"], rank["owner_count"]):
+        raise ValueError("Launch arguments and rank payload disagree")
     import jax
 
-    owner,parts = int(owner),int(parts)
     jax.distributed.initialize(coordinator_address=address,coordinator_bind_address=address,
         num_processes=parts,process_id=owner,local_device_ids=[0],
         initialization_timeout=45,heartbeat_timeout_seconds=30,shutdown_timeout_seconds=5)
-    with Path(payload).open('rb') as stream:
-        options,out,inputs,rank = pickle.load(stream)
-    if (owner,parts)!=(rank['owner'],rank['owner_count']):
-        raise ValueError('Launch arguments and rank payload disagree')
     from ._mms_stages import run
 
     summary, report = run(options,out,inputs,rank=rank)

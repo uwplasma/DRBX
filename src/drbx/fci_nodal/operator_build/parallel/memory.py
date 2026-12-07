@@ -312,7 +312,10 @@ def _walls(geometry, table, layout, evaluator, a, b, planes, h0, budget, retaine
     h,blocks,windows = [],[],[]
     fields = {name:[] for name in ("flux","leg","area_ratio")}
     per_row = 224*table.width + 4096
-    budget.require(per_row, "One wall observation", retained=retained)
+    reference_bytes = len(ids) * 4 * np.dtype(np.float64).itemsize
+    budget.require(per_row + reference_bytes, "Wall observations and MMS coordinates", retained=retained)
+    reference = np.empty((len(ids), 4), dtype=np.float64)
+    retained += reference_bytes
     room = min(budget.remaining("Wall observations"),budget.limit-retained)
     chunk = max(1,min(2048,room//per_row))
     # Packing drops zeros and sorts columns. The factor needs the original
@@ -324,6 +327,7 @@ def _walls(geometry, table, layout, evaluator, a, b, planes, h0, budget, retaine
         at = ids[start:start+chunk]
         f = take_columns(geometry,'wall',at,tuple(range(10)))
         owners = f[:len(at),0]
+        reference[start:start + len(at)] = np.asarray(f[:len(at), :4])
         prepared = evaluate_rows(table,owners,f[:len(at),4:6])
         windows.extend(_stencil_windows(prepared,owners,start,False))
         if cubic is not None:
@@ -365,7 +369,7 @@ def _walls(geometry, table, layout, evaluator, a, b, planes, h0, budget, retaine
             grams[p] = gram
             blocks.append((active+(p-a)*layout.P,lu,piv))
             retained += active.nbytes+lu.nbytes+piv.nbytes
-    return dict(H=DeviceVector(h), wall_ids=ids, blocks=blocks, wall_fields=fields,
+    return dict(H=DeviceVector(h), wall_ids=ids, wall_reference=reference, blocks=blocks, wall_fields=fields,
                 Rwall=RowCSR((len(ids),layout.nodes),windows),dirichlet_grams=grams)
 
 

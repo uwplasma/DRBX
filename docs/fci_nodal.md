@@ -35,7 +35,7 @@ Use a TOML deck with `[model] backend = "fci_nodal"`. The
 | `[fci_nodal]` | `case_dir` holds build and run products. `resolution` sets the nodal resolution and number of eta planes. `symmetry` and `field_periods` set the geometry layout. `owners` sets the number of owner slabs and defaults to one. `threads` is a positive integer and defaults to two. |
 | `[geometry]` | Device paths and currents, polygon `rings` and `polygon_trace_substeps`, dense metric `resolution`, fixed map and fit settings. |
 | `[field_filter]` | `max_harmonic_per_period`, `samples_per_period` and `table_grid` set the shared field table. |
-| `[mms]` | `wall_law` selects `conducting_wall` or `floating_wall`. `field_profile` selects `wall_flat_temperature` or `prescribed_wall_heat_flux`. `max_steps` caps the advance. `capture_static_rhs` records the initial RHS. Owner launch options configure CPU execution. |
+| `[mms]` | `wall_law` selects `conducting_wall` or `floating_wall`. `field_profile` selects `wall_flat_temperature` or `prescribed_wall_heat_flux`. `max_steps` caps the advance. `capture_static_rhs` records the initial RHS. Owner launch options configure process and device placement. |
 
 Set the MAKEGRID and vessel paths in `examples/inputs/fci_nodal_mms.toml`.
 The example uses the shipped vessel and an external MAKEGRID archive.
@@ -71,7 +71,10 @@ settings, device-input digests and stored operator contents.
 In Python, `build_case(options, case_dir)` returns the published NetCDF path.
 `run_mms(case_dir, mms_options, build_options=options)` uses that file and
 regenerates the requested manufactured profile from the original device inputs
-and tracing checkpoints. It returns the owner state directory and summary fields.
+and the fit stored in the tracing checkpoint. New cases store the wall-hit
+coordinates in NetCDF so another host can use the same observations. Earlier
+cases recover these coordinates by replaying the original ray calls. The run
+returns the owner state directory and summary fields.
 
 Set `[field_filter].filter_map = true` only for filtered verification
 geometry. It keeps the field filter’s eta harmonics in the solved map’s
@@ -176,23 +179,23 @@ constructs the conducting_wall and floating_wall wall data. `mms/cache.py` valid
 prepared manufactured_field_data rows on the owner layout. The conducting_wall and floating_wall closures are
 created from the residual and exterior state for each stage.
 
-Set `mms.face_record_chunk` to a positive integer to control the number of face
-records evaluated in each scan step of the advance. When omitted, the run uses
-the value stored in the built operators. The override is part of the run and checkpoint identity. Set `mms.device = "gpu"` to advance on the first
-visible GPU with local launch and one owner. CPU is the default, and build,
-wall data and preparation run on CPU. GPU results agree with CPU results to
-round-off, with last-bit differences expected. Supply a GPU-enabled JAX
-installation matching the installed JAX version. DRBX does not install it.
+Set `mms.face_record_chunk` to control the number of face records evaluated in
+each scan step. This setting is part of the run and checkpoint identity. The
+default `mms.device = "auto"` uses GPU for local launch when JAX can see one GPU
+per owner. It uses CPU for ranked launch or when local GPU capacity is
+insufficient. Each run prints the resolved device, launch mode, and owner count.
+Set `mms.device = "cpu"` or `mms.device = "gpu"` to force that device. Use a
+GPU-enabled JAX installation and set `XLA_PYTHON_CLIENT_PREALLOCATE=false` to
+avoid reserving most of each GPU's memory. The MMS GPU workers set that variable.
 
-On GPU, each right-hand-side evaluation starts with the analytic parallel
-characteristic roots, with the bracketed recovery branch omitted. If any
-face or wall record needs recovery, the worker repeats that evaluation with
-the full program and uses its result. Keep the face-record chunk at the
-stored value on GPU because the full program is slow with larger chunks.
+Each right-hand-side evaluation starts with the analytic parallel characteristic
+roots. When a face or wall record needs bracketed recovery, the worker repeats
+that evaluation with the full program. Set `mms.ampere_preconditioner = "plane"`
+to switch from the default shifted plane preconditioner for the owner PCG solve.
 
-With `mms.launch_mode = "local"` (default), a single process uses one JAX CPU
-device per owner. With `"per_owner"`, the advance uses one process and one CPU
-device per owner, coordinated over loopback on one machine. With
+With `mms.launch_mode = "local"` (default), a single process uses one JAX device
+per owner. With `"per_owner"`, each owner uses its own process and device
+on one machine, coordinated over loopback. With
 `"scheduler"`, the driver appends a rank entry to `mms.rank_command`
 and invokes it once. Supply the command and its arguments as a TOML list.
 The command must start exactly one task per owner, pass the appended command
@@ -201,6 +204,41 @@ By default the launcher reads the index from `SLURM_PROCID`. Set
 `mms.rank_index_env` to use a different variable. Set
 `mms.collectives_interface` to select the CPU collectives interface, or omit it
 to let the collectives library choose.
+
+A measured placement profile can select the owner layout at build time and
+choose the device, launcher, and Ampère preconditioner at run time. Set
+`mms.placement_profile` to a JSON profile measured with the target allocation.
+Set `fci_nodal.owners`, `mms.launch_mode`, or `mms.ampere_preconditioner` to
+`"auto"` for each setting to select. Explicit settings limit the candidate rows.
+Runs use the owner count already stored in `case.nc`. For a scheduler command
+with an automatic owner count, put `"{owners}"` in the argument list where
+the task count belongs.
+
+The profile contains `jax_version` and `cpu_model` strings, a `sources` object with the
+`makegrid` and `vessel` SHA-256 digests, and a `runs` list. Each run includes
+the resolution, symmetry, field periods, threads, and deck settings for geometry
+(`geometry_resolution`, `rings`, `currents`), field filter, and MMS
+(`field_profile`, `wall_law`, `capture_static_rhs`, `face_record_chunk`,
+`ampere_rtol`, `stop_after_first`). Include `owners`, `device`, `launch_mode`,
+`ampere_preconditioner`, and `steps`. GPU rows also include `gpu_models` in
+JAX device order for the GPUs used on one node. If the benchmark sets
+`XLA_PYTHON_CLIENT_ALLOCATOR`, record its value as `gpu_allocator`.
+Record `TF_FORCE_UNIFIED_MEMORY` and `XLA_CLIENT_MEM_FRACTION`, when set,
+as `gpu_unified_memory` and `gpu_memory_fraction` strings. GPU rows that omit
+these fields require the default memory settings. Include `nodes` for scheduler
+rows and use a homogeneous allocation for multi-node GPU runs. The estimate
+adds `setup_seconds` and `first_step_seconds` to `warm_step_seconds` for each
+remaining step up to `mms.max_steps`. Without a step limit, the driver
+compares warm step times. Use the same reference preparation path when
+comparing capped runs. Use rows with a measured
+`maximum_relative_state_difference` against a one-owner CPU reference.
+When no compatible row is available, the driver uses the usual defaults.
+
+For ranked GPU runs, set `mms.device = "gpu"` and allocate one GPU per rank.
+An explicitly bound scheduler task uses its visible GPU. Otherwise each task
+uses its node-local GPU index from `SLURM_LOCALID` in a Slurm allocation.
+Owners are part of the built case. With at least four eta planes per owner,
+runs at resolution 32 and above can use multiple owners.
 
 Run the driver in the batch script body, outside a scheduler step and on
 the host where rank 0 will run. All ranks need to reach that hostname and use
