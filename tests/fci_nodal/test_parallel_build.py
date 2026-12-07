@@ -230,6 +230,7 @@ def test_wall_build_routes_saved_cubic_values_and_can_release_them(monkeypatch, 
     layout = SimpleNamespace(P=2, nodes=4)
     rows = np.zeros((4, 10))
     rows[:, 0] = [2, 0, 3, 1]
+    rows[:, 1:4] = np.arange(12).reshape(4, 3) / 8
     rows[:, 4] = [.12, .25, .34, .49]
     rows[:, 6:9] = 1.
     planes = rows[:, 0].astype(int) // layout.P
@@ -261,8 +262,25 @@ def test_wall_build_routes_saved_cubic_values_and_can_release_them(monkeypatch, 
                              require=lambda size, stage, retained: None)
     result = memory._walls(geometry, table, layout, None, 0, 2, planes, jnp.ones(4), budget, 0)
     np.testing.assert_array_equal(result["wall_ids"], np.arange(4))
+    np.testing.assert_array_equal(result["wall_reference"], rows[:, :4])
+    assert result["wall_reference"].dtype == np.float64
     assert seen == [(0, True), (1, True)] + ([(1, False)] if fallback else [])
     assert len(evaluations) == (2 if fallback else 1)
+
+
+def test_wall_reference_coordinates_count_toward_the_build_budget(monkeypatch):
+    from types import SimpleNamespace
+    from drbx.fci_nodal.case.budget import BuildBudget
+    from drbx.fci_nodal.operator_build.parallel.memory import _walls
+
+    table = SimpleNamespace(width=2)
+    planes = np.array([0, 1, 0])
+    workspace = 224 * table.width + 4096
+    # This owner holds two wall rows, each with four float64 coordinates.
+    budget = BuildBudget(workspace + 2 * 4 * 8 - 1)
+    monkeypatch.setattr(budget, "remaining", lambda stage: budget.limit)
+    with pytest.raises(MemoryError, match="Wall observations and MMS coordinates"):
+        _walls(None, table, None, None, 0, 1, planes, None, budget, 0)
 
 
 def test_quadrature_budget_keeps_interleaved_pairs_together():
