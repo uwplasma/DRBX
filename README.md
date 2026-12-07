@@ -340,6 +340,8 @@ A density blob, seeded uniform along the toroidal planes and advanced by the nod
 <img src="docs/media/fci_nodal_blob_potential.webp" width="720" alt="Potential perturbation of the blob run">
 
 The potential of the same run minus that of the run without the blob, on every second plane.
+The [data preparation script](examples/stellarator/fci_nodal_movie_data.py)
+and [renderer](examples/stellarator/fci_nodal_movies.py) give the commands to recreate the movies.
 
 The archived HSX geometry figure uses the coils in
 [`examples/inputs/hsx/coils.hsx`](examples/inputs/hsx/coils.hsx) (QHS currents)
