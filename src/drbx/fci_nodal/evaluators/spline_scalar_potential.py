@@ -22,7 +22,7 @@ Two parts live here:
 
 * :class:`JaxSplinePotential` -- the immutable PyTree evaluator (values, first
   derivatives, the fixed-iteration Newton solve of ``eta_hat(R, phi, Z) = eta``
-  for ``phi`` with implicit differentiation through :func:`jax.lax.custom_root`),
+  for ``phi`` with implicit differentiation through :func:`jax.custom_jvp`),
   usable inside ``jit``/``vmap``/nested ``jacfwd``;
   :class:`SplineScalarPotentialEvaluator` is its NumPy-facing
   :class:`~drbx.geometry.ScalarPotential_evaluator.ScalarPotentialEvaluator`.
@@ -44,6 +44,7 @@ exact prolongation needs.  The fit refuses any other box.
 from __future__ import annotations
 
 from .magnetic_field_evaluator import _points
+from functools import partial
 import json
 import math
 import time
@@ -245,31 +246,40 @@ class JaxSplinePotential:
 
         The iteration count is fixed (no data-dependent control flow) and the residual is not wrapped: the solution
         is the root near ``phi_start``.  Derivatives with respect to ``R``, ``Z``, ``eta`` and the spline leaves come
-        from the implicit-function theorem through :func:`jax.lax.custom_root`
+        from the implicit-function theorem through :func:`jax.custom_jvp`
         (``dphi = (deta - eta_R dR - eta_Z dZ - d_c eta . dc) / eta_phi``), so they are exact for converged roots
-        and compose with nested forward-mode differentiation; ``phi_start`` receives no derivative.
+        and support reverse mode and nested forward mode; ``phi_start`` receives no derivative.
         """
 
         R, Z, eta, phi_start = jnp.broadcast_arrays(*(jnp.asarray(a, jnp.float64) for a in (R, Z, eta, phi_start)))
-        iterations = int(iterations)
+        return _solve_phi(self, R, Z, eta, phi_start, int(iterations))
 
-        def residual(phi):
-            return self.eta(R, phi, Z) - eta
 
-        def solve(_residual, start):
-            def body(_, phi):
-                value, dphi = self._value_and_dphi(R, phi, Z)
-                return phi - (phi - self.phi0 + value / self.G - eta) / (1.0 + dphi / self.G)
+@partial(jax.custom_jvp, nondiff_argnums=(5,))
+def _solve_phi(spline, R, Z, eta, start, iterations):
+    def body(_, phi):
+        value, dphi = spline._value_and_dphi(R, phi, Z)
+        return phi - (phi - spline.phi0 + value / spline.G - eta) / (1.0 + dphi / spline.G)
 
-            return lax.fori_loop(0, iterations, body, start)
+    if iterations <= 0:
+        return start
+    # The first update gives the loop carry the same shard variation as its body,
+    # including when the caller supplies a replicated starting angle.
+    return lax.fori_loop(1, iterations, body, body(0, start))
 
-        def tangent_solve(linear, rhs):
-            # A pointwise residual has diagonal linearization. Preserve the
-            # local shard variation of rhs when probing its diagonal.
-            probe = jnp.copysign(jnp.ones_like(rhs), rhs)
-            return (rhs * probe) / linear(probe)
 
-        return lax.custom_root(residual, lax.stop_gradient(phi_start), solve, tangent_solve)
+@_solve_phi.defjvp
+def _solve_phi_jvp(iterations, primals, tangents):
+    spline, R, Z, eta, start = primals
+    dspline, dR, dZ, deta, _ = tangents
+    phi = _solve_phi(spline, R, Z, eta, start, iterations)
+    _, dvalue_dphi = spline._value_and_dphi(R, phi, Z)
+
+    def eta_at_root(potential, r, z):
+        return potential.eta(r, phi, z)
+
+    _, deta_at_root = jax.jvp(eta_at_root, (spline, R, Z), (dspline, dR, dZ))
+    return phi, (deta - deta_at_root) / (1.0 + dvalue_dphi / spline.G)
 
 
 # ---------------------------------------------------------------------------------------------------------------------
