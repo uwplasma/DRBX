@@ -6,6 +6,8 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
+
+from tests.sharded_inputs import stack_on_devices
 from jax.sharding import Mesh, PartitionSpec as P
 
 from drbx.fci_braginskii.geometry.fci_geometry import (
@@ -858,7 +860,7 @@ def test_polar_axis_regular_rule_exchanges_theta_shards() -> None:
         owned = 100.0 * i + 10.0 * j + k
         return field.at[layout.owned_slices_cell].set(owned)
 
-    fields = jax.device_put_sharded(
+    fields = stack_on_devices(
         [make_field(0), make_field(1)], jax.local_devices()[:2]
     )
     filled = jax.pmap(
@@ -1288,7 +1290,7 @@ def test_two_shard_nonperiodic_exchange_fills_only_internal_faces() -> None:
         owned = (100.0 + 10.0 * shard) * jnp.ones(owned_shape)
         return field.at[layout.owned_slices_cell].set(owned)
 
-    fields = jax.device_put_sharded(
+    fields = stack_on_devices(
         [make_field(0), make_field(1)], jax.local_devices()[:2]
     )
     exchanged = jax.pmap(
@@ -1334,7 +1336,7 @@ def test_two_shard_reverse_halo_accumulator_routes_nonperiodic_faces_and_compone
             field = field.at[h + 1, h, h].set(jnp.array([11.0, 13.0]))
         return field
 
-    fields = jax.device_put_sharded(
+    fields = stack_on_devices(
         [make_upper_payload(0), make_upper_payload(1)], jax.local_devices()[:2]
     )
     accumulated = jax.pmap(
@@ -1390,7 +1392,7 @@ def test_two_shard_compact_face_contribution_is_unique_and_conservative() -> Non
             field = field.at[h + 2, h + 1, h + 1].set(17.0)
         return field
 
-    payload = jax.device_put_sharded(
+    payload = stack_on_devices(
         [evaluator_rows(0), evaluator_rows(1)], jax.local_devices()[:2]
     )
     owners = jax.pmap(
