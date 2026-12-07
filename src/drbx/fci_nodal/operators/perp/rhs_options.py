@@ -6,7 +6,6 @@ from typing import NamedTuple
 
 import jax
 
-from .curvature_absolute import ABSOLUTE_METHODS
 from .boundary_kinds import DIRICHLET, NEUMANN
 from .sbp_curvature import PSI_VARIANTS
 
@@ -28,7 +27,6 @@ class PerpendicularOptions:
     phi_mode: str = "solve"
     psi: str = "phi_plus_tau_pi"
     bracket_c_kappa: float = 1.0
-    absolute_method: str = "closed_form"
     laplacian_c_kappa: float = 1.0
     phi_rtol: float = 1e-10
     phi_maxit: int = 200
@@ -65,8 +63,6 @@ class PerpendicularOptions:
             raise ValueError(f"phi_mode must be one of {_PHI_MODES}, got {self.phi_mode!r}")
         if self.psi not in PSI_VARIANTS:
             raise ValueError(f"psi must be one of {PSI_VARIANTS}, got {self.psi!r}")
-        if self.absolute_method not in ABSOLUTE_METHODS:
-            raise ValueError(f"absolute_method must be one of {ABSOLUTE_METHODS}, got {self.absolute_method!r}")
         if not self.phi_maxit >= 1:
             raise ValueError(f"phi_maxit must be >= 1, got {self.phi_maxit}")
 
