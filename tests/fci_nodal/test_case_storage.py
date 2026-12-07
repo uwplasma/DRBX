@@ -59,3 +59,19 @@ def test_column_shards_preserve_disk_order(tmp_path):
     with CaseReader(path) as reader:
         reader.verify_all()
         np.testing.assert_array_equal(reader.read("columns"), data)
+
+
+def test_owner_checksums_cover_non_mass_arrays(tmp_path):
+    path = tmp_path / "case.nc"
+    with CaseWriter(path) as writer:
+        for owner in range(2):
+            writer.write(f"owners/{owner:04d}/mass/parallel", [1., 2.])
+            writer.write(f"owners/{owner:04d}/layout/hit_ids", [0, 1])
+    with Dataset(path, "a") as nc:
+        nc["owners/0001/layout/hit_ids"][1] = 8
+    with CaseReader(path) as reader:
+        assert reader.case_id == writer.case_id
+        np.testing.assert_array_equal(reader.read("owners/0000/layout/hit_ids"), [0, 1])
+        np.testing.assert_array_equal(reader.read("owners/0001/mass/parallel"), [1., 2.])
+        with pytest.raises(ValueError, match="checksum.*layout/hit_ids"):
+            reader.read("owners/0001/layout/hit_ids")
