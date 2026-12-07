@@ -1810,10 +1810,6 @@ class LocalCutWallBC3D(_DataclassPyTreeMixin):
     def n_wall_faces(self) -> int:
         return int(self.max_wall_faces)
 
-    @property
-    def n_active(self) -> jnp.ndarray:
-        return jnp.sum(self.active)
-
     @classmethod
     def empty(cls, max_wall_faces: int) -> "LocalCutWallBC3D":
         max_wall_faces = int(max_wall_faces)

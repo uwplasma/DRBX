@@ -73,7 +73,6 @@ def test_ensure_docs_media_uses_configured_cache_dir(
         shutil.copyfile(source_archive, destination)
 
     monkeypatch.setenv("DRBX_ARTIFACT_CACHE_DIR", str(cache_dir))
-    monkeypatch.delenv("DRBX_ARTIFACT_CACHE", raising=False)
     monkeypatch.delenv("DRBX_OFFLINE_ARTIFACTS", raising=False)
     monkeypatch.setattr(artifacts, "_download_release_asset", fake_download)
 

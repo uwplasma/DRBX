@@ -49,10 +49,6 @@ class LinearModes:
     def dominant_growth_rate(self) -> jnp.ndarray:
         return self.growth_rates[0]
 
-    @property
-    def dominant_frequency(self) -> jnp.ndarray:
-        return self.frequencies[0]
-
 
 def jacobian_operator(rhs, equilibrium):
     """Dense Jacobian ``A = d(rhs)/d(state)`` of a JAX rhs about ``equilibrium``.

@@ -26,10 +26,6 @@ class ChargedSpeciesMetadata:
     atomic_mass: float
 
     @property
-    def current_factor(self) -> float:
-        return self.charge / self.atomic_mass
-
-    @property
     def alpha_factor(self) -> float:
         return (self.charge * self.charge) / self.atomic_mass
 
