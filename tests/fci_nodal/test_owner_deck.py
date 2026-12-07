@@ -203,19 +203,23 @@ def test_owner_deck_rejects_conflicting_settings(tmp_path, owner_setting, tables
         main(["inspect", str(deck)])
 
 
-@pytest.mark.parametrize("settings, expected", [
-    ("", {}),
-    ("face_record_chunk = 65536", {"face_record_chunk": 65536}),
-    ('device = "cpu"', {}),
-    ('device = "gpu"', {"device": "gpu"}),
+@pytest.mark.parametrize("owner_setting, settings, visible, expected", [
+    ("", "", False, {}),
+    ("", "face_record_chunk = 65536", False, {"face_record_chunk": 65536}),
+    ("", 'device = "cpu"', True, {}),
+    ("", 'device = "gpu"', False, {"device": "gpu"}),
+    ("", "", True, {"device": "gpu"}),
+    ("owners = 2", "", True, {}),
+    ("", 'launch_mode = "per_owner"', True, {}),
 ])
-def test_deck_forwards_only_configured_run_settings(tmp_path, monkeypatch, settings, expected):
-    deck = write_deck(tmp_path, tables=f"[mms]\n{settings}")
+def test_deck_forwards_only_configured_run_settings(tmp_path, monkeypatch, owner_setting, settings, visible, expected):
+    deck = write_deck(tmp_path, owner_setting, tables=f"[mms]\n{settings}")
     _, config = load_deck(deck)
     publication = tmp_path / "case/case.nc"
     publication.parent.mkdir(parents=True)
     publication.touch()
     monkeypatch.setattr(nodal_deck, "_check_publication", lambda *_: None)
+    monkeypatch.setattr(nodal_deck, "gpu_visible", lambda: visible)
 
     def run_mms(directory, options, *, stage_threads, build_options):
         assert {key: options[key] for key in ("face_record_chunk", "device") if key in options} == expected

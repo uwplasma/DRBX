@@ -260,9 +260,11 @@ created from the residual and exterior state for each stage.
 
 Set `mms.face_record_chunk` to a positive integer to control the number of face
 records evaluated in each scan step of the advance. When omitted, the run uses
-the value stored in the built operators. The override is part of the run and checkpoint identity. Set `mms.device = "gpu"` to advance on the first
-visible GPU with local launch and one owner. CPU is the default, and build,
-wall data and preparation run on CPU. GPU results agree with CPU results to
+the value stored in the built operators. The override is part of the run and
+checkpoint identity. With local launch and one owner, the advance runs on
+the first GPU that JAX finds (`mms.device = "auto"`, the default) and on CPU
+otherwise; set `mms.device = "cpu"` or `"gpu"` to choose. Build, wall data and
+preparation run on CPU. GPU results agree with CPU results to
 round-off, with last-bit differences expected. Supply a GPU-enabled JAX
 installation matching the installed JAX version. DRBX does not install it.
 

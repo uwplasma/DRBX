@@ -71,14 +71,15 @@ class MmsConfig:
     segment_steps: int | None = None
     checkpoint_interval_seconds: float | None = None
     face_record_chunk: int | None = None
-    device: str = "cpu"
+    device: str = "auto"
 
     def __post_init__(self):
         from .mms.restart import segment_controls
 
         segment_controls(vars(self))
         validate_face_record_chunk(self.face_record_chunk)
-        validate_mms_device(self.device, self.launch_mode)
+        if self.device != "auto":
+            validate_mms_device(self.device, self.launch_mode)
         if self.field_profile not in FIELD_PROFILE_NAMES or self.wall_law not in WALL_LAW_NAMES:
             raise ValueError("[mms] requires wall_flat_temperature or prescribed_wall_heat_flux and wall_law conducting_wall or floating_wall")
         if self.max_steps is not None and self.max_steps < 1:
@@ -90,6 +91,21 @@ class MmsConfig:
         timeout = self.run_timeout_seconds
         if timeout is not None and (timeout <= 0 or not isfinite(timeout)):
             raise ValueError("[mms] run_timeout_seconds must be positive and finite")
+
+
+def gpu_visible():
+    """Whether JAX finds a GPU, asked in a child process so that this one holds no GPU memory."""
+    import os
+    import subprocess
+    import sys
+    from importlib.util import find_spec
+
+    if os.environ.get("CUDA_VISIBLE_DEVICES") == "" or not any(
+            find_spec(f"jax_cuda{version}_plugin") for version in (12, 13)):
+        return False
+    env = dict(os.environ, JAX_PLATFORMS="cuda", XLA_PYTHON_CLIENT_PREALLOCATE="false")
+    return subprocess.run([sys.executable, "-c", "import jax; jax.devices('gpu')"], env=env,
+                          capture_output=True).returncode == 0
 
 
 def tables():
@@ -108,7 +124,8 @@ def resolve_case_options(config):
 
     run, geometry = config["fci_nodal"], config["geometry"]
     field, mms = config["field_filter"], config["mms"]
-    validate_mms_device(mms.device, mms.launch_mode, owners=run.owners)
+    if mms.device != "auto":
+        validate_mms_device(mms.device, mms.launch_mode, owners=run.owners)
     limits = mms.rank_rss_limit_bytes is not None or mms.run_timeout_seconds is not None
     if limits and mms.launch_mode == "local":
         raise ValueError("[mms] rank RSS and timeout options require launch_mode = 'per_owner'")
@@ -202,8 +219,13 @@ def run(config, say):
     run_options.update(segment_controls(vars(mms)))
     if mms.face_record_chunk is not None:
         run_options["face_record_chunk"] = mms.face_record_chunk
-    if mms.device == "gpu":
-        run_options["device"] = mms.device
+    device = mms.device
+    if device == "auto":
+        device = "gpu" if mms.launch_mode == "local" and options.owner_parts == 1 and gpu_visible() else "cpu"
+    if device == "gpu":
+        run_options["device"] = device
+    if mms.device == "auto":
+        print(f"MMS device: {device}. Set [mms] device to cpu or gpu to override.", flush=True)
     result = run_mms(case_dir, run_options, stage_threads=options.stage_threads, build_options=options)
     if result.get("paused"):
         say(f"paused after {result['steps']} steps at t={result['time']:.6g}; run again to resume")
