@@ -379,6 +379,11 @@ Two-field shifted-torus rollout: reverse-mode gradient in the initial amplitude 
 
 ## HSX FCI drift-reduced Braginskii
 
+The CLI reports geometry, cache and integration progress on JAX process zero.
+Use `drbx run <deck> --quiet` to suppress routine status. Python calls to
+`drbx.run(deck)` are quiet by default. Pass `quiet=False` to see progress.
+Cache failures and rejected-step diagnostics remain visible on standard error.
+
 `[model] backend = "fci_braginskii"`
 
 Seven-field Boussinesq model (electrostatic; `[physics] electromagnetic = true` adds A_par) on the HSX toroidal FCI geometry, IMEX-SSP222 with an FGMRES potential solve (`HsxBlobConfig`; [HSX backend](fci_braginskii_hsx_backend.md)). With a `[geometry]` table the geometry is built from the shipped HSX coils and vessel (`build_hsx_simulation_geometry`) and cached.

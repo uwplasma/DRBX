@@ -329,3 +329,65 @@ def test_production_split_metadata_contract_is_recorded():
     assert '"production_characteristic_solver": "canonical-face-state"' in source
     assert '"production_characteristic_solver_source": "fixed production method"' in source
     assert "DRBX_PRODUCTION_CHARACTERISTIC_SOLVER" not in source
+
+
+@pytest.mark.parametrize("process_index", [0, 1])
+@pytest.mark.parametrize("quiet", [None, True, False], ids=["default", "quiet", "verbose"])
+def test_hsx_deck_status_and_artifacts(
+    monkeypatch, tmp_path, capsys, fake_geometry_artifact, process_index, quiet
+):
+    import drbx
+    import jax
+    from drbx.fci_braginskii import run as hsx
+    from drbx.fci_braginskii.geometry_build import fci_simulation_geometry, hsx_simulation_geometry
+
+    monkeypatch.setattr(jax, "process_index", lambda: process_index)
+    fake_geometry_artifact(hsx)
+    _install_toroidal_rlp_mocks(monkeypatch, hsx)
+    monkeypatch.setattr(hsx, "make_shard_mesh", lambda *_: object())
+    monkeypatch.setattr(hsx, "build_local_fci_geometries", lambda *_a, **_k: _sharded_geometry())
+    monkeypatch.setattr(hsx, "build_initial_state", lambda *_a, **_k: object())
+    monkeypatch.setattr(hsx, "_aggregate_initial_owner_state", lambda state, _host: state)
+    monkeypatch.setattr(hsx, "_assert_owner_sparse", lambda *_a, **_k: None)
+    monkeypatch.setattr(
+        fci_simulation_geometry,
+        "audit_fci_simulation_geometry_checksums",
+        lambda path: {"valid": (path / "manifest.json").is_file()},
+    )
+    builds = []
+
+    def build_geometry(config, *, say):
+        say("[geometry] fitting scalar-potential coordinate")
+        config.output.mkdir(parents=True)
+        (config.output / "manifest.json").write_text("{}")
+        builds.append(config.output)
+
+    def integrate(_state, *, say, num_steps, timestep, output_path, **_kwargs):
+        for step in range(1, num_steps + 1):
+            say(f"step {step}/{num_steps}")
+        np.savez(output_path, time=timestep * np.arange(num_steps + 1))
+
+    monkeypatch.setattr(hsx_simulation_geometry, "build_hsx_simulation_geometry", build_geometry)
+    monkeypatch.setattr(hsx, "run_full_eb", integrate)
+    history = tmp_path / "history.npz"
+    deck = {
+        "model": {"backend": "fci_braginskii"},
+        "geometry": {"resolution": [4, 8, 12], "cache_dir": str(tmp_path / "cache")},
+        "fci_braginskii": {"output": str(history), "num_steps": 2, "final_time": 0.002},
+    }
+    kwargs = {} if quiet is None else {"quiet": quiet}
+    for cache_state in ("miss", "hit"):
+        assert drbx.run(deck, **kwargs) is None
+        captured = capsys.readouterr()
+        assert captured.err == ""
+        if quiet is False and process_index == 0:
+            assert f"[geometry-cache] {cache_state}" in captured.out
+            assert ("fitting scalar-potential coordinate" in captured.out) == (cache_state == "miss")
+            assert "num_steps=2" in captured.out
+            assert "step 1/2" in captured.out and "step 2/2" in captured.out
+        else:
+            assert captured.out == ""
+
+    assert len(builds) == 1 and (builds[0] / "manifest.json").is_file()
+    with np.load(history) as data:
+        np.testing.assert_allclose(data["time"], [0.0, 0.001, 0.002])
