@@ -1,20 +1,21 @@
 """Render the README movies of the fci_nodal HSX grid and the seeded blob runs.
 
-DATA is the npz written by the blob runs (n and phi of the blob run minus the run without the
-blob, node positions, the u = 1 vessel surface and the coil-field lines). Run from the
-repository root with drbx[viz] installed:
+The input contains the difference between the seeded and background runs, the
+node positions, the u = 1 vessel surface and the coil-field lines. To regenerate
+it, follow the instructions in examples/stellarator/fci_nodal_movie_data.py.
+Run from the repository root with drbx[viz] installed.
 
-    python examples/stellarator/fci_nodal_movies.py
+    PYTHONPATH=src python examples/stellarator/fci_nodal_movies.py
 
-Writes three animated WebP files (white background, smooth colour maps (magma_r for the density, coolwarm for the potential), the camera
-orbits once while time runs forward and back, so each loop is seamless).
+The camera orbits once while time runs forward and back. The renderer writes
+three animated WebP files.
 """
 
 from pathlib import Path
 
 import numpy as np
 import pyvista as pv
-from PIL import Image
+from PIL import Image, ImageDraw
 from scipy.spatial import Delaunay
 
 # ---- PARAMETERS ----------------------------------------------------------
@@ -24,6 +25,7 @@ FRAMES, FPS, SIZE, QUALITY = 96, 15, (720, 480), 40   # frames per loop, rate, p
 RENDER = (1440, 960)                                    # rendered at twice the size, then downscaled
 # ---------------------------------------------------------------------------
 
+OUT.mkdir(parents=True, exist_ok=True)
 d = np.load(DATA, allow_pickle=True)
 times, P, E = d["t"], int(d["P"]), int(d["n_eta"])
 xyz, plane, local, active = d["xyz"], d["plane"], d["local"], d["active"]
@@ -53,7 +55,7 @@ def render(name, build, update, title):
     p = pv.Plotter(off_screen=True, window_size=RENDER)
     p.set_background("white")
     walls(p)
-    build(p)
+    bar = build(p)
     label = p.add_text(title(0), position=(24, 20), font_size=11, color="black")
     images = []
     for f in range(FRAMES):
@@ -64,8 +66,20 @@ def render(name, build, update, title):
         a = 0.6 + 2 * np.pi * phase
         p.camera_position = [(centre[0] + 4 * np.cos(a), centre[1] + 4 * np.sin(a), centre[2] + 2.3), tuple(centre), (0, 0, 1)]
         p.camera.view_angle = 30
+        if bar is not None:
+            p.camera.SetWindowCenter(0, -0.17)
+            p.camera.view_angle = 32
         p.render()
-        images.append(Image.fromarray(p.screenshot(return_img=True)).resize(SIZE, Image.LANCZOS).convert("RGB"))
+        frame = Image.fromarray(p.screenshot(return_img=True))
+        if bar is not None:
+            bounds = [0, 0, 0, 0]
+            bar.GetScalarBarRect(bounds, p.renderer)
+            x, y, width, height = bounds
+            top = frame.height - y - height
+            ImageDraw.Draw(frame).rectangle((x - 1, top - 1, x + width, top + height),
+                                            outline="#4b5563", width=2)
+        images.append(frame.resize(SIZE, Image.LANCZOS).convert("RGB"))
+    p.close()
     images[0].save(OUT / name, save_all=True, append_images=images[1:], duration=round(1000 / FPS), loop=0, quality=QUALITY, method=6)
     print(OUT / name, (OUT / name).stat().st_size, "bytes", flush=True)
 
@@ -76,9 +90,9 @@ def fields(field, cmap, clim, label, every):
     def build(p):
         for m in meshes.values():
             p.add_mesh(m, scalars="v", cmap=cmap, clim=clim, lighting=False, show_scalar_bar=False)
-        p.add_scalar_bar(title="", n_labels=3, fmt="%.2f", position_x=0.62, position_y=0.07, width=0.34, height=0.05,
-                         label_font_size=18, color="black")
-        p.add_text(label, position=(940, 150), font_size=11, color="black")
+        p.add_text(label, position=(895, 87), font_size=11, color="black")
+        return p.add_scalar_bar(title="", n_labels=3, fmt="%.2f", position_x=0.62, position_y=0.033,
+                                width=0.34, height=0.052, label_font_size=18, color="black")
 
     def update(i):
         for k, m in meshes.items():
@@ -87,14 +101,18 @@ def fields(field, cmap, clim, label, every):
     return build, update
 
 
+def field_title(i):
+    return f"HSX, N = {E}, t = {times[i]:.3f}"
+
+
 dn, dphi = d["dn"] * active, d["dphi"] * active
-title = lambda i: f"HSX, N = {E}, t = {times[i]:.3f}"
 top = float(dn.max())
 build, update = fields(dn, "magma_r", (0.0, top), "density perturbation", 1)
-render("fci_nodal_blob_density.webp", build, update, title)
+render("fci_nodal_blob_density.webp", build, update, field_title)
 a = float(np.percentile(np.abs(dphi), 98))
-build, update = fields(dphi, "coolwarm", (-a, a), "potential perturbation", max(1, E // 16))
-render("fci_nodal_blob_potential.webp", build, update, title)
+# Keep the sign changes readable by displaying at most 16 cross-sections.
+build, update = fields(dphi, "coolwarm", (-a, a), "potential perturbation", (E + 15) // 16)
+render("fci_nodal_blob_potential.webp", build, update, field_title)
 
 
 def geometry(p):
