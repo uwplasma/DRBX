@@ -29,7 +29,9 @@ pip install drbx
 git clone https://github.com/uwplasma/drbx && cd drbx && pip install -e .
 ```
 
-Python 3.12 or newer with JAX 0.12. CPU JAX is installed by default; for a GPU, install the
+Python 3.10 or newer with JAX 0.4.38 or newer. Python 3.10 installs at most JAX 0.6.2, which can
+constant-fold a CPU gather to wrong values (jax-ml/jax#33479, fixed in JAX 0.8.2); prefer Python 3.11
+or newer. CPU JAX is installed by default; for a GPU, install the
 matching JAX wheel following the
 [JAX guide](https://docs.jax.dev/en/latest/installation.html). ESSOS coil
 imports need `pip install "drbx[essos]"`; the 3D (PyVista, offscreen) renders in
@@ -365,7 +367,7 @@ pip install -e ".[dev]"   # or: pip install pytest pytest-xdist
 pytest -n 2 -q -m "not slow"
 ```
 
-CI runs the fast suite on Python 3.12 (CPU). Policy:
+CI runs the fast suite on Python 3.10, 3.12 and 3.14 (CPU, two host devices). Policy:
 [docs/testing_strategy.md](docs/testing_strategy.md).
 
 ## More

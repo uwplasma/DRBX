@@ -46,5 +46,7 @@ jobs:
       - name: Run full fast test suite
         env:
           DRBX_USE_FIXTURE_REFERENCE_ROOT: "1"
+          # two host devices, so the multi-owner shard_map tests run instead of skipping
+          XLA_FLAGS: --xla_force_host_platform_device_count=2
         run: |
           uv run pytest -q -m "not slow"

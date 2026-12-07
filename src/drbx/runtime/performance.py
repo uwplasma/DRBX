@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import os
 import platform
+import re
 import shlex
 import sys
 from pathlib import Path
@@ -65,8 +66,12 @@ def configure_jax_runtime(
     jax.config.update("jax_enable_x64", resolved_precision == "float64")
     drbx_opt_out = os.environ.get("DRBX_DISABLE_COMPILATION_CACHE", "").strip().lower()
     jax_cache_flag = os.environ.get("JAX_ENABLE_COMPILATION_CACHE", "").lower()
+    release = re.match(r"(\d+)\.(\d+)\.(\d+)", jax.__version__)
+    # CPU runs can return incorrect results with the persistent cache on these releases.
+    affected_release = release is not None and (0, 5, 0) <= tuple(map(int, release.groups())) < (0, 6, 1)
     if (
-        drbx_opt_out in {"1", "true", "yes", "on"}
+        affected_release
+        or drbx_opt_out in {"1", "true", "yes", "on"}
         or jax_cache_flag in {"0", "false", "f", "no", "n", "off"}
     ):
         jax.config.update("jax_enable_compilation_cache", False)

@@ -16,6 +16,10 @@ jax.config.update("jax_enable_x64", True)
 
 TE0 = F.reference_temperature_ev(5.0e-4)
 PARAMS = F.NeutralParameters(reference_density_m3=5.0e18, reference_temperature_ev=TE0, reaction_substeps=2)
+# One compiled step. An eager call retraces the reaction loop and solver closures and compiles 14 executables whose
+# memory maps are never released (Linux: ~1070 maps per step on jax 0.11.2, ~490 on 0.12.1); 80 eager steps
+# in one process exceeded vm.max_map_count (65530) on jax < 0.12 and LLVM failed with "Cannot allocate memory".
+STEP = jax.jit(FL.neutral_fluid_step, static_argnums=(9,))
 
 
 def _wall_loss(geometry, seed):
@@ -44,7 +48,7 @@ def test_recycling_closes_nuclei_with_the_wall_loss(geometry, coefficient):
         n = jnp.where(grid.owner, n - dt * loss, n)  # the IMEX wall leg
         source = F.recycled_neutral_source(loss, coefficient, grid.owner)
         before = float(F.inventories(n, Vi, Te, Ti, Nn, grid, PARAMS)[0])
-        n, Vi, Te, Ti, Nn, un, Tn, ledger, _ = FL.neutral_fluid_step(
+        n, Vi, Te, Ti, Nn, un, Tn, ledger, _ = STEP(
             n, Vi, Te, Ti, Nn, un, Tn, dt, grid, PARAMS, volume_source=source, volume_energy=0.125 * source)
         after = float(F.inventories(n, Vi, Te, Ti, Nn, grid, PARAMS)[0])
         # the split adds exactly the recycled particles, and reports them

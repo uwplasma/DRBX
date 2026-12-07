@@ -108,6 +108,31 @@ def test_explicit_cache_opt_out_disables_a_preconfigured_cache(tmp_path, switch,
     assert not list(drbx_cache.glob("*"))
 
 
+@pytest.mark.parametrize(
+    "version, enabled",
+    [("0.4.38", True), ("0.5.3", False), ("0.6.0rc1", False),
+     ("0.6.0.dev20250101", False), ("0.6.1", True), ("0.12.0rc1", True)],
+)
+def test_cache_policy_accepts_jax_release_suffixes(tmp_path, monkeypatch, version, enabled):
+    import jax
+    from jax.experimental.compilation_cache import compilation_cache
+
+    from drbx.runtime import configure_jax_runtime
+
+    updates = {}
+    monkeypatch.setattr(jax, "__version__", version)
+    monkeypatch.setattr(jax.config, "update", updates.__setitem__)
+    monkeypatch.setattr(compilation_cache, "set_cache_dir", lambda _: None)
+    monkeypatch.delenv("DRBX_DISABLE_COMPILATION_CACHE", raising=False)
+    monkeypatch.delenv("JAX_ENABLE_COMPILATION_CACHE", raising=False)
+    monkeypatch.delenv("DRBX_HOST_DEVICE_COUNT", raising=False)
+    monkeypatch.setenv("DRBX_PRECISION", "float64")
+    monkeypatch.setenv("DRBX_CACHE_DIR", str(tmp_path / "cache"))
+
+    assert (configure_jax_runtime() is not None) == enabled
+    assert updates["jax_enable_compilation_cache"] == enabled
+
+
 def test_precision_is_resolved_from_argument_then_config_then_environment(monkeypatch: pytest.MonkeyPatch) -> None:
     import numpy as np
 
