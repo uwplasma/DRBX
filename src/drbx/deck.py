@@ -595,6 +595,10 @@ def run_deck(path: str | Path | Mapping[str, Any], *, output_dir: Path | None = 
     if result is None:
         return None
     summary, arrays = result
+    import jax
+
+    if jax.process_index():  # on a multi-process run the first task writes
+        return None
     directory = Path(output_dir or output.directory or Path("output") / case)
     directory.mkdir(parents=True, exist_ok=True)
     payload = {"case_name": case, "backend": name, "results": summary,

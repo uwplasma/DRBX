@@ -411,6 +411,27 @@ carry alternating-sign structures confined to that layer.
 python examples/stellarator/hsx_fci_blob_render.py   # runs the backend, then renders the geometry figure and the movie (drbx[viz])
 ```
 
+## HPC and multi-device execution
+
+One process steps the 3D fields over the devices it sees with `jax.shard_map`:
+the GPUs of a node, or CPU devices set with `DRBX_HOST_DEVICE_COUNT`. Without
+that variable XLA threads already use the cores. Stepping across processes
+(several nodes) is opt-in and not yet validated.
+
+| Parameter / Setting | Default | Purpose |
+|---|---|---|
+| `DRBX_HOST_DEVICE_COUNT` / `configure_jax_runtime(host_device_count=N)` | unset (XLA threads across cores) | Sets `--xla_force_host_platform_device_count=N` before JAX import for multi-core CPU `shard_map` stepping |
+| `DRBX_PRECISION` / `--precision` (`float64` \| `float32`) | `float64` | Selects runtime floating-point precision |
+| `DRBX_CACHE_DIR` / `DRBX_DISABLE_COMPILATION_CACHE` | user cache dir / enabled | Points persistent XLA compilation cache to fast shared scratch on clusters (or disables it) |
+| `DRBX_DISTRIBUTED=1` | off | Under `srun`/`mpirun` with several tasks, `drbx run` joins them through `jax.distributed` and the first task writes the outputs. Without it a step of N tasks runs N independent copies |
+| `XLA_PYTHON_CLIENT_PREALLOCATE=false` | JAX preallocates | Lets several processes share a GPU |
+
+One node, all of its GPUs:
+
+```bash
+srun -N 1 -n 1 --gpus-per-node=4 drbx run examples/inputs/hsx_fci_blob.toml
+```
+
 ## Tests
 
 ```bash
