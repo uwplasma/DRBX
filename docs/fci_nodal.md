@@ -293,11 +293,8 @@ In either ranked mode, optionally set
 per-rank RSS cap and the launch wall-clock timeout. Omitting them leaves both
 deck limits unset. The worker guard and coordinator lifecycle limits still apply.
 
-On this commit every `per_owner` or `scheduler` run with more than one owner
-stops before its first step with
-`Q construction leaf checksum differs: .../wall_ids.npy`. Two owners in one
-process (`local`) agree with one owner to 2.3e-14 relative after 8 steps at
-resolution 16.
+At resolution 16, two owners in one process (`local`) agree with one owner
+to 2.3e-14 relative after eight steps.
 
 ## Accuracy
 

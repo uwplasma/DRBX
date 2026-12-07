@@ -15,17 +15,15 @@ drbx run examples/inputs/fci_nodal_mms.toml [--set table.key=value ...]
 ```
 
 - `inspect` validates the deck and prints the resolved options. It takes no `--set`.
-- `build` creates or resumes the stages `metric`, `field_table`, `polygon`,
-  `geometry`, `parallel_operators`, `perpendicular_operators` and
-  `owner_inputs`, then prints `published <receipt>`. Repeating it with the same
-  settings checks the receipts and returns.
-- `run` prepares `wall_data` and `mms_prepare`, advances the MMS in `mms_run`
+- `build` fits the field, traces polygons, assembles the operators and publishes
+  `case.nc`. `--verify-only` checks the deck settings and the published arrays.
+- `run` prepares the manufactured solution, advances it in `mms_run`
   and prints `advanced <steps> MMS steps to t=<time>`. Exit status 3 means a
   segment budget paused the run; repeat the command to resume.
 - `--set table.key=value` overrides one deck key (TOML value syntax; bare
-  words are strings). Pass the same `geometry.workers` and `parallel.workers`
-  to `build` and `run`: `run` refuses other values with
-  `Built case geometry options differ from the deck: workers`.
+  words are strings). Build placement uses `fci_nodal.build_devices`, and
+  `fci_nodal.threads` sets the thread limit. Both can change without changing the
+  scientific settings.
 
 ## A minimal deck
 
@@ -34,7 +32,7 @@ drbx run examples/inputs/fci_nodal_mms.toml [--set table.key=value ...]
 backend = "fci_nodal"              # selects this backend
 
 [fci_nodal]
-case_dir = "case"                  # build products, receipts, MMS output
+case_dir = "case"                  # case.nc, tracing checkpoints and MMS output
 resolution = 16                    # nodal resolution = number of eta planes
 symmetry = "nfp"                   # build one field period and replicate it
 field_periods = 4                  # HSX; owners = 1 and threads = 2 by default
@@ -45,15 +43,11 @@ vessel_path = "vessel_hsx_flare.txt"
 makegrid_currents = [10722.0, 10722.0, 10722.0, 10722.0, 10722.0, 10722.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
 rings = 9                          # rings in the polygon band
 resolution = [16, 16, 16]          # dense metric output grid
-workers = 8                        # polygon tracing and geometry processes
 
 [field_filter]
 max_harmonic_per_period = 3
 samples_per_period = 64
 table_grid = [257, 256, 1.02]      # radial, poloidal samples, max logical radius
-
-[parallel]
-workers = 8                        # indexed parallel construction processes
 
 [mms]
 wall_law = "floating_wall"         # or "conducting_wall"
@@ -66,9 +60,10 @@ Relative paths resolve from the deck file. The
 
 ## What a build costs
 
-Resolution 16, one 64-core node (EPYC 7763), workers pinned to cores
-`0..W-1`, `workers` = `threads` = W; memory is the proportional set size
-(PSS) peak of the build process tree:
+These build measurements use the former process-based implementation.
+Resolution 16 ran on one 64-core EPYC 7763 node with W workers pinned to
+cores `0..W-1` and the same thread limit. Memory is the peak proportional
+set size (PSS) of the process tree.
 
 | Workers | 1 | 8 | 16 | 32 | 64 |
 | --- | ---: | ---: | ---: | ---: | ---: |
@@ -79,9 +74,7 @@ Scaling stops at 32 workers: 64 workers take the same time with twice the
 memory. Geometry uses one process per source plane (4 at resolution 16), so it
 takes 170 s at any count from 8 up; polygon tracing gains nothing past 32
 workers; `perpendicular_operators` and `owner_inputs` use 1–4 cores at any
-count. Each polygon worker holds about 0.9 GiB: set both `workers` keys to
-`min(physical cores, 32, available RAM / 1.2 GiB)`. Worker and thread counts
-are part of each stage's identity, so changing them rebuilds instead of resuming.
+count. Each polygon worker holds about 0.9 GiB in these measurements.
 
 Larger resolutions, 64 workers, one build each. "Full" is a build from scratch
 (PSS); "from polygon" reused the metric and field table, which do not depend
@@ -134,13 +127,10 @@ Owners split the eta planes into slabs of at least four planes, so
 (`Zernike core-ring layout needs n divisible by 8`). Build each owner count in
 its own `case_dir`.
 
-On this commit `per_owner` and `scheduler` launches with more than one owner
-stop before the first step with
-`Q construction leaf checksum differs: .../wall_ids.npy` (fixed in open PR #169),
-resolution 32 and higher accept one owner only, and the GPU takes one owner
-with local launch. The multi-owner numbers below were measured with the
-checksum fix of #169 and, at resolution 32 and higher, with the one-owner lock
-lifted; every multi-owner state agreed with one owner to 8.5e-14 after 8 steps.
+Resolution 32 and higher accept one owner only, and the GPU takes one owner
+with local launch. The benchmarks below used a prototype with the one-owner
+limit lifted at resolution 32 and higher. Every multi-owner state agreed with
+one owner to 8.5e-14 after 8 steps.
 
 | Resolution | One owner, s | Best on one node, s | Owners, launch | Two nodes, s | Four nodes, s |
 | ---: | ---: | ---: | --- | ---: | ---: |
@@ -197,12 +187,11 @@ The CLI prints `<deck>: <message>` and exits:
 
 ## Batch scripts
 
-`examples/fci_nodal/laptop_build_run.sh` builds with 8 workers and runs 3 steps.
-`examples/fci_nodal/slurm_build_run.sh` builds with 64 workers on one node and
-runs 39 steps on one GPU; replace its account and partition placeholders.
+`examples/fci_nodal/laptop_build_run.sh` builds on the local CPU and runs three
+steps. `examples/fci_nodal/slurm_build_run.sh` builds on one node and runs 39
+steps on one GPU. Replace its account and partition placeholders.
 
 ## Open pull requests
 
-Open PRs against `backend_dev` change parts of this page: #164 (`run` with other
-worker counts), #165 (differentiable RHS), #166 (physical driver), #167 (its
-history and restart), #168 (wider jax range), #169 (multi-process owner runs).
+Related work includes #165 (differentiable RHS), #166 (physical driver),
+#167 (history and restart), and #168 (JAX compatibility).
