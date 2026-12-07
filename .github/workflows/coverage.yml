@@ -50,7 +50,6 @@ jobs:
             --ignore-glob=tests/test_fci_*.py \
             --ignore-glob=tests/test_mms_shifted_torus_*.py \
             --ignore-glob=tests/test_mms_slab_*.py \
-            --ignore-glob=tests/test_multigrid_*.py \
             --ignore-glob=tests/test_shifted_torus_*.py
           uv run pytest -q -m "not slow" --cov=drbx --cov-branch --cov-append \
             tests/test_fci_halo.py \
@@ -58,7 +57,6 @@ jobs:
             tests/test_fci_operators.py \
             tests/test_fci_operators_domain_decomp.py \
             tests/test_mms_shifted_torus_EB.py \
-            tests/test_multigrid_preconditioner.py \
             tests/test_shifted_torus_EB_blob.py
       - name: Fetch the QA wout and coil JSON from ESSOS
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
