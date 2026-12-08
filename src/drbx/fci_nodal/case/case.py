@@ -99,7 +99,7 @@ def _case_lock(case):
         os.close(lock)
 
 
-def _settings(name, *, stage_threads=2, host_cpu_devices=1, device="cpu"):
+def _settings(name, *, device, stage_threads=2, host_cpu_devices=1):
     threads = str(stage_threads)
     settings = {
         **{key: threads for key in ("NPROC", "OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS",
@@ -159,7 +159,7 @@ def build_case(options: CaseOptions, case_dir):
     """Build with one coordinating process and publish one case.nc."""
     directory = Path(case_dir).resolve()
     with _case_lock(directory):
-        settings = _settings("build", stage_threads=options.stage_threads,
+        settings = _settings("build", device="cpu", stage_threads=options.stage_threads,
                              host_cpu_devices=options.build_devices)
         settings["JAX_NUM_CPU_DEVICES"] = str(options.build_devices)
         return _execute("build", options, directory, {}, settings)
