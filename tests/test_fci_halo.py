@@ -6,6 +6,8 @@ import jax
 import jax.numpy as jnp
 import pytest
 
+from tests.sharded_inputs import stack_on_devices
+
 from drbx.geometry import (
     FCI_DEP_CUT_WALL,
     FCI_DEP_FIELD_INTERIOR,
@@ -395,7 +397,7 @@ def test_polar_axis_regular_rule_exchanges_theta_shards() -> None:
         owned = 100.0 * i + 10.0 * j + k
         return field.at[layout.owned_slices_cell].set(owned)
 
-    fields = jax.device_put_sharded(
+    fields = stack_on_devices(
         [make_field(0), make_field(1)], jax.local_devices()[:2]
     )
     filled = jax.pmap(
@@ -628,7 +630,7 @@ def test_two_shard_nonperiodic_exchange_fills_only_internal_faces() -> None:
         owned = (100.0 + 10.0 * shard) * jnp.ones(owned_shape)
         return field.at[layout.owned_slices_cell].set(owned)
 
-    fields = jax.device_put_sharded(
+    fields = stack_on_devices(
         [make_field(0), make_field(1)], jax.local_devices()[:2]
     )
     exchanged = jax.pmap(
