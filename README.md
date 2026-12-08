@@ -3,7 +3,10 @@
 [![Tests](https://github.com/uwplasma/drbx/actions/workflows/test.yml/badge.svg)](https://github.com/uwplasma/drbx/actions/workflows/test.yml)
 [![Docs](https://github.com/uwplasma/drbx/actions/workflows/docs.yml/badge.svg)](https://github.com/uwplasma/drbx/actions/workflows/docs.yml)
 [![PyPI](https://img.shields.io/pypi/v/drbx.svg)](https://pypi.org/project/drbx/)
+[![Coverage](https://github.com/uwplasma/drbx/actions/workflows/coverage.yml/badge.svg)](https://github.com/uwplasma/drbx/actions/workflows/coverage.yml)
+[![Python](https://img.shields.io/pypi/pyversions/drbx.svg)](https://pypi.org/project/drbx/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+[![JAX](https://img.shields.io/badge/JAX-enabled-0a9396.svg)](https://jax.readthedocs.io/)
 
 DRBX is a JAX code for drift-reduced Braginskii fluid simulations of edge and
 scrape-off-layer (SOL) plasma turbulence. Parallel operators use the
@@ -101,6 +104,24 @@ Each panel compares a component with an analytic or published reference.
 
 The gradient through three steps of the HSX 16^3 driver agrees with central differences to 2e-7 (`slow` test, not part of the figure). `PYTHONPATH=src:. python examples/validation_overview.py` regenerates the figure; the first run builds the HSX geometry (about 8 min) and the script takes about 6 min after that.
 
+Each benchmark below also has a test and an example that regenerates its figure:
+
+| Case | Anchor | What is checked |
+|------|--------|-----------------|
+| Method of manufactured solutions | Riva et al., *Phys. Plasmas* 21, 062301 (2014); Dudson et al. 23, 062303 (2016) | operator / 1D-fluid / FCI convergence order 2 |
+| Resistive drift-wave dispersion | Dudson et al., *Comput. Phys. Commun.* 180, 1467 (2009) | growth rate and frequency vs analytic |
+| Shear-Alfven wave dispersion | Stegmeir et al., *Phys. Plasmas* 26, 052517 (2019) | phase velocity vs analytic (with electron inertia) |
+| Interchange / Rayleigh-Taylor | curvature-driven flute dispersion | growth rate vs `sqrt(g kappa) k_y/k` |
+| FCI on non-axisymmetric geometry | Shanahan et al., *PPCF* 61, 025007 (2019) | parallel-operator MMS; grad vs finite difference 6e-11 |
+| Rotating-ellipse FCI | Stegmeir et al., *Comput. Phys. Commun.* 198, 139 (2016) | second-order parallel gradient; shape-differentiable; seeded filament |
+| Island-divertor field | Shanahan et al., *J. Plasma Phys.* 90 (2024) | island chains, stochastic edge, emergent open SOL |
+| Open-field-line SOL | Stangeby, *The Plasma Boundary of Magnetic Fusion Devices* (2000) | target density half upstream; Bohm flux at the target face |
+| Neutrals and recycling | Dudson et al., *Comput. Phys. Commun.* 296, 108991 (2024); AMJUEL | exact plasma-neutral particle and momentum conservation |
+| SD1D 1D divertor leg | Dudson et al., *PPCF* 61, 065008 (2019) and its published dataset | 13.6 eV hydrogen scan, 800 cells: seven of eight densities within 0.35% in target T and 0.15% in target flux; ledgers closed |
+| HSX scrape-off-layer filament (experimental) | HSX geometry; FCI construction of Stegmeir et al., *Comput. Phys. Commun.* 198, 139 (2016) | bitwise restart; equal GMRES counts on 1/2/4 devices; time order 1.8-1.9 (vorticity), 1.4-1.6 (n, T, Vi), 1.0-1.2 (phi, stiff electrons) |
+
+More in [docs/validation_gallery.md](docs/validation_gallery.md).
+
 ## Drift-wave turbulence
 
 The Hasegawa-Wakatani model on a doubly periodic plane: density-gradient-driven
@@ -130,6 +151,24 @@ geometry. About 7 min on a laptop CPU.
 
 ```bash
 python examples/stellarator/stellarator_3d_render.py
+```
+
+## Closed and open field lines
+
+The same geometry supports a closed core and an open SOL. Beyond a toroidal
+limiter the field lines (red) end on the limiter plate, where a Bohm sheath
+drains the plasma; core field lines (blue) stay on flux surfaces. The movies
+run the same multi-mode seed with all field lines closed and with the limiter
+SOL, on four toroidal cross-sections.
+
+<img src="docs/media/stellarator_3d_field_lines.png" width="700" alt="Closed and open field lines in 3D">
+
+<img src="docs/media/stellarator_turbulence_closed.webp" width="700" alt="Stellarator turbulence, all field lines closed">
+
+<img src="docs/media/stellarator_turbulence_open.webp" width="700" alt="Stellarator turbulence with an open limiter SOL">
+
+```bash
+python examples/stellarator/stellarator_turbulence.py
 ```
 
 ## Electromagnetic four-field model
@@ -256,6 +295,10 @@ flux against the published SD1D hydrogen-only 13.6 eV scan (800 cells).
 python examples/benchmarks/b6_detachment_sd1d.py      # about 1 min
 ```
 
+The last density of the scan (7.5e19 m^-3, target at 3.4 eV) as a still:
+
+<img src="docs/media/b6_detachment.png" width="800" alt="Divertor leg at the highest upstream density against SD1D">
+
 Analysis: as the upstream density rises from 1.7 to 7.5e19 m^-3 the target
 cools from 29 to 3 eV and the neutral density builds up in the last 0.1 m of
 the leg, while the target particle flux keeps rising (hydrogen only: no flux
@@ -310,6 +353,8 @@ updates (200-cell grid, 2.706e19 m^-3, 10.0002 eV; about 2 min):
 python examples/autodiff/detachment_control.py
 ```
 
+<img src="docs/media/detachment_control.png" width="500" alt="Target-temperature error against Newton iteration">
+
 Gradients also pass through nonlinear turbulence. Starting from saturated
 Hasegawa-Wakatani turbulence at `alpha = 0.3`, a damped Newton iteration on
 `ln(alpha)` (bottom right: the windowed flux objective and `alpha` over the
@@ -326,6 +371,14 @@ objective. About 3 min.
 python examples/tokamak/hasegawa_wakatani_optimization.py
 python examples/autodiff/differentiation_methods.py   # forward vs reverse vs checkpointed cost
 ```
+
+Forward, reverse and checkpointed reverse mode give the same gradient at
+different cost; the script measures which is cheapest for a given problem.
+On an Apple M3 Max laptop CPU, 200 Hasegawa-Wakatani steps on 64x64 take 228 ms
+forward, and one gradient costs 362 ms forward, 471 ms reverse and 560 ms
+reverse with checkpointing; the three gradients agree to 6e-21.
+
+<img src="docs/media/differentiation_methods.png" width="650" alt="Cost of forward, reverse and checkpointed reverse mode">
 
 ## Verification
 
@@ -359,6 +412,11 @@ not reproduced by the script). The FCI operator and domain-decomposition stack
 was contributed by Aiken Xie in [PR #3](https://github.com/uwplasma/drbx/pull/3).
 
 <img src="docs/media/sharded_fci_step.png" width="800" alt="Sharded FCI step: time per step and throughput">
+
+The same script on the 256x128x32 grid (1.05 M cells, recorded on the same
+host, not re-measured): 1.18 s per step on one shard and 0.27 s on 16 (4.5x).
+
+<img src="docs/media/strong_scaling.png" width="800" alt="Strong scaling of the sharded FCI step on 1.05 M cells">
 
 ```bash
 python examples/benchmarks/fci_sharded_strong_scaling.py
@@ -407,6 +465,12 @@ carry alternating-sign structures confined to that layer.
 
 <img src="docs/media/hsx_fci_blob.gif" width="700" alt="HSX filament: n - 1, phi, Vi and Ve on four toroidal planes">
 
+The seeded filament on the 32^3 geometry: the HSX boundary coloured by |B|
+with the initial filament, n - 1 at t = 0 and t = 0.15, and phi at t = 0.15 on
+four toroidal planes.
+
+<img src="docs/media/hsx_fci_blob.png" width="800" alt="HSX filament: n - 1 and phi on four toroidal planes">
+
 ```bash
 python examples/stellarator/hsx_fci_blob_render.py   # runs the backend, then renders the geometry figure and the movie (drbx[viz])
 ```
@@ -432,15 +496,93 @@ One node, all of its GPUs:
 srun -N 1 -n 1 --gpus-per-node=4 drbx run examples/inputs/hsx_fci_blob.toml
 ```
 
+## Tokamak with an internal island chain
+
+A `(2, 1)` resonance at the `q = 2` surface opens an island chain; the
+four-field model evolves the density flux-driven (source shell in, wall buffer
+out, nothing clamped). The traced islands match the pendulum width
+`W = 4 sqrt(eps/(m |iota'|))` to about 1%, and in the turbulence-dominated
+regime the mean profile flattens across the chain (gradient ratio 0.83). The
+first figure shows the 3D state, the `q` profile and the Poincare section
+([movie](docs/media/island_tokamak_3d.gif)); the second shows the evolving mean
+profile, turbulent radial particle flux and time traces. Production `48x96x32`
+runs take about 1 h on one 16 GB GPU. Details in
+[docs/island_tokamak.md](docs/island_tokamak.md).
+
+<img src="docs/media/island_tokamak_3d.png" width="800" alt="Island-tokamak turbulence: 3D state, q profile and Poincare section">
+
+<img src="docs/media/island_tokamak_evolution.png" width="800" alt="Source-driven evolution of the island-tokamak profile">
+
+```bash
+python examples/island_tokamak_profiles.py   # the run (GPU recommended)
+python examples/island_tokamak_figure.py     # figures and movie from its output
+```
+
+## Comparison with other edge and SOL codes
+
+✅ supported, 🟡 partial or reduced, ❌ not supported, ❔ not verified from a public source.
+For DRBX, ✅ means the feature is on `main` and covered by tests.
+
+| Feature | DRBX | BOUT++ / Hermes-3 | GRILLIX | GBS | SOLPS-ITER | EMC3-EIRENE | SOLEDGE3X |
+|---|---|---|---|---|---|---|---|
+| 3D turbulence | ✅ | ✅ [1b] | ✅ [3] | ✅ [5] | ❌ [7] | ❌ [8] | ✅ [9] |
+| Stellarator / non-axisymmetric geometry | ✅ | 🟡 [2] | 🟡 [3] | ✅ [6] | ❌ [7] | ✅ [8] | ❔ |
+| FCI | ✅ | 🟡 [2] | ✅ [3] | ❔ | ❌ [7] | ❌ [8] | ❔ |
+| Open + closed field lines | ✅ | ✅ [1] | ✅ [3] | ✅ [5] | ✅ [7] | ✅ [8] | ✅ [9] |
+| Fluid neutrals | 🟡 [a] | ✅ [1] | ✅ [4] | ❔ | ❔ | ❌ [8] | ❔ |
+| Kinetic neutrals (EIRENE) | ❌ | ❔ | ❔ | 🟡 [5] | ✅ [7] | ✅ [8] | ✅ [9] |
+| Sheath boundary conditions | 🟡 [b] | ✅ [1] | ✅ [3] | ✅ [5] | ✅ [7] | ✅ [8] | ✅ [9] |
+| Implicit time integration | 🟡 [c] | ✅ [1] | ✅ [10] | ❔ | ❔ | ❔ | ❔ |
+| GPU support | 🟡 [d] | ❔ | ❌ [10] | 🟡 [5] | ❔ | ❔ | ❔ |
+| Automatic differentiation / gradients | ✅ | ❔ | ❔ | ❔ | ❔ | ❔ | ❔ |
+| Python / TOML interface | ✅ | 🟡 [1] | ❔ | ❔ | ❔ | ❔ | ❔ |
+| Open source | ✅ | ✅ [1] | ❔ | ❔ | ❔ | ❔ | ❔ |
+
+<details>
+<summary>Notes and evidence</summary>
+
+DRBX notes:
+- [a] Fluid neutral models (3D FCI: density, parallel velocity, temperature; 1D SOL: diffusive) with AMJUEL rates (`tests/test_native_recycling_sol.py`, `tests/test_fci_neutrals_3d.py`, `tests/test_neutral_energy_conservation.py`); no kinetic neutrals.
+- [b] Bohm-type reduced sheath closures on targets and limiters (`tests/test_open_field_line_sol.py`).
+- [c] Implicit Spitzer conduction in the 1D detachment model (`tests/test_native_detachment_sol.py`); the HSX backend uses IMEX steps with an implicit current-potential stage and implicit Spitzer-Harm conduction; the other 3D turbulence steps are explicit.
+- [d] Runs on GPU through JAX and was measured by hand on an A4000; GPU is not exercised in CI.
+
+Other codes (❔ means no public source was checked for that cell; it is not a claim that the feature is absent):
+1. Hermes-3: Dudson et al., Comput. Phys. Commun. 296, 108991 (2024), [arXiv:2303.12131](https://arxiv.org/abs/2303.12131): CVODE, backward-Euler (PETSc) and IMEX-BDF2 time integration (sec. 2.1); fluid deuterium atoms coupled by reactions; Bohm–Chodura sheath boundaries; BOUT++ input files with Python post-processing; GPL-3 at [github.com/boutproject/hermes-3](https://github.com/boutproject/hermes-3). Kinetic neutrals, FCI and GPU are not discussed in that paper.
+   1b. 3D turbulence: Dudson et al., TCV-X21 validation, [arXiv:2506.12180](https://arxiv.org/abs/2506.12180) (neutrals omitted there).
+2. FCI and stellarator turbulence have been run in BOUT++ (BSTING: Shanahan, Dudson & Hill, PPCF 61, 025007 (2019), rotating ellipse and W7-X grids, no sheath boundaries in those runs); not established for Hermes-3 itself.
+3. GRILLIX: Stegmeir et al., [GRILLIX: a 3D turbulence code based on the FCI approach](https://pure.mpg.de/rest/items/item_2537240_5/component/file_2570380/content), and [advanced divertor configurations](https://arxiv.org/abs/1908.05398); FCI is described as compatible with stellarator geometry, published applications are tokamaks.
+4. GRILLIX fluid neutrals: [Self-consistent plasma-neutrals fluid modeling, PPCF (2025)](https://iopscience.iop.org/article/10.1088/1361-6587/add8ba).
+5. GBS: Giacomin et al., J. Comput. Phys. (2022), [arXiv:2112.03573](https://arxiv.org/abs/2112.03573); self-consistent kinetic neutral model (GBS's own, not EIRENE); GPU port stated as planned.
+6. GBS stellarators: [Global fluid simulation of plasma turbulence in stellarators with GBS, Nucl. Fusion (2024)](https://iopscience.iop.org/article/10.1088/1741-4326/ad4ef5); [TJ-K validation](https://arxiv.org/abs/2304.00758).
+7. SOLPS-ITER: Wiesen et al., J. Nucl. Mater. 463, 480 (2015); [Bonnin et al., Plasma Fusion Res. 11, 1403102 (2016)](https://www.jstage.jst.go.jp/article/pfr/11/0/11_1403102/_article): B2.5 2D axisymmetric fluid transport coupled to EIRENE.
+8. EMC3-EIRENE: [FusionWiki](https://wiki.fusion.ciemat.es/wiki/EMC3-EIRENE), [W7-X modelling, arXiv:2201.06341](https://arxiv.org/abs/2201.06341): 3D Monte Carlo fluid transport with anomalous diffusion and kinetic EIRENE neutrals; HSX application: Boeyaert et al., Nucl. Mater. Energy 42, 101874 (2025).
+10. GRILLIX numerics: Zholobenko et al., Contrib. Plasma Phys. 59 (2019) with its 2020 corrigendum (semi-implicit time stepping with GMRES); Zholobenko, PhD thesis (TU München), GPU support listed as future work.
+9. SOLEDGE3X: Bufferand et al., [Nucl. Fusion 61, 116052 (2021)](https://iopscience.iop.org/article/10.1088/1741-4326/ac2873): 2D transport or 3D turbulence, coupled to EIRENE, up to the first wall.
+
+</details>
+
 ## Tests
 
 ```bash
 pip install -e ".[dev]"   # or: pip install pytest pytest-xdist
 pytest -n 2 -q -m "not slow"
+pytest -n 2 -q -m "not slow" --cov=drbx --cov-branch   # with coverage
 ```
 
 CI runs the fast suite on Python 3.10-3.12 (CPU). Policy:
 [docs/testing_strategy.md](docs/testing_strategy.md).
+
+## Documentation
+
+- Physics and numerics: [physics_models.md](docs/physics_models.md),
+  [equation_to_code_map.md](docs/equation_to_code_map.md),
+  [code_structure.md](docs/code_structure.md).
+- Performance and differentiability:
+  [performance_and_differentiability.md](docs/performance_and_differentiability.md),
+  [profiling_runtime.md](docs/profiling_runtime.md).
+- Testing policy: [testing_strategy.md](docs/testing_strategy.md).
+- Release notes: [release_notes.md](docs/release_notes.md).
 
 ## More
 

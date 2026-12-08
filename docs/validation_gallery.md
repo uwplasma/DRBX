@@ -198,7 +198,7 @@ For DRBX, ✅ means the feature is on `main` and covered by tests.
 DRBX notes:
 - [a] Fluid neutral models (3D FCI: density, parallel velocity, temperature; 1D SOL: diffusive) with AMJUEL rates (`tests/test_native_recycling_sol.py`, `tests/test_fci_neutrals_3d.py`, `tests/test_neutral_energy_conservation.py`); no kinetic neutrals.
 - [b] Bohm-type reduced sheath closures on targets and limiters (`tests/test_open_field_line_sol.py`).
-- [c] Implicit Spitzer conduction in the 1D detachment model (`tests/test_native_detachment_sol.py`); the 3D turbulence steps are explicit.
+- [c] Implicit Spitzer conduction in the 1D detachment model (`tests/test_native_detachment_sol.py`); the HSX backend uses IMEX steps with an implicit current-potential stage and implicit Spitzer-Harm conduction; the other 3D turbulence steps are explicit.
 - [d] Runs on GPU through JAX and was measured by hand on an A4000; GPU is not exercised in CI.
 
 Other codes (❔ means no public source was checked for that cell; it is not a claim that the feature is absent):
