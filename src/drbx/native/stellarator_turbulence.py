@@ -248,7 +248,10 @@ def four_field_step_limit(
     mode, ``|k_par| sqrt(mi/me (Te + B^2/(n k_perp^2)))`` with central-difference
     wavenumbers and the lowest radial mode ``pi / L_x`` in ``k_perp`` (the
     second term is the electrostatic shear-Alfven coupling through the
-    vorticity). E x B advection: ``sum_i |v_E^i| / dx_i``. Perpendicular
+    vorticity). The radial part of ``k_par`` is ``b^x sin(k_x dx) / dx`` over the
+    walled radial modes ``k_x dx = pi j / nx`` (``j = 1..nx`` for Dirichlet phi,
+    ``0..nx-1`` for the Neumann fields); it adds ``|b^x| max_j sin(pi j / nx) / dx``,
+    with either sign, to the poloidal/toroidal part. E x B advection: ``sum_i |v_E^i| / dx_i``. Perpendicular
     diffusion: ``4 D_max sum_i (g^ii - b^i b^i) / dx_i^2``. Waves and advection
     are imaginary, diffusion real, so
     ``dt = 1 / ((wave + exb) / 2.83 + diffusion / 2.79)``.
@@ -264,13 +267,15 @@ def four_field_step_limit(
     radial_length = jnp.sum(jnp.sqrt(metric.g_11) * geometry.spacing.dx, axis=0, keepdims=True)
     k_radial_sq = metric.g11 * (jnp.pi / radial_length) ** 2
     shear_alfven = bmag**2 / jnp.maximum(state.density, jnp.finfo(jnp.float64).tiny)
-    dy, dz = spacing[..., 1], spacing[..., 2]
+    dx, dy, dz = spacing[..., 0], spacing[..., 1], spacing[..., 2]
+    k_x_max = np.sin(np.pi * (nx // 2) / nx) / dx
     toroidal = jnp.arange(-(nz // 2), nz // 2 + 1)
 
     def mode_rate(m):
         k_y = 2.0 * jnp.pi * m / (ny * dy)
         k_z = 2.0 * jnp.pi * toroidal[:, None, None, None] / (nz * dz)
         k_par = b_unit[..., 1] * jnp.sin(k_y * dy) / dy + b_unit[..., 2] * jnp.sin(k_z * dz) / dz
+        k_par = jnp.abs(k_par) + jnp.abs(b_unit[..., 0]) * k_x_max
         k_perp_sq = k_radial_sq + metric.g22 * (2.0 * jnp.sin(0.5 * k_y * dy) / dy) ** 2
         speed_sq = parameters.mi_over_me * (parameters.Te + shear_alfven / k_perp_sq)
         return jnp.max(jnp.abs(k_par) * jnp.sqrt(speed_sq))
