@@ -14,12 +14,13 @@ from pathlib import Path
 from types import SimpleNamespace
 import tempfile
 import time
-from typing import Mapping
+from typing import Callable, Mapping
 import zipfile
 
 import jax.numpy as jnp
 import numpy as np
 
+from ..._status import console_status, primary_status, quiet_status, report_alert
 from .Bfield_evaluator import BFieldEvaluator, bfield_evaluator_from_makegrid
 from .provider_bfield import ProviderBFieldEvaluator
 from .MetricEvaluator import MetricEvaluator, build_metric_evaluator
@@ -382,6 +383,7 @@ def _build_or_load_hsx_fci_maps(
     fci_trace_batch_size: int = 2048,
     fci_trace_device_count: int | None = None,
     field_identity: object | None = None,
+    say: Callable[[str], None] = console_status,
 ) -> tuple[
     FciMaps3D | None,
     dict[str, np.ndarray] | None,
@@ -468,10 +470,9 @@ def _build_or_load_hsx_fci_maps(
                 expected_shape=expected_shape,
             )
             validate_hsx_fci_maps(maps, grid, topology="toroidal")
-            print(
+            say(
                 "[fci-map-cache] validated cached full-torus HSX maps from "
                 f"{cache_path}",
-                flush=True,
             )
             if (
                 direction_checkpoint_path is not None
@@ -480,19 +481,19 @@ def _build_or_load_hsx_fci_maps(
                 direction_checkpoint_path.unlink()
             return maps, payload, bfield, None
         except (KeyError, TypeError, ValueError, OSError) as error:
-            print(
+            report_alert(
                 f"[fci-map-cache] ignored cached maps ({error}); regenerating",
-                flush=True,
             )
 
+    if cache_path is not None:
+        say(f"[fci-map-cache] miss: {cache_path}")
     if metric_evaluator is None:
         raise RuntimeError(
             "a MetricEvaluator is required to generate HSX FCI maps"
         )
     if bfield is None:
-        print(
+        say(
             "[fci-map-cache] loading MAKEGRID magnetic field for map tracing",
-            flush=True,
         )
         bfield = _load_hsx_bfield(makegrid_path, makegrid_currents, None, Path("."))
 
@@ -579,6 +580,7 @@ def _build_or_load_hsx_fci_maps(
         trace_batch=trace_batch,
         trace_backend_identity=trace_backend_identity,
         max_trace_batch_seeds=int(fci_trace_batch_size),
+        say=say,
     )
     missing = [name for name in FCI_MAP_FIELDS if name not in map_payload]
     if missing:
@@ -592,20 +594,18 @@ def _build_or_load_hsx_fci_maps(
         }
     )
     report = validate_hsx_fci_maps(maps, grid, topology="toroidal")
-    print(
+    say(
         f"[fci-map-cache] traced full-torus HSX maps in "
         f"{time.perf_counter() - trace_start:.3f} s; "
         f"forward_boundary={report['counts']['forward_boundary']}, "
         f"backward_boundary={report['counts']['backward_boundary']}",
-        flush=True,
     )
     if trace_backend == "jax":
         compiled_field = executor.device_evaluator
-        print(
+        say(
             "[fci-map-cache] compiled trace execution "
             f"devices={executor.device_count}, "
             f"batch_size={executor.batch_size}, work={trace_statistics}",
-            flush=True,
         )
 
     if cache_path is not None and payload is not None:
@@ -627,12 +627,11 @@ def _build_or_load_hsx_fci_maps(
                 and direction_checkpoint_path.exists()
             ):
                 direction_checkpoint_path.unlink()
-            print(
+            say(
                 f"[fci-map-cache] atomically added maps to {cache_path}",
-                flush=True,
             )
         except OSError as error:
-            print(f"[fci-map-cache] map-cache write failed: {error}", flush=True)
+            report_alert(f"[fci-map-cache] map-cache write failed: {error}")
     return maps, payload, bfield, compiled_field
 
 
@@ -1336,6 +1335,7 @@ def build_hsx_metric_evaluator(
     metric_toroidal_modes: int = 16,
     eta_projection_iterations: int = 0,
     bfield_provider: object | None = None,
+    say: Callable[[str], None] = console_status,
 ) -> tuple[MetricEvaluator, object, object, int]:
     """Build the exact one-period metric representation used by the solver.
 
@@ -1353,6 +1353,7 @@ def build_hsx_metric_evaluator(
     ignored.
     """
 
+    say = primary_status(say)
     nu, nv, neta = (int(value) for value in resolution)
     if nu < 3 or nv < 3 or neta < 4:
         raise ValueError("resolution must satisfy NU >= 3, NV >= 3, NETA >= 4")
@@ -1441,20 +1442,18 @@ def build_hsx_metric_evaluator(
 
     stage_start = time.perf_counter()
     source = "field provider" if bfield_provider is not None else f"MAKEGRID ({makegrid_path})"
-    print(f"[geometry] loading magnetic field: {source}", flush=True)
+    say(f"[geometry] loading magnetic field: {source}")
     bfield = _load_hsx_bfield(makegrid_path, makegrid_currents, bfield_provider, vessel_path)
-    print(
+    say(
         f"[geometry] magnetic field loaded in "
         f"{time.perf_counter() - stage_start:.3f} s",
-        flush=True,
     )
     stage_start = time.perf_counter()
-    print(f"[geometry] loading vessel ({vessel_path})", flush=True)
+    say(f"[geometry] loading vessel ({vessel_path})")
     wall = WallEvaluator.from_file(vessel_path)
-    print(
+    say(
         f"[geometry] vessel loaded in "
         f"{time.perf_counter() - stage_start:.3f} s",
-        flush=True,
     )
     if wall.nfp != bfield.nfp:
         raise ValueError(
@@ -1493,12 +1492,11 @@ def build_hsx_metric_evaluator(
         return wall.contains_cylindrical(points) & outside_axis_core
 
     stage_start = time.perf_counter()
-    print(
+    say(
         "[geometry] fitting scalar-potential coordinate "
         f"(samples={fit_sample_shape}, degrees="
         f"({int(radial_degree)}, {int(vertical_degree)}), "
         f"toroidal_modes={int(toroidal_modes)})",
-        flush=True,
     )
     eta_evaluator = scalar_potential_evaluator_from_bfield(
         bfield,
@@ -1511,20 +1509,18 @@ def build_hsx_metric_evaluator(
         mask=fit_mask,
         reference_axis=wall.reference_axis,
     )
-    print(
+    say(
         f"[geometry] scalar-potential fit completed in "
         f"{time.perf_counter() - stage_start:.3f} s",
-        flush=True,
     )
     stage_start = time.perf_counter()
     if selected_topology == "square":
-        print(
+        say(
             "[geometry] constructing wall-fitted MetricEvaluator "
             f"(MMPDE nodes=({nR_fit}, {nZ_fit}, {nphi_fit}) from "
             f"fit-sample-shape={fit_sample_shape}, "
             f"full-torus NETA={neta}, "
             f"MMPDE iterations={int(mmpde_iterations)})",
-            flush=True,
         )
         metric_evaluator = build_metric_evaluator(
             eta_evaluator,
@@ -1534,14 +1530,14 @@ def build_hsx_metric_evaluator(
                 max_iterations=int(mmpde_iterations),
                 progress_interval=(
                     max(1, int(mmpde_iterations) // 10)
-                    if int(mmpde_iterations) > 0
+                    if int(mmpde_iterations) > 0 and say is not quiet_status
                     else 0
                 ),
             ),
             metric_spline_degree=int(metric_spline_degree),
         )
     else:
-        print(
+        say(
             "[geometry] constructing toroidal MetricEvaluator "
             f"(mesh-shape={metric_mesh_shape}, "
             f"radial-degree={int(metric_radial_degree)}, "
@@ -1549,7 +1545,6 @@ def build_hsx_metric_evaluator(
             f"toroidal-modes={int(metric_toroidal_modes)}, "
             f"eta-projection-iterations={int(eta_projection_iterations)}, "
             f"NETA_PER_PERIOD={metric_mesh_shape[2]}, nfp={nfp})",
-            flush=True,
         )
         metric_evaluator = build_metric_evaluator(
             eta_evaluator,
@@ -1561,10 +1556,9 @@ def build_hsx_metric_evaluator(
             toroidal_modes=int(metric_toroidal_modes),
             projection_iterations=int(eta_projection_iterations),
         )
-    print(
+    say(
         f"[geometry] MetricEvaluator constructed in "
         f"{time.perf_counter() - stage_start:.3f} s",
-        flush=True,
     )
     return metric_evaluator, eta_evaluator, bfield, nfp
 
@@ -1602,6 +1596,7 @@ def build_hsx_fci_geometry(
     return_metric_context: bool = False,
     return_curvature_edge_one_form: bool = False,
     bfield_provider: object | None = None,
+    say: Callable[[str], None] = console_status,
 ) -> tuple[FciGeometry3D, np.ndarray, int, Path | None] | tuple[
     FciGeometry3D, np.ndarray, int, Path | None, MetricEvaluator
 ] | tuple[
@@ -1643,6 +1638,7 @@ def build_hsx_fci_geometry(
         raise ValueError("fci_trace_batch_size must be positive")
     if fci_trace_device_count is not None and int(fci_trace_device_count) < 1:
         raise ValueError("fci_trace_device_count must be positive when provided")
+    say = primary_status(say)
     nu, nv, neta = (int(value) for value in resolution)
     if nu < 3 or nv < 3 or neta < 4:
         raise ValueError("resolution must satisfy NU >= 3, NV >= 3, NETA >= 4")
@@ -1741,15 +1737,14 @@ def build_hsx_fci_geometry(
                     metric_cache_dir, cache_path, cache_spec
                 )
                 if compatible_path is not None and compatible_path != cache_path:
-                    print(
+                    say(
                         "[metric-cache] compatible hit: "
                         f"{compatible_path.name} (stable contract matched; "
                         "paths/mtimes ignored)",
-                        flush=True,
                     )
                     cache_path = compatible_path
         except OSError as error:
-            print(f"metric cache disabled: {error}")
+            report_alert(f"[metric-cache] disabled: {error}")
 
     locations = ("cell", "x_face", "y_face", "z_face")
     expected_shapes = {
@@ -1766,9 +1761,8 @@ def build_hsx_fci_geometry(
     ):
         try:
             cache_load_start = time.perf_counter()
-            print(
+            say(
                 f"[metric-cache] loading {cache_path}",
-                flush=True,
             )
             with np.load(cache_path, allow_pickle=False) as cached:
                 cache_payload = {
@@ -1875,10 +1869,9 @@ def build_hsx_fci_geometry(
                     raise ValueError(
                         f"cached {location} B_contra shape mismatch"
                     )
-            print(
+            say(
                 f"[metric-cache] loaded in "
                 f"{time.perf_counter() - cache_load_start:.3f} s",
-                flush=True,
             )
         except (
             EOFError,
@@ -1887,9 +1880,8 @@ def build_hsx_fci_geometry(
             ValueError,
             zipfile.BadZipFile,
         ) as error:
-            print(
+            report_alert(
                 f"[metric-cache] ignored ({error}); rebuilding {cache_path}",
-                flush=True,
             )
             cache_payload = None
 
@@ -1940,7 +1932,7 @@ def build_hsx_fci_geometry(
         # regenerated and atomically added without rebuilding the metric.
     else:
         if not reuse_metric_context and cache_path is not None:
-            print(f"[metric-cache] miss: {cache_path}", flush=True)
+            say(f"[metric-cache] miss: {cache_path}")
         if not reuse_metric_context:
             metric_evaluator, eta_evaluator, bfield, nfp = (
                 build_hsx_metric_evaluator(
@@ -1962,6 +1954,7 @@ def build_hsx_fci_geometry(
                     metric_toroidal_modes=metric_toroidal_modes,
                     eta_projection_iterations=eta_projection_iterations,
                     bfield_provider=provider_bfield,
+                    say=say,
                 )
             )
         nfp = int(nfp)
@@ -2027,15 +2020,13 @@ def build_hsx_fci_geometry(
             ("eta faces", z_face_points),
         ):
             stage_start = time.perf_counter()
-            print(
+            say(
                 f"[geometry] evaluating metric coefficients at {location}",
-                flush=True,
             )
             metric_results.append(metric_evaluator.evaluate(points))
-            print(
+            say(
                 f"[geometry] metric coefficients at {location} completed in "
                 f"{time.perf_counter() - stage_start:.3f} s",
-                flush=True,
             )
         cell_metric_eval, *metric_evaluations = metric_results
         cell_positions = _rotate_field_period_positions(
@@ -2050,18 +2041,16 @@ def build_hsx_fci_geometry(
             / float(neta)
         )
         stage_start = time.perf_counter()
-        print(
+        say(
             "[geometry] evaluating magnetic coefficients at cell centers",
-            flush=True,
         )
         cell_b_eval = metric_evaluator.evaluate_magnetic_field(
             cell_points,
             bfield,
         )
-        print(
+        say(
             f"[geometry] magnetic coefficients at cell centers completed in "
             f"{time.perf_counter() - stage_start:.3f} s",
-            flush=True,
         )
         b_evaluations = []
         for location, points in (
@@ -2070,17 +2059,15 @@ def build_hsx_fci_geometry(
             ("eta faces", z_face_points),
         ):
             stage_start = time.perf_counter()
-            print(
+            say(
                 f"[geometry] evaluating magnetic coefficients at {location}",
-                flush=True,
             )
             b_evaluations.append(
                 metric_evaluator.evaluate_magnetic_field(points, bfield)
             )
-            print(
+            say(
                 f"[geometry] magnetic coefficients at {location} completed "
                 f"in {time.perf_counter() - stage_start:.3f} s",
-                flush=True,
             )
 
         if topology == "toroidal":
@@ -2257,10 +2244,9 @@ def build_hsx_fci_geometry(
 
         if cache_path is not None:
             cache_write_start = time.perf_counter()
-            print(
+            say(
                 f"[metric-cache] serializing evaluated geometry to "
                 f"{cache_path}",
-                flush=True,
             )
             cache_payload = {
                 "format_version": np.asarray(
@@ -2314,16 +2300,14 @@ def build_hsx_fci_geometry(
                 )
             try:
                 _write_npz_atomic(cache_path, cache_payload)
-                print(
+                say(
                     f"[metric-cache] written in "
                     f"{time.perf_counter() - cache_write_start:.3f} s "
                     f"({cache_path.stat().st_size / 2**20:.1f} MiB)",
-                    flush=True,
                 )
             except OSError as error:
-                print(
+                report_alert(
                     f"[metric-cache] write failed: {error}",
-                    flush=True,
                 )
 
     curvature_edge_one_form = None
@@ -2338,9 +2322,8 @@ def build_hsx_fci_geometry(
                 "a MetricEvaluator is required for curvature edge sampling"
             )
         if bfield is None:
-            print(
+            say(
                 "[geometry] loading MAKEGRID magnetic field for curvature edges",
-                flush=True,
             )
             bfield = _load_hsx_bfield(
                 makegrid_path, makegrid_current_array, None, vessel_path
@@ -2356,16 +2339,15 @@ def build_hsx_fci_geometry(
             neta=neta,
             reference_magnetic_field=reference_magnetic_field,
         )
-        print(
+        say(
             "[geometry] sampled exact shared curvature edge one-form "
             f"(Az_xy={curvature_edge_one_form.Az_xy.shape}, "
             f"Ay_xz={curvature_edge_one_form.Ay_xz.shape}, "
             f"Ax_yz={curvature_edge_one_form.Ax_yz.shape})",
-            flush=True,
         )
 
     assembly_start = time.perf_counter()
-    print("[geometry] assembling FciGeometry3D", flush=True)
+    say("[geometry] assembling FciGeometry3D")
     u_centers = 0.5 * (u_faces[:-1] + u_faces[1:])
     v_centers = 0.5 * (v_faces[:-1] + v_faces[1:])
     eta_centers = 0.5 * (eta_faces[:-1] + eta_faces[1:])
@@ -2416,10 +2398,9 @@ def build_hsx_fci_geometry(
                         for name in cached.files
                     }
             except (EOFError, OSError, ValueError, zipfile.BadZipFile) as error:
-                print(
+                report_alert(
                     f"[fci-map-cache] ignored unreadable map cache "
                     f"({error}); regenerating",
-                    flush=True,
                 )
                 map_cache_payload = {}
     maps, cache_payload, bfield, compiled_trace_field = _build_or_load_hsx_fci_maps(
@@ -2443,6 +2424,7 @@ def build_hsx_fci_geometry(
         field_identity=_hsx_field_identity(
             makegrid_path, provider_bfield, makegrid_current_array
         ),
+        say=say,
     )
     if maps is None:  # pragma: no cover - guarded by construct_fci_maps above
         raise RuntimeError("mapped HSX geometry construction returned no FCI maps")
@@ -2455,18 +2437,18 @@ def build_hsx_fci_geometry(
         cell_bfield=cell_bfield,
         face_bfield=face_bfield,
     )
-    print(
-        f"global full-torus geometry: shape={geometry.shape}, nfp={nfp}, "
-        f"eta_extent={float(eta_faces[-1] - eta_faces[0]):.6e}, "
-        f"B0={reference_magnetic_field:.6e} T, "
-        f"J=[{float(jnp.min(cell_metric.J)):.6e}, "
-        f"{float(jnp.max(cell_metric.J)):.6e}], "
-        f"|B|=[{float(jnp.min(cell_bfield.Bmag)):.6e}, "
-        f"{float(jnp.max(cell_bfield.Bmag)):.6e}], "
-        f"FCI map construction={'enabled' if construct_fci_maps else 'disabled'}; "
-        f"assembly={time.perf_counter() - assembly_start:.3f} s",
-        flush=True,
-    )
+    if say is not quiet_status:
+        say(
+            f"global full-torus geometry: shape={geometry.shape}, nfp={nfp}, "
+            f"eta_extent={float(eta_faces[-1] - eta_faces[0]):.6e}, "
+            f"B0={reference_magnetic_field:.6e} T, "
+            f"J=[{float(jnp.min(cell_metric.J)):.6e}, "
+            f"{float(jnp.max(cell_metric.J)):.6e}], "
+            f"|B|=[{float(jnp.min(cell_bfield.Bmag)):.6e}, "
+            f"{float(jnp.max(cell_bfield.Bmag)):.6e}], "
+            f"FCI map construction={'enabled' if construct_fci_maps else 'disabled'}; "
+            f"assembly={time.perf_counter() - assembly_start:.3f} s",
+        )
     usable_cache_path = (
         cache_path
         if cache_path is not None and cache_path.is_file()

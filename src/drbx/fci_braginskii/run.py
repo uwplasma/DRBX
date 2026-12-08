@@ -46,6 +46,7 @@ import jax  # noqa: E402
 import jax.numpy as jnp  # noqa: E402
 import numpy as np  # noqa: E402
 from jax.sharding import Mesh, NamedSharding, PartitionSpec as P  # noqa: E402
+from drbx._status import ConsoleStatus, console_status, primary_status, quiet_status, report_alert  # noqa: E402
 from drbx.fci_braginskii.geometry.fci_geometry import (  # noqa: E402
     FciGeometry3D,
     LocalCurvatureFaceCoefficients3D,
@@ -123,6 +124,7 @@ GEOMETRY_PRODUCER_METADATA_KEYS = (
 )
 FILAMENT_CACHE_FORMAT_VERSION = 2
 GMRES_TARGET_TOLERANCE = 1.0e-8
+STEP_STATUS_INTERVAL_SECONDS = 5.0
 
 
 def resolve_gmres_target_tolerance(target: float, acceptance: float, timestep: float) -> float:
@@ -442,7 +444,7 @@ def _filament_cache_path(
     try:
         cache_dir.mkdir(parents=True, exist_ok=True)
     except OSError as error:
-        print(f"[filament-cache] disabled: {error}", flush=True)
+        report_alert(f"[filament-cache] disabled: {error}")
         return None
     return cache_dir / f"hsx_filament_{digest.hexdigest()[:24]}.npz"
 
@@ -455,6 +457,7 @@ def _trace_logical_labels_to_eta_plane(
     periodic_axes: tuple[bool, bool, bool] = PERIODIC_AXES,
     axis_regular_axes: tuple[bool, bool, bool] = AXIS_REGULAR_AXES,
     min_abs_b_eta: float = 1.0e-8,
+    say: Callable[[str], None] = console_status,
 ) -> tuple[np.ndarray, np.ndarray]:
     """Backtrace every cell center to one eta plane in a single JAX solve."""
 
@@ -583,10 +586,9 @@ def _trace_logical_labels_to_eta_plane(
             (initial_points, initial_alive),
         )
 
-    print(
+    say(
         "[initialization] compiling one-time full-torus field-line label trace "
         f"({integration_steps} RK4 substeps, {int(np.prod(shape))} cells)",
-        flush=True,
     )
     trace_start = time.perf_counter()
     traced_points, valid = jax.jit(trace_all)(
@@ -594,10 +596,9 @@ def _trace_logical_labels_to_eta_plane(
         jnp.asarray(step_per_cell, dtype=jnp.float64),
     )
     jax.block_until_ready((traced_points, valid))
-    print(
+    say(
         f"[initialization] field-line labels traced in "
         f"{time.perf_counter() - trace_start:.3f} s",
-        flush=True,
     )
     return (
         np.asarray(traced_points, dtype=np.float64).reshape(shape + (3,)),
@@ -617,6 +618,7 @@ def build_field_aligned_filament_profile(
     rebuild_cache: bool,
     periodic_axes: tuple[bool, bool, bool] = PERIODIC_AXES,
     axis_regular_axes: tuple[bool, bool, bool] = AXIS_REGULAR_AXES,
+    say: Callable[[str], None] = console_status,
 ) -> jnp.ndarray:
     """Build a finite, seam-safe filament from backtraced field-line labels."""
 
@@ -654,10 +656,9 @@ def build_field_aligned_filament_profile(
             if not np.all(np.isfinite(candidate)):
                 raise ValueError("cached profile contains nonfinite values")
             profile = candidate
-            print(
+            say(
                 f"[filament-cache] loaded {cache_path} in "
                 f"{time.perf_counter() - load_start:.3f} s",
-                flush=True,
             )
         except (
             EOFError,
@@ -666,9 +667,8 @@ def build_field_aligned_filament_profile(
             ValueError,
             zipfile.BadZipFile,
         ) as error:
-            print(
+            report_alert(
                 f"[filament-cache] ignored ({error}); rebuilding",
-                flush=True,
             )
 
     if profile is None:
@@ -678,6 +678,7 @@ def build_field_aligned_filament_profile(
             tracing_substeps_per_plane=tracing_substeps_per_plane,
             periodic_axes=periodic_axes,
             axis_regular_axes=axis_regular_axes,
+            say=say,
         )
         eta = np.asarray(geometry.grid.z.centers, dtype=np.float64)
         parallel_offset = _wrapped_periodic_offset(
@@ -771,7 +772,7 @@ def build_field_aligned_filament_profile(
             -perpendicular_distance_squared / (2.0 * float(blob_width) ** 2)
         )
         profile = perpendicular_profile * envelope[None, None, :]
-        print(
+        say(
             "[initialization] field-aligned filament: "
             f"reference_eta={reference_eta:.6e}, "
             f"parallel_half_length={float(parallel_half_length):.6e}, "
@@ -781,7 +782,6 @@ def build_field_aligned_filament_profile(
             f"{float(np.max(center_u)):.3f}], "
             f"center_v=[{float(np.min(center_v)):.3f}, "
             f"{float(np.max(center_v)):.3f}]",
-            flush=True,
         )
         if cache_path is not None:
             try:
@@ -793,32 +793,32 @@ def build_field_aligned_filament_profile(
                     ),
                     profile=np.asarray(profile, dtype=np.float64),
                 )
-                print(f"[filament-cache] written to {cache_path}", flush=True)
+                say(f"[filament-cache] written to {cache_path}")
             except OSError as error:
-                print(f"[filament-cache] write failed: {error}", flush=True)
+                report_alert(f"[filament-cache] write failed: {error}")
 
-    b_contra = np.asarray(
-        geometry.cell_bfield.B_contra,
-        dtype=np.float64,
-    )
-    bmag = np.asarray(geometry.cell_bfield.Bmag, dtype=np.float64)
-    gradient = np.stack(
-        np.gradient(
-            profile,
-            np.asarray(geometry.grid.x.centers, dtype=np.float64),
-            np.asarray(geometry.grid.y.centers, dtype=np.float64),
-            np.asarray(geometry.grid.z.centers, dtype=np.float64),
-            edge_order=2,
-        ),
-        axis=-1,
-    )
-    grad_parallel = np.sum((b_contra / bmag[..., None]) * gradient, axis=-1)
-    print(
-        "[initialization] sampled filament parallel gradient: "
-        f"rms={float(np.sqrt(np.mean(grad_parallel**2))):.6e}, "
-        f"max={float(np.max(np.abs(grad_parallel))):.6e}",
-        flush=True,
-    )
+    if say is not quiet_status:
+        b_contra = np.asarray(
+            geometry.cell_bfield.B_contra,
+            dtype=np.float64,
+        )
+        bmag = np.asarray(geometry.cell_bfield.Bmag, dtype=np.float64)
+        gradient = np.stack(
+            np.gradient(
+                profile,
+                np.asarray(geometry.grid.x.centers, dtype=np.float64),
+                np.asarray(geometry.grid.y.centers, dtype=np.float64),
+                np.asarray(geometry.grid.z.centers, dtype=np.float64),
+                edge_order=2,
+            ),
+            axis=-1,
+        )
+        grad_parallel = np.sum((b_contra / bmag[..., None]) * gradient, axis=-1)
+        say(
+            "[initialization] sampled filament parallel gradient: "
+            f"rms={float(np.sqrt(np.mean(grad_parallel**2))):.6e}, "
+            f"max={float(np.max(np.abs(grad_parallel))):.6e}",
+        )
     return jnp.asarray(profile, dtype=jnp.float64)
 
 
@@ -840,6 +840,7 @@ def build_initial_state(
     toroidal_perturbation_phase: float = 0.0,
     periodic_axes: tuple[bool, bool, bool] = PERIODIC_AXES,
     axis_regular_axes: tuple[bool, bool, bool] = AXIS_REGULAR_AXES,
+    say: Callable[[str], None] = console_status,
 ) -> FciDrbEBState:
     if initialization == "field-aligned":
         profile = build_field_aligned_filament_profile(
@@ -853,6 +854,7 @@ def build_initial_state(
             rebuild_cache=rebuild_filament_cache,
             periodic_axes=periodic_axes,
             axis_regular_axes=axis_regular_axes,
+            say=say,
         )
     elif initialization == "logical":
         u = jnp.asarray(
@@ -1296,19 +1298,17 @@ def _print_rk_stage_diagnostics(
             if np.any(np.isfinite(state_abs_values))
             else np.nan
         )
-        print(
+        report_alert(
             f"[diagnostics] {rk_name}: "
             f"state_absmax={state_absmax:.3e}, "
             f"rhs_absmax={rk_values[dominant_rhs_index, 3]:.3e} "
             f"({field_names[dominant_rhs_index]})",
-            flush=True,
         )
         for field_name, values in zip(field_names, rk_values, strict=True):
-            print(
+            report_alert(
                 f"[diagnostics]   {field_name}: "
                 f"state=[{values[0]:.3e},{values[1]:.3e}], "
                 f"rhs_absmax={values[3]:.3e}",
-                flush=True,
             )
 
 
@@ -1535,6 +1535,7 @@ def run_full_eb(
     neutral_restart: tuple | None = None,
     recycling: fci_neutrals.RecyclingParameters | None = None,
     electromagnetic: FciEm | None = None,
+    say: Callable[[str], None] = console_status,
 ) -> FciDrbEBState:
     """Advance the global EB state.
 
@@ -1547,6 +1548,8 @@ def run_full_eb(
     sources are applied to (n, Vi, Te, Ti) through the volumetric source hook.
     """
 
+    say = primary_status(say)
+    terminal = isinstance(say, ConsoleStatus) and say.is_terminal()
     shard_counts = tuple(int(value) for value in sharded_geometry.shard_counts)
     if shard_counts[0] != 1 or shard_counts[1] != 1:
         raise ValueError(
@@ -1626,10 +1629,9 @@ def run_full_eb(
     cell_fields_host = np.asarray(
         sharded_geometry.cell_fields, dtype=np.float64
     )
-    print(
+    say(
         "[simulation] precomputing invariant full-torus curvature face "
         "coefficients",
-        flush=True,
     )
     curvature_precompute_start = time.perf_counter()
     host_sharded_geometry = build_local_fci_geometries(
@@ -1669,11 +1671,10 @@ def run_full_eb(
     cell_fields_host = np.concatenate(
         (cell_fields_host, curvature_face_fields_host), axis=-1
     )
-    print(
+    say(
         "[simulation] invariant curvature face coefficients packed into "
         f"{curvature_face_field_count} shard-local channels in "
         f"{time.perf_counter() - curvature_precompute_start:.3f} s",
-        flush=True,
     )
     sparse_rows_widths = None
     if implicit_current_phi_pair and int(np.prod(sharded_geometry.shard_counts)) == 1:
@@ -1703,11 +1704,10 @@ def run_full_eb(
         if packed is not None:
             cell_fields_host = np.concatenate((cell_fields_host, packed[0]), axis=-1)
             sparse_rows_widths = packed[1]
-        print(
+        say(
             "[simulation] parallel pairs and -L_perp as sparse rows: "
             + (f"widths {sparse_rows_widths}" if packed is not None else "not representable, matrix-free")
             + f" in {time.perf_counter() - pair_start:.3f} s",
-            flush=True,
         )
     cell_fields = jax.device_put(cell_fields_host, geometry_sharding)
     map_fields_host = (
@@ -1751,17 +1751,15 @@ def run_full_eb(
     except RuntimeError:  # JAX_PLATFORMS=cuda: the ordered host markers need a CPU device
         phase_timing = False
     if phase_timing and advance_execution == "eager":
-        print(
+        say(
             "[simulation] operator/GMRES host-callback timing disabled for "
             "eager advancement; total step timing remains enabled",
-            flush=True,
         )
         phase_timing = False
     if phase_timing and shard_count > 1:
-        print(
+        say(
             "[simulation] operator/GMRES host-callback timing disabled for "
             "multi-device shard_map; total step timing remains enabled",
-            flush=True,
         )
         phase_timing = False
 
@@ -1840,11 +1838,10 @@ def run_full_eb(
         )
 
     phi_start = time.perf_counter()
-    print(
+    say(
         "[simulation] compiling and "
         + ("reconstructing" if reconstruct_initial_phi else "reusing")
         + " initial sharded phi",
-        flush=True,
     )
 
     def reconstruct_initial_phi_kernel(
@@ -1909,11 +1906,10 @@ def run_full_eb(
 
         state = em_kernel(lambda model, local_state: model.em_canonical(local_state), state_spec)(state)
         em_view.append(em_kernel(physical_view, (state_spec, spatial_spec, replicated_spec)))
-    print(
+    say(
         f"[simulation] initial sharded phi ready in "
         f"{time.perf_counter() - phi_start:.3f} s; "
         f"{initial_phi_iteration_text}",
-        flush=True,
     )
 
     solve_stage_2_phi = _solves_stage_2_phi(sheath)
@@ -2196,17 +2192,15 @@ def run_full_eb(
             else "running without the outer jax.jit compiled advance for the"
         )
     )
-    print(
+    say(
         f"[simulation] {advance_action} shard_map {time_integrator} advance "
         f"({stage_description})",
-        flush=True,
     )
     if phase_timing:
-        print(
+        say(
             "[simulation] phase timing enabled; ordered host markers create "
             "a distinct instrumented executable and add runtime overhead, "
             "but the executable is reused for every step in this run",
-            flush=True,
     )
     compile_start = time.perf_counter()
     advance_out_specs = (
@@ -2238,17 +2232,15 @@ def run_full_eb(
             control_volume_fields,
             jnp.asarray(start_time, dtype=jnp.float64),
         ).compile()
-        print(
+        say(
             f"[simulation] compiled sharded {time_integrator} advance in "
             f"{time.perf_counter() - compile_start:.3f} s",
-            flush=True,
         )
     elif advance_execution == "eager":
         compiled_advance = sharded_advance
-        print(
+        say(
             "[simulation] eager advance ready; outer jax.jit compilation "
             "disabled",
-            flush=True,
         )
     else:
         # The staged path compiles each reusable kernel once, then runs the
@@ -2311,11 +2303,10 @@ def run_full_eb(
             compile_start = time.perf_counter()
             executable = lowered.compile()
             compile_seconds = time.perf_counter() - compile_start
-            print(
+            say(
                 f"[simulation] staged kernel {label}: lowering="
                 f"{lower_seconds:.3f} s, compile/cache="
                 f"{compile_seconds:.3f} s",
-                flush=True,
             )
             return executable
 
@@ -2353,11 +2344,10 @@ def run_full_eb(
             (zero_info,) * phi_solve_count,
             *geometry_args,
         )
-        print(
+        say(
             "[simulation] compiled staged IMEX kernels (implicit+phi, "
             "explicit, phi, diagnostics) in "
             f"{time.perf_counter() - staged_compile_start:.3f} s",
-            flush=True,
         )
 
         def staged_execute_advance(current, *advance_args):
@@ -2542,10 +2532,9 @@ def run_full_eb(
         else:
             inspection = inspection_sharded
             inspection_action = "eager"
-        print(
+        say(
             f"[simulation] {inspection_action} snapshot/grid-scale "
             "inspection path",
-            flush=True,
         )
 
     def inspect_host(current_state: FciDrbEBState):
@@ -2778,11 +2767,10 @@ def run_full_eb(
                     np.sqrt(np.mean(np.square(payload["polarization_residual"])))
                 ),
             }
-            print(
+            say(
                 _grid_scale_line(
                     "snapshot", initial_state.field_names(), diagnostic_values
                 ),
-                flush=True,
             )
         payload["run_metadata_json"] = np.asarray(json.dumps(snapshot_metadata, sort_keys=True))
         if failure_reason is not None:
@@ -2800,22 +2788,19 @@ def run_full_eb(
             )
         _atomic_save_npz(checkpoint_path, **payload)
         if periodic_checkpoint:
-            print(
+            say(
                 f"[checkpoint] saved t={actual_time:.6e}, step={step}: "
                 f"{checkpoint_path}",
-                flush=True,
             )
         elif failure_reason is None:
-            print(
+            say(
                 f"[snapshot] saved requested t={requested_time:.6e}, "
                 f"actual t={actual_time:.6e}, step={step}: {checkpoint_path}",
-                flush=True,
             )
         else:
-            print(
+            report_alert(
                 f"[failure-checkpoint] saved t={actual_time:.6e}, "
                 f"step={step}, reason={failure_reason}: {checkpoint_path}",
-                flush=True,
             )
 
     initial_output_state = materialized_state(state)
@@ -2825,13 +2810,14 @@ def run_full_eb(
     }
     em_rows: list[list[float]] = []
 
-    def record_em(time_value: float, *, frames: bool) -> None:
+    def record_em(time_value: float, *, frames: bool, show: bool = True) -> None:
         """Energies (magnetic, ExB, electron and ion kinetic, thermal) of the canonical state; ``apar`` frames."""
 
         _, apar, energies = em_view[0](state)
         em_rows.append([float(time_value), *(float(v) for v in np.asarray(energies))])
-        print("[em] t={:.6e} magnetic={:.6e} ExB={:.6e} electron_kinetic={:.6e} ion_kinetic={:.6e} "
-              "thermal={:.9e}".format(*em_rows[-1]), flush=True)
+        if show and say is not quiet_status:
+            say("[em] t={:.6e} magnetic={:.6e} ExB={:.6e} electron_kinetic={:.6e} ion_kinetic={:.6e} "
+                "thermal={:.9e}".format(*em_rows[-1]))
         if frames:
             history.setdefault("apar", []).append(
                 np.asarray(materialized_owner_array(apar), dtype=history_numpy_dtype)
@@ -2845,6 +2831,7 @@ def run_full_eb(
         save_snapshot(snapshot_schedule[next_snapshot], float(start_time), 0)
         next_snapshot += 1
     simulation_start = time.perf_counter()
+    next_status_at = simulation_start
     accumulated_step_seconds = 0.0
     accumulated_operator_seconds = 0.0
     accumulated_gmres_seconds = 0.0
@@ -2854,7 +2841,7 @@ def run_full_eb(
     def fail_step(message: str, reason: str, error: str) -> None:
         """Report a rejected step, write a failure checkpoint and stop."""
 
-        print(message, flush=True)
+        report_alert(message)
         _print_rk_stage_diagnostics(field_names, rk_stage_diagnostics_host)
         save_snapshot(current_time, current_time, step, failure_reason=reason)
         raise FloatingPointError(error)
@@ -2885,7 +2872,7 @@ def run_full_eb(
 
     run_check = np.zeros(14)  # sums over the run: 10 step columns, then dN, dW_e, dW_i, dP
 
-    def record_wall_ledger(time_value: float, step_ledger=None, split_change=None) -> None:
+    def record_wall_ledger(time_value: float, step_ledger=None, split_change=None, *, show: bool = True) -> None:
         """``split_change``: inventory change of the neutral split substep (removed from dN, dW, dP)."""
 
         if wall_ledger is None:
@@ -2900,13 +2887,13 @@ def run_full_eb(
             step = np.concatenate((np.stack((applied, face), axis=1).ravel(), half * c[16:18].sum(keepdims=True),
                                    half * c[18:20].sum(keepdims=True)))
         wall_ledger_rows.append([float(time_value), *(float(v) for v in totals), *(float(v) for v in step)])
-        print(
-            "[wall] t={:.6e} particle={:.6e} momentum={:.6e} q_e={:.6e} q_i={:.6e} q_kin={:.6e} "
-            "current={:.3e} |current|={:.3e} legs={:.0f} N={:.9e} W_e={:.9e} W_i={:.9e} K_i={:.9e}".format(
-                *wall_ledger_rows[-1][:13]
-            ),
-            flush=True,
-        )
+        if show and say is not quiet_status:
+            say(
+                "[wall] t={:.6e} particle={:.6e} momentum={:.6e} q_e={:.6e} q_i={:.6e} q_kin={:.6e} "
+                "current={:.3e} |current|={:.3e} legs={:.0f} N={:.9e} W_e={:.9e} W_i={:.9e} K_i={:.9e}".format(
+                    *wall_ledger_rows[-1][:13]
+                ),
+            )
         if step_ledger is None or len(wall_ledger_rows) < 2:
             return
         previous, row = wall_ledger_rows[-2], wall_ledger_rows[-1]
@@ -2914,22 +2901,22 @@ def run_full_eb(
         if split_change is not None:
             change -= np.asarray([split_change[k] for k in (8, 9, 10, 17)])
         run_check[:] += np.concatenate((step, change))
+        if not show or say is quiet_status:
+            return
         tiny = 1.0e-300
         diff = np.array(balance_mismatch(applied, face))
         # the signed wall momentum cancels against the leg pressure to round-off: scale P by the wall term
         diff[3] = (applied[3] - face[3]) / max(abs(row[15]) * float(timestep), tiny)
-        print(
+        say(
             "[wall-step] (applied-face)/max: n={:.2e} W_e={:.2e} W_i={:.2e} P={:.2e} | explicit sum V dn / wall "
             "loss={:.2e}".format(*diff, step[8] / max(abs(face[0]), tiny)),
-            flush=True,
         )
-        print(
+        say(
             "[wall-run] t={:.6e} dN={:.6e} int face={:.6e} int explicit={:.3e} closure={:.2e} of the wall loss | "
             "dW-int face (bulk, not claimed) W_e={:.3e} W_i={:.3e}".format(
                 float(time_value), *run_check[[10, 1, 8]], (run_check[10] - run_check[8] - run_check[1]) / abs(run_check[1]),
                 run_check[11] - run_check[3], run_check[12] - run_check[5],
             ),
-            flush=True,
         )
 
     record_wall_ledger(float(start_time))
@@ -2997,7 +2984,7 @@ def run_full_eb(
             lambda c, nn: fci_neutrals.inventories(c.density, c.Vi, c.Te, c.Ti, nn, neutral_grid, neutrals)[0]
         )(state, neutral_density)))
         ledger_columns = fci_neutral_fluid.FLUID_LEDGER_COLUMNS
-        print(
+        say(
             "[neutrals] fluid neutrals (n_n, u_n, T_n) on ("
             + (
                 f"{'reflecting' if neutrals.wall_absorption == 0.0 else f'absorbing p={neutrals.wall_absorption:.3g}'} wall, no recycling); "
@@ -3009,7 +2996,6 @@ def run_full_eb(
             f"Te0={neutrals.reference_temperature_ev:.3f} eV, n0={neutrals.reference_density_m3:.3e} m^-3, "
             f"initial T_n={neutrals.neutral_temperature_ev:.3f} eV, "
             f"time unit={fci_neutrals.time_unit_s(neutrals.reference_temperature_ev):.3e} s",
-            flush=True,
         )
 
     for step in range(1, int(num_steps) + 1):
@@ -3046,7 +3032,14 @@ def run_full_eb(
         )
         if owner_host_geometry is not None:
             _assert_owner_sparse(state, owner_host_geometry)
-        step_seconds = time.perf_counter() - step_start
+        step_end = time.perf_counter()
+        step_seconds = step_end - step_start
+        final_step = step == int(num_steps)
+        show_step = say is not quiet_status and (
+            terminal or step == 1 or final_step or step_end >= next_status_at
+        )
+        if show_step:
+            next_status_at = step_end + STEP_STATUS_INTERVAL_SECONDS
         if phase_timer is None:
             operator_seconds = None
             gmres_seconds = None
@@ -3092,30 +3085,30 @@ def run_full_eb(
                     current_time, wall_loss, recycled, recycled_energy, recycled_thermal,
                     recycled_energy - recycled_thermal, nuclei_a, change, expected,
                 ])
-                print(
-                    "[recycling] t={:.6e} wall_ion_loss={:.6e} recycled={:.6e} E_rec={:.4e} "
-                    "d(nuclei)={:.6e} expected={:.6e} rel={:.2e}".format(
-                        current_time, wall_loss, recycled, recycled_energy, change, expected,
-                        (change - expected) / max(abs(wall_loss), 1.0e-300),
-                    ),
-                    flush=True,
-                )
+                if show_step:
+                    say(
+                        "[recycling] t={:.6e} wall_ion_loss={:.6e} recycled={:.6e} E_rec={:.4e} "
+                        "d(nuclei)={:.6e} expected={:.6e} rel={:.2e}".format(
+                            current_time, wall_loss, recycled, recycled_energy, change, expected,
+                            (change - expected) / max(abs(wall_loss), 1.0e-300),
+                        ),
+                    )
                 nuclei_previous = nuclei_a
             neutral_rows.append([
                 current_time, *neutral_ledger, *neutral_inventory,
                 *(split_change[8:11] if split_change is not None else (np.nan,) * 3),
             ])
-            print(
-                "[neutrals] t={:.6e} iz={:.4e} rec={:.4e} cx={:.4e} E_loss_e={:.4e} E_wall={:.4e} "
-                "W_n={:.6e} nuclei={:.9e} split: dN/N={:.2e} dE/sinks={:.2e} diff_relres={:.1e} "
-                "max_dt_nu={:.2e} out_of_range(Te,ne,Tcx)=({:.0f},{:.0f},{:.0f})".format(
-                    current_time, *neutral_ledger[:5], neutral_a,
-                    nuclei_a, particle_error, energy_error, neutral_ledger[8], neutral_ledger[9],
-                    *neutral_ledger[10:13],
-                ),
-                flush=True,
-            )
-        record_wall_ledger(current_time, step_ledger, split_change)
+            if show_step:
+                say(
+                    "[neutrals] t={:.6e} iz={:.4e} rec={:.4e} cx={:.4e} E_loss_e={:.4e} E_wall={:.4e} "
+                    "W_n={:.6e} nuclei={:.9e} split: dN/N={:.2e} dE/sinks={:.2e} diff_relres={:.1e} "
+                    "max_dt_nu={:.2e} out_of_range(Te,ne,Tcx)=({:.0f},{:.0f},{:.0f})".format(
+                        current_time, *neutral_ledger[:5], neutral_a,
+                        nuclei_a, particle_error, energy_error, neutral_ledger[8], neutral_ledger[9],
+                        *neutral_ledger[10:13],
+                    ),
+                )
+        record_wall_ledger(current_time, step_ledger, split_change, show=show_step)
 
         if step % int(save_every) == 0 or step == int(num_steps):
             saved_times.append(current_time)
@@ -3125,7 +3118,7 @@ def run_full_eb(
                     np.asarray(value, dtype=history_numpy_dtype)
                 )
             if em_view:
-                record_em(current_time, frames=True)
+                record_em(current_time, frames=True, show=show_step)
             if neutrals is not None:
                 for frames, field in zip(neutral_history, (neutral_density, neutral_velocity, neutral_temperature)):
                     frames.append(np.asarray(materialized_owner_array(field), dtype=history_numpy_dtype))
@@ -3237,16 +3230,14 @@ def run_full_eb(
         ):
             inspection_host = inspect_host(state)
         if diagnostic_every > 0 and step % int(diagnostic_every) == 0:
-            print(
+            say(
                 f"[diagnostics] step={step}: {state_diagnostics}",
-                flush=True,
             )
             if inspection_host is not None:
-                print(
+                say(
                     _grid_scale_line(
                         "diagnostics", field_names, inspection_host[0]
                     ),
-                    flush=True,
                 )
         while next_snapshot < len(snapshot_schedule) and snapshot_schedule[next_snapshot] <= current_time + 1.0e-14:
             save_snapshot(
@@ -3264,25 +3255,26 @@ def run_full_eb(
                 inspected=inspection_host,
                 periodic_checkpoint=True,
             )
-        line = _progress_line(
-            step=step,
-            num_steps=int(num_steps),
-            simulation_time=current_time,
-            density_min=density_min,
-            density_max=density_max,
-            step_seconds=step_seconds,
-            operator_seconds=operator_seconds,
-            gmres_seconds=gmres_seconds,
-            gmres_iterations=gmres_iterations_host,
-            gmres_relative_residual=gmres_relative_residual_host,
-            elapsed_seconds=time.perf_counter() - simulation_start,
-            solver_label="gmres-iters(avg4)",
-            conduction_iterations=float(np.sum(gmres_stage_diagnostics_host[:, 5])) / 2.0,
-        )
-        if sys.stdout.isatty():
-            print(f"\r{line}", end="\n" if step == int(num_steps) else "", flush=True)
-        else:
-            print(line, flush=True)
+        if show_step:
+            line = _progress_line(
+                step=step,
+                num_steps=int(num_steps),
+                simulation_time=current_time,
+                density_min=density_min,
+                density_max=density_max,
+                step_seconds=step_seconds,
+                operator_seconds=operator_seconds,
+                gmres_seconds=gmres_seconds,
+                gmres_iterations=gmres_iterations_host,
+                gmres_relative_residual=gmres_relative_residual_host,
+                elapsed_seconds=time.perf_counter() - simulation_start,
+                solver_label="gmres-iters(avg4)",
+                conduction_iterations=float(np.sum(gmres_stage_diagnostics_host[:, 5])) / 2.0,
+            )
+            if terminal:
+                say.update(line, final=final_step)
+            else:
+                say(line)
 
     def neutral_output() -> dict[str, np.ndarray]:
         mfp, kn_cell, kn_grad = jax.jit(
@@ -3290,14 +3282,13 @@ def run_full_eb(
         )(state.density, state.Te, state.Ti, neutral_density, neutral_temperature)
         kn_grad = np.asarray(kn_grad)
         fractions = [float(np.mean(kn_grad < 0.1)), float(np.mean((kn_grad >= 0.1) & (kn_grad < 1.0))), float(np.mean(kn_grad >= 1.0))]
-        print(
+        say(
             "[neutrals] Knudsen (mfp / min(L_N, L_n)) fractions of cells: "
             f"diffusive<0.1={fractions[0]:.3f}, transitional={fractions[1]:.3f}, kinetic>=1={fractions[2]:.3f}, "
             f"fluid-valid<0.3={float(np.mean(kn_grad < 0.3)):.3f}; "
             f"mfp in [{float(np.min(mfp)):.3e}, {float(np.max(mfp)):.3e}] m; "
             f"mfp/cell in [{float(np.min(kn_cell)):.2e}, {float(np.max(kn_cell)):.2e}]; "
             f"cumulative electron energy loss={cumulative_sinks[0]:.6e}, wall={cumulative_sinks[1]:.6e}",
-            flush=True,
         )
         return {
             "neutral_density": np.stack(neutral_history[0], axis=0),
@@ -3444,34 +3435,31 @@ def run_full_eb(
         ),
         run_metadata_json=np.asarray(json.dumps(metadata, sort_keys=True)),
     )
-    print(
+    say(
         f"sharded EB advance completed in "
         f"{time.perf_counter() - simulation_start:.3f} s; "
         f"history written to {output_path}",
-        flush=True,
     )
     if phase_timer is not None:
         timed_total = accumulated_operator_seconds + accumulated_gmres_seconds
-        print(
+        say(
             "[simulation] average compiled-step timing: "
             f"total={accumulated_step_seconds / num_steps:.3f} s, "
             f"operators={accumulated_operator_seconds / num_steps:.3f} s "
             f"({100.0 * accumulated_operator_seconds / max(timed_total, 1.0e-30):.1f}%), "
             f"GMRES={accumulated_gmres_seconds / num_steps:.3f} s "
             f"({100.0 * accumulated_gmres_seconds / max(timed_total, 1.0e-30):.1f}%)",
-            flush=True,
         )
-    print(
+    say(
         f"[simulation] average {time_integrator} GMRES iterations: "
         f"{accumulated_gmres_iterations / num_steps:.2f} "
         f"({phi_solve_count} solves per timestep)",
-        flush=True,
     )
-    print(
+    acceptance_status = report_alert if relaxed_phi_acceptances else say
+    acceptance_status(
         f"[simulation] phi solves accepted only under the relaxed acceptance "
         f"tolerance (strict tol missed): {relaxed_phi_acceptances} of "
         f"{4 * num_steps}",
-        flush=True,
     )
     return materialized_state(state)
 
@@ -3705,10 +3693,15 @@ def _deck_error(message: str) -> None:
 
 
 def run(
-    args: HsxBlobConfig, *, physics: HsxPhysics = HsxPhysics(), fail: Callable[[str], object] = _deck_error
+    args: HsxBlobConfig,
+    *,
+    physics: HsxPhysics = HsxPhysics(),
+    fail: Callable[[str], object] = _deck_error,
+    say: Callable[[str], None] = console_status,
 ) -> None:
-    """Load geometry, build the initial state and advance one configured run."""
+    """Load geometry and advance one run, with routine status sent to ``say``."""
 
+    say = primary_status(say)
     geometry_start = time.perf_counter()
     try:
         simulation_geometry = load_fci_simulation_geometry(args.geometry)
@@ -3722,13 +3715,12 @@ def run(
         fail("toroidal geometry artifacts must include the RLP topology")
     geometry_metadata = simulation_geometry.metadata
     resolution = tuple(int(value) for value in simulation_geometry.geometry.shape)
-    print(
+    say(
         f"[geometry] artifact={args.geometry}; topology={descriptor.name}; "
         f"shape={resolution}; manifest_sha256={geometry_manifest_sha256}; "
         f"trace_substeps={geometry_metadata.get('trace_substeps')}",
-        flush=True,
     )
-    print(
+    say(
         "[simulation] flux_framework=production-split; "
         "parallel_velocities=cell-centered; "
         "parallel_flux_pairing=support-core; "
@@ -3736,7 +3728,6 @@ def run(
         "parallel_boundary_pairing=characteristic-sat; "
         "parallel_short_leg_treatment=local-backward-euler; "
         "parallel_short_leg_selection=all-physical-walls",
-        flush=True,
     )
     if resolution[1] % 2:
         fail("toroidal global NTHETA must be even")
@@ -3826,10 +3817,9 @@ def run(
     cell_positions = simulation_geometry.cell_positions
     nfp = simulation_geometry.nfp
     lowering_start = time.perf_counter()
-    print(
+    say(
         f"[geometry] preparing shard-local geometry inputs "
         f"(shards={shard_counts}, halo_width={int(args.halo_width)})",
-        flush=True,
     )
     sharded_geometry = build_local_fci_geometries(
         global_geometry,
@@ -3844,10 +3834,9 @@ def run(
     angular_profile_safety_ratio = float(
         geometry_metadata["angular_profile_safety_ratio"] or float("nan")
     )
-    print(
+    say(
         f"[angular-rlp-host] profile={owner_host_geometry.angular_group_size.tolist()} "
         f"minimum_width_ratio={angular_profile_safety_ratio:.6g}",
-        flush=True,
     )
     (
         control_volume_descriptor,
@@ -3864,13 +3853,12 @@ def run(
         max_rows=compact_transition_face_count
     )
     control_volume_assembler = assemble_local_polar_angular_agglomeration_geometry
-    print(
+    say(
         "[geometry] production eta-shardable angular RLP payload ready: "
         f"owners={int(np.count_nonzero(owner_host_geometry.topology.is_active_owner))}, "
         f"aliases={int(np.count_nonzero(owner_host_geometry.topology.is_merge_source))}, "
         f"runtime_channels={RLP_PACKED_FIELD_COUNT}, "
         f"compact_transition_faces={compact_transition_face_count}",
-        flush=True,
     )
     if not sharded_geometry.maps_valid or sharded_geometry.map_fields is None:
         fail(
@@ -3878,7 +3866,7 @@ def run(
             "map generation or sharded lowering was invalid"
         )
     domain = sharded_geometry.domain
-    print(
+    say(
         f"sharded geometry inputs ready in "
         f"{time.perf_counter() - geometry_start:.3f} s: "
         f"global={sharded_geometry.global_shape}, "
@@ -3887,7 +3875,6 @@ def run(
         f"periodic_axes={domain.periodic_axes}, "
         f"axis_regular_axes={domain.axis_regular_axes}; "
         f"lowering={time.perf_counter() - lowering_start:.3f} s",
-        flush=True,
     )
     if args.geometry_only:
         return
@@ -3920,10 +3907,9 @@ def run(
                 neutral_restart = _load_neutral_restart(args.restart_from, int(args.restart_frame))
             except (OSError, ValueError, KeyError, IndexError) as error:
                 fail(str(error))
-        print(
+        say(
             f"[restart] loaded all seven fields from {args.restart_from}; "
             f"frame={int(args.restart_frame)}, start_time={restart_time:.6e}",
-            flush=True,
         )
     timestep = (float(args.final_time) - restart_time) / float(args.num_steps)
     gmres_target = resolve_gmres_target_tolerance(
@@ -3931,22 +3917,20 @@ def run(
         float(args.gmres_acceptance_tolerance),
         timestep,
     )
-    print(
+    say(
         f"time integration: final_time={float(args.final_time):.6e}, "
         f"num_steps={int(args.num_steps)}, dt={timestep:.6e}",
-        flush=True,
     )
     diffusion = float(args.perp_diffusion)
     parallel_diffusion = float(args.parallel_diffusion)
     kappa0_e, kappa0_i = conduction_prefactors(args)
     if kappa0_e:
-        print(
+        say(
             f"[conduction] implicit Spitzer-Harm: kappa_e = {kappa0_e:.4g} Te^2.5, "
             f"kappa_i = {kappa0_i:.4g} Ti^2.5 (c_s0 L_ref n0; Te0 = "
             f"{spitzer_prefactors(args.rho_star, args.mi_over_me, args.tau, args.reference_density_m3, args.coulomb_logarithm)[2]:.4g} eV, "
             f"n0 = {args.reference_density_m3:.3g} m^-3, ln Lambda = {args.coulomb_logarithm:g}, "
             f"flux limiter = {args.heat_flux_limiter:g})",
-            flush=True,
         )
     parameters = FciDrbEBRhsParameters(
         tau=float(args.tau),
@@ -3998,6 +3982,7 @@ def run(
             ),
             periodic_axes=descriptor.periodic_axes,
             axis_regular_axes=descriptor.axis_regular_axes,
+            say=say,
         )
     if owner_host_geometry is not None:
         reused_materialized_owners = False
@@ -4014,7 +3999,7 @@ def run(
                 initial_state, owner_host_geometry
             )
         _assert_owner_sparse(initial_state, owner_host_geometry)
-        print(
+        say(
             "[simulation] initial cell state "
             + (
                 "restored exactly from checkpoint materialized owners"
@@ -4023,20 +4008,17 @@ def run(
             )
             + "; "
             + "all seven fields use the canonical cell-owner basis",
-            flush=True,
         )
     if restart_used:
-        print(
+        say(
             "[simulation] using restart state; preserving all seven saved fields "
             "including phi",
-            flush=True,
         )
     elif args.blob_initialization == "field-aligned":
-        print(
+        say(
             "[simulation] initialized density-only field-aligned filament; "
             "Te=Ti=1, Vi=Ve=phi=vorticity=0; its finite full-torus "
             "parallel envelope breaks field-period symmetry",
-            flush=True,
         )
     elif args.toroidal_perturbation_amplitude > 0.0:
         symmetry = (
@@ -4044,53 +4026,44 @@ def run(
             if int(args.toroidal_perturbation_mode) % int(nfp) == 0
             else "breaks field-period symmetry"
         )
-        print(
+        say(
             "[simulation] initial toroidal seed: "
             f"amplitude={float(args.toroidal_perturbation_amplitude):.3e}, "
             f"mode={int(args.toroidal_perturbation_mode)} ({symmetry})",
-            flush=True,
         )
-    print(
+    say(
         "[simulation] flux framework: production-split"
         "; curvature split=production-path; parallel material=production-path"
         "; characteristic solver=canonical-face-state",
-        flush=True,
     )
-    print(
+    say(
         "[simulation] curvature: production characteristic owner-face; "
         "wall closure: BC-characteristic operator trace",
-        flush=True,
     )
-    print(
+    say(
         "[simulation] parallel operator scheme: fci",
-        flush=True,
     )
-    print(
+    say(
         "[simulation] Poisson bracket scheme: "
         "material-scalar-third-order-upwind (fixed production configuration)",
-        flush=True,
     )
-    print(
+    say(
         "[simulation] Neumann ghost scheme: physical (fixed production configuration)",
-        flush=True,
     )
-    print(
+    say(
         "[simulation] parallel velocity wall BC: dirichlet-zero "
         "(fixed production configuration)",
-        flush=True,
     )
-    print(
+    say(
         "[simulation] parallel characteristic wall law: "
         "physical-boundary-state (fixed production configuration)",
-        flush=True,
     )
-    print(
+    say(
         "[simulation] parallel short-leg selection: "
         "all-physical-walls (fixed production configuration; selected "
         "material and electron Ti-force are one IMEX stage residual)",
-        flush=True,
     )
-    print(
+    say(
         "[simulation] GMRES settings: "
         f"target={gmres_target:.3e}, "
         f"acceptance={float(args.gmres_acceptance_tolerance):.3e}, "
@@ -4103,14 +4076,13 @@ def run(
             if control_volume_descriptor is not None
             else "solver_space=full-grid"
         ),
-        flush=True,
     )
-    print(
+    say(
         "[simulation] time integrator: imex-ssp222",
-        flush=True,
     )
     run_full_eb(
         initial_state,
+        say=say,
         global_geometry=global_geometry,
         cell_positions=cell_positions,
         nfp=nfp,

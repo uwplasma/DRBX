@@ -19,6 +19,7 @@ from typing import Any
 
 import numpy as np
 
+from ._status import ConsoleStatus, primary_status, quiet_status
 from .config.boutinp import tomllib
 
 HSX_INPUTS = Path(__file__).resolve().parents[2] / "examples" / "inputs" / "hsx"
@@ -433,6 +434,7 @@ def _hsx(cfg: dict, say: Callable[[str], None]):
     )
     from .fci_braginskii.run import run
 
+    say = primary_status(say)
     config = cfg["fci_braginskii"]
     if "geometry" in cfg:
         if config.geometry is not None:
@@ -444,10 +446,14 @@ def _hsx(cfg: dict, say: Callable[[str], None]):
         key = hashlib.sha256(json.dumps(table, default=str, sort_keys=True).encode()).hexdigest()[:10]
         artifact = cache / f"hsx_{'x'.join(map(str, table['resolution']))}_{key}"
         if not (artifact.is_dir() and audit_fci_simulation_geometry_checksums(artifact)["valid"]):
-            say(f"building HSX geometry in {artifact} (several minutes at 16^3)")
-            build_hsx_simulation_geometry(HsxSimulationGeometryConfig(**table, output=artifact))
+            say(f"[geometry-cache] miss: building HSX geometry in {artifact}")
+            build_hsx_simulation_geometry(
+                HsxSimulationGeometryConfig(**table, output=artifact), say=say
+            )
+        else:
+            say(f"[geometry-cache] hit: {artifact}")
         config = replace(config, geometry=artifact)
-    run(config, physics=cfg.get("physics", _lazy(".fci_braginskii.run", "HsxPhysics")()))
+    run(config, physics=cfg.get("physics", _lazy(".fci_braginskii.run", "HsxPhysics")()), say=say)
 
 
 @dataclass(frozen=True)
@@ -586,7 +592,7 @@ def run_deck(path: str | Path | Mapping[str, Any], *, output_dir: Path | None = 
     name, config = load_deck(path, overrides)
     output = config.get("output", OutputConfig())
     case = case_name or output.case_name or (name if isinstance(path, Mapping) else Path(path).stem)
-    say = (lambda message: None) if quiet else (lambda message: print(f"[{case}] {message}", flush=True))
+    say = quiet_status if quiet else ConsoleStatus(prefix=f"[{case}] ")
     if "runtime" in config:
         from .runtime import configure_jax_runtime
 
