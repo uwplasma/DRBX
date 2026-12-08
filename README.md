@@ -520,23 +520,23 @@ python examples/island_tokamak_figure.py     # figures and movie from its output
 
 ## Comparison with other edge and SOL codes
 
-✅ supported, 🟡 partial or reduced, ❌ not supported, ❔ not verified from a public source.
-For DRBX, ✅ means the feature is on `main` and covered by tests.
+yes: supported; partial: partial or reduced; no: not supported; ?: not verified from a public source.
+For DRBX, yes means the feature is on `main` and covered by tests.
 
 | Feature | DRBX | BOUT++ / Hermes-3 | GRILLIX | GBS | SOLPS-ITER | EMC3-EIRENE | SOLEDGE3X |
 |---|---|---|---|---|---|---|---|
-| 3D turbulence | ✅ | ✅ [1b] | ✅ [3] | ✅ [5] | ❌ [7] | ❌ [8] | ✅ [9] |
-| Stellarator / non-axisymmetric geometry | ✅ | 🟡 [2] | 🟡 [3] | ✅ [6] | ❌ [7] | ✅ [8] | ❔ |
-| FCI | ✅ | 🟡 [2] | ✅ [3] | ❔ | ❌ [7] | ❌ [8] | ❔ |
-| Open + closed field lines | ✅ | ✅ [1] | ✅ [3] | ✅ [5] | ✅ [7] | ✅ [8] | ✅ [9] |
-| Fluid neutrals | 🟡 [a] | ✅ [1] | ✅ [4] | ❔ | ❔ | ❌ [8] | ❔ |
-| Kinetic neutrals (EIRENE) | ❌ | ❔ | ❔ | 🟡 [5] | ✅ [7] | ✅ [8] | ✅ [9] |
-| Sheath boundary conditions | 🟡 [b] | ✅ [1] | ✅ [3] | ✅ [5] | ✅ [7] | ✅ [8] | ✅ [9] |
-| Implicit time integration | 🟡 [c] | ✅ [1] | ✅ [10] | ❔ | ❔ | ❔ | ❔ |
-| GPU support | 🟡 [d] | ❔ | ❌ [10] | 🟡 [5] | ❔ | ❔ | ❔ |
-| Automatic differentiation / gradients | ✅ | ❔ | ❔ | ❔ | ❔ | ❔ | ❔ |
-| Python / TOML interface | ✅ | 🟡 [1] | ❔ | ❔ | ❔ | ❔ | ❔ |
-| Open source | ✅ | ✅ [1] | ❔ | ❔ | ❔ | ❔ | ❔ |
+| 3D turbulence | yes | yes [1b] | yes [3] | yes [5] | no [7] | no [8] | yes [9] |
+| Stellarator / non-axisymmetric geometry | yes | partial [2] | partial [3] | yes [6] | no [7] | yes [8] | ? |
+| FCI | yes | partial [2] | yes [3] | ? | no [7] | no [8] | ? |
+| Open + closed field lines | yes | yes [1] | yes [3] | yes [5] | yes [7] | yes [8] | yes [9] |
+| Fluid neutrals | partial [a] | yes [1] | yes [4] | ? | ? | no [8] | ? |
+| Kinetic neutrals (EIRENE) | no | ? | ? | partial [5] | yes [7] | yes [8] | yes [9] |
+| Sheath boundary conditions | partial [b] | yes [1] | yes [3] | yes [5] | yes [7] | yes [8] | yes [9] |
+| Implicit time integration | partial [c] | yes [1] | yes [10] | ? | ? | ? | ? |
+| GPU support | partial [d] | ? | no [10] | partial [5] | ? | ? | ? |
+| Automatic differentiation / gradients | yes | ? | ? | ? | ? | ? | ? |
+| Python / TOML interface | yes | partial [1] | ? | ? | ? | ? | ? |
+| Open source | yes | yes [1] | ? | ? | ? | ? | ? |
 
 <details>
 <summary>Notes and evidence</summary>
@@ -547,7 +547,7 @@ DRBX notes:
 - [c] Implicit Spitzer conduction in the 1D detachment model (`tests/test_native_detachment_sol.py`); the HSX backend uses IMEX steps with an implicit current-potential stage and implicit Spitzer-Harm conduction; the other 3D turbulence steps are explicit.
 - [d] Runs on GPU through JAX and was measured by hand on an A4000; GPU is not exercised in CI.
 
-Other codes (❔ means no public source was checked for that cell; it is not a claim that the feature is absent):
+Other codes (? means no public source was checked for that cell; it is not a claim that the feature is absent):
 1. Hermes-3: Dudson et al., Comput. Phys. Commun. 296, 108991 (2024), [arXiv:2303.12131](https://arxiv.org/abs/2303.12131): CVODE, backward-Euler (PETSc) and IMEX-BDF2 time integration (sec. 2.1); fluid deuterium atoms coupled by reactions; Bohm–Chodura sheath boundaries; BOUT++ input files with Python post-processing; GPL-3 at [github.com/boutproject/hermes-3](https://github.com/boutproject/hermes-3). Kinetic neutrals, FCI and GPU are not discussed in that paper.
    1b. 3D turbulence: Dudson et al., TCV-X21 validation, [arXiv:2506.12180](https://arxiv.org/abs/2506.12180) (neutrals omitted there).
 2. FCI and stellarator turbulence have been run in BOUT++ (BSTING: Shanahan, Dudson & Hill, PPCF 61, 025007 (2019), rotating ellipse and W7-X grids, no sheath boundaries in those runs); not established for Hermes-3 itself.
