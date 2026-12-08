@@ -159,7 +159,8 @@ The same geometry supports a closed core and an open SOL. Beyond a toroidal
 limiter the field lines (red) end on the limiter plate, where a Bohm sheath
 drains the plasma; core field lines (blue) stay on flux surfaces. The movies
 run the same multi-mode seed with all field lines closed and with the limiter
-SOL, on four toroidal cross-sections.
+SOL, on four toroidal cross-sections. The script below writes the movies;
+the 3D field-line render comes from `examples/stellarator/stellarator_3d_render.py`.
 
 <img src="docs/media/stellarator_3d_field_lines.png" width="700" alt="Closed and open field lines in 3D">
 
@@ -413,8 +414,9 @@ was contributed by Aiken Xie in [PR #3](https://github.com/uwplasma/drbx/pull/3)
 
 <img src="docs/media/sharded_fci_step.png" width="800" alt="Sharded FCI step: time per step and throughput">
 
-The same script on the 256x128x32 grid (1.05 M cells, recorded on the same
-host, not re-measured): 1.18 s per step on one shard and 0.27 s on 16 (4.5x).
+A recorded run of the same script on the 256x128x32 grid (1.05 M cells, not
+re-measured here) gave 1.18 s per step on one shard and 0.27 s on 16 (4.5x);
+the 6.2x quoted above comes from a different run on that grid.
 
 <img src="docs/media/strong_scaling.png" width="800" alt="Strong scaling of the sharded FCI step on 1.05 M cells">
 
@@ -503,13 +505,17 @@ four-field model evolves the density flux-driven (source shell in, wall buffer
 out, nothing clamped). The traced islands match the pendulum width
 `W = 4 sqrt(eps/(m |iota'|))` to about 1%, and in the turbulence-dominated
 regime the mean profile flattens across the chain (gradient ratio 0.83). The
-first figure shows the 3D state, the `q` profile and the Poincare section
-([movie](docs/media/island_tokamak_3d.gif)); the second shows the evolving mean
-profile, turbulent radial particle flux and time traces. Production `48x96x32`
+first figure shows the 3D state and the `q` profile
+([movie](docs/media/island_tokamak_3d.gif)), the second the Poincare section,
+and the third the final density, the evolving mean profile and the particle
+balance (sheath and wall loss over source), which ends near 0.55: the run has
+not reached a steady state. Production `48x96x32`
 runs take about 1 h on one 16 GB GPU. Details in
 [docs/island_tokamak.md](docs/island_tokamak.md).
 
 <img src="docs/media/island_tokamak_3d.png" width="800" alt="Island-tokamak turbulence: 3D state, q profile and Poincare section">
+
+<img src="docs/media/island_tokamak_poincare.png" width="700" alt="Poincare section of the island tokamak">
 
 <img src="docs/media/island_tokamak_evolution.png" width="800" alt="Source-driven evolution of the island-tokamak profile">
 
@@ -557,8 +563,8 @@ Other codes (? means no public source was checked for that cell; it is not a cla
 6. GBS stellarators: [Global fluid simulation of plasma turbulence in stellarators with GBS, Nucl. Fusion (2024)](https://iopscience.iop.org/article/10.1088/1741-4326/ad4ef5); [TJ-K validation](https://arxiv.org/abs/2304.00758).
 7. SOLPS-ITER: Wiesen et al., J. Nucl. Mater. 463, 480 (2015); [Bonnin et al., Plasma Fusion Res. 11, 1403102 (2016)](https://www.jstage.jst.go.jp/article/pfr/11/0/11_1403102/_article): B2.5 2D axisymmetric fluid transport coupled to EIRENE.
 8. EMC3-EIRENE: [FusionWiki](https://wiki.fusion.ciemat.es/wiki/EMC3-EIRENE), [W7-X modelling, arXiv:2201.06341](https://arxiv.org/abs/2201.06341): 3D Monte Carlo fluid transport with anomalous diffusion and kinetic EIRENE neutrals; HSX application: Boeyaert et al., Nucl. Mater. Energy 42, 101874 (2025).
-10. GRILLIX numerics: Zholobenko et al., Contrib. Plasma Phys. 59 (2019) with its 2020 corrigendum (semi-implicit time stepping with GMRES); Zholobenko, PhD thesis (TU München), GPU support listed as future work.
 9. SOLEDGE3X: Bufferand et al., [Nucl. Fusion 61, 116052 (2021)](https://iopscience.iop.org/article/10.1088/1741-4326/ac2873): 2D transport or 3D turbulence, coupled to EIRENE, up to the first wall.
+10. GRILLIX numerics: Zholobenko et al., Contrib. Plasma Phys. 59 (2019) with its 2020 corrigendum (semi-implicit time stepping with GMRES); Zholobenko, PhD thesis (TU München), GPU support listed as future work.
 
 </details>
 
