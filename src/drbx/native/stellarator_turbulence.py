@@ -16,8 +16,6 @@ Public pieces, each reusable on its own:
   inverter used by the phi inversion;
 - :func:`four_field_rk4_step` -- one classic RK4 step of the four-field blob
   RHS (``compute_4field_blob_rhs``), carrying the phi guess between stages;
-- :func:`jit_with_array_arguments` -- ``jax.jit`` that passes the arrays a
-  step closes over (geometry, stencils, solver data) as runtime arguments;
 - :func:`multi_mode_state` -- the seeded multi-mode initial state;
 - :func:`run_stellarator_turbulence` -- the full loop, returning a
   :class:`TurbulenceRun` with frames and particle/sheath-flux traces.
@@ -80,7 +78,6 @@ __all__ = [
     "checked_step",
     "four_field_rk4_step",
     "four_field_step_limit",
-    "jit_with_array_arguments",
     "multi_mode_state",
     "radial_dirichlet_face_bc",
     "radial_neumann_face_bc",
@@ -300,7 +297,7 @@ def four_field_step_limit(
     )
 
 
-def jit_with_array_arguments(fn, *example_args, min_size: int = 1024):
+def _jit_with_array_arguments(fn, *example_args, min_size: int = 1024):
     """``jax.jit(fn)`` with the floating-point arrays ``fn`` closes over passed as runtime arguments.
 
     Plain ``jax.jit`` compiles the arrays a closure captures (geometry, metric
@@ -495,8 +492,9 @@ def run_stellarator_turbulence(geometry: FciGeometry3D, *, steps: int, dt: float
     # chunks the host checks the step count, caps dt at the explicit limit,
     # records a frame and prints progress. The arrays the step closes over are
     # passed as arguments, not compiled in as constants.
-    advance = jit_with_array_arguments(checked_step(step), (jnp.zeros((), dtype=jnp.int32), state, phi_guess,
-                                                            jnp.asarray(True)), dt)
+    advance = _jit_with_array_arguments(
+        checked_step(step), (jnp.zeros((), dtype=jnp.int32), state, phi_guess, jnp.asarray(True)), dt,
+    )
     step_limit = jax.jit(lambda current, guess: four_field_step_limit(
         current, guess, geometry=geometry, parameters=parameters, stencil_builder=stencil_builder,
         boundary_conditions=boundary_conditions))
