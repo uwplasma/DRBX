@@ -142,8 +142,13 @@ def build_four_field_phi_solver(
     *,
     conservative_stencil_builder: ConservativeStencilBuilder,
     face_projectors: tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray] | None,
+    use_plane_blocks: bool = False,
 ) -> PerpLaplacianInverseSolver:
-    """GMRES inverter for the perpendicular Laplacian used by the phi inversion."""
+    """Build the GMRES inverter for the perpendicular Laplacian.
+
+    Enable ``use_plane_blocks`` only for fixed geometry with setup outside JAX
+    transformations. The block probe assembles dense matrices on the host.
+    """
 
     solver = PerpLaplacianInverseSolver(
         geometry,
@@ -168,11 +173,12 @@ def build_four_field_phi_solver(
         # check_residual=True.
         check_residual=False,
     )
-    # Plane-block preconditioner: the perpendicular Laplacian is nearly block
-    # diagonal over toroidal planes, so GMRES needs 3-4 iterations at any grid.
-    face_bc = radial_dirichlet_face_bc(geometry)
-    solver.plane_preconditioner = build_plane_block_preconditioner(
-        lambda phi: solver._apply_A(phi, face_bc, CutWallBC3D.empty(), False), geometry.shape)
+    if use_plane_blocks:
+        face_bc = radial_dirichlet_face_bc(geometry)
+        solver.plane_preconditioner = build_plane_block_preconditioner(
+            lambda phi: solver._apply_A(phi, face_bc, CutWallBC3D.empty(), False),
+            geometry.shape,
+        )
     return solver
 
 
@@ -476,6 +482,7 @@ def run_stellarator_turbulence(geometry: FciGeometry3D, *, steps: int, dt: float
     phi_solver = build_four_field_phi_solver(
         geometry, parameters,
         conservative_stencil_builder=conservative_builder, face_projectors=projectors,
+        use_plane_blocks=True,
     )
 
     closure = build_fci_em_closure(geometry, physics, conservative_stencil_builder=conservative_builder,

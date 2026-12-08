@@ -2950,7 +2950,7 @@ def build_plane_block_preconditioner(
     planes with a stride that divides ``nz`` (at least 3, so only planes
     k +- 1 can couple). The factors take 8 nz (nx ny)^2 bytes (24x32x16: 75 MB,
     32^3: 268 MB); this returns ``None`` above ``max_factor_bytes``. Jit the
-    step with ``jit_with_array_arguments`` so they are passed as arguments
+    step with ``_jit_with_array_arguments`` so they are passed as arguments
     instead of compiled in as constants.
     """
 

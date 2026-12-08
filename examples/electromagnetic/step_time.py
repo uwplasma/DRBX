@@ -18,7 +18,7 @@ from drbx.native.electromagnetic import EmPhysics, build_fci_em_closure
 from drbx.native.fci_4_field_rhs import Fci4FieldBlobParameters
 from drbx.native.fci_operators import build_perp_laplacian_face_projectors
 from drbx.native.stellarator_turbulence import (
-    build_four_field_phi_solver, build_free_decay_boundary_conditions, four_field_rk4_step, jit_with_array_arguments,
+    _jit_with_array_arguments, build_four_field_phi_solver, build_free_decay_boundary_conditions, four_field_rk4_step,
     multi_mode_state,
 )
 
@@ -42,10 +42,12 @@ for shape in SHAPES:
                                        conservative_stencil_builder=conservative, face_projectors=projectors)
         curvature = build_curvature_coefficients(geometry, periodic_axes=(False, True, True))
         boundary_conditions = build_free_decay_boundary_conditions(geometry)
-        phi_solver = build_four_field_phi_solver(geometry, parameters, conservative_stencil_builder=conservative,
-                                                 face_projectors=projectors)
+        phi_solver = build_four_field_phi_solver(
+            geometry, parameters, conservative_stencil_builder=conservative,
+            face_projectors=projectors, use_plane_blocks=True,
+        )
         state, guess, times = multi_mode_state(geometry), jnp.zeros(shape), []
-        step = jit_with_array_arguments(lambda state, guess: four_field_rk4_step(
+        step = _jit_with_array_arguments(lambda state, guess: four_field_rk4_step(
             state, geometry=geometry, timestep=DT, parameters=parameters, curvature_coefficients=curvature,
             stencil_builder=local, conservative_stencil_builder=conservative,
             boundary_conditions=boundary_conditions, phi_face_projectors=projectors,

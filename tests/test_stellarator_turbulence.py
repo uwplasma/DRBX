@@ -10,14 +10,26 @@ comparison isolates the open-field-line channel.
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from drbx.geometry import build_rotating_ellipse_geometry
-from drbx.native.fci_4_field_rhs import Fci4FieldState
-from drbx.native.stellarator_turbulence import advance_checked, checked_step, run_stellarator_turbulence
+from drbx.geometry import (
+    ConservativeStencilBuilder,
+    build_conservative_stencil_from_field,
+    build_rotating_ellipse_geometry,
+)
+from drbx.native.fci_4_field_rhs import Fci4FieldBlobParameters, Fci4FieldState
+from drbx.native.stellarator_turbulence import (
+    advance_checked,
+    build_four_field_phi_solver,
+    checked_step,
+    radial_dirichlet_face_bc,
+    run_stellarator_turbulence,
+)
 
 jax.config.update("jax_enable_x64", True)
 
@@ -85,20 +97,44 @@ def test_driver_caps_dt_at_the_explicit_limit(capsys) -> None:
     assert 0.0 < run.times[-1] < 0.5 and np.all(np.isfinite(run.density_frames))
 
 
+def test_four_field_phi_solver_differentiates_cell_jacobian_under_jit() -> None:
+    geometry = build_rotating_ellipse_geometry((3, 4, 3))
+    parameters = Fci4FieldBlobParameters(phi_inversion_tol=1e-10, phi_inversion_maxiter=4, phi_inversion_restart=24)
+    builder = ConservativeStencilBuilder(build_conservative_stencil_from_field.build_fn)
+    face_bc = radial_dirichlet_face_bc(geometry)
+    omega = jnp.ones(geometry.shape)
+
+    def objective(scale):
+        cell_metric = replace(geometry.cell_metric, J=scale * geometry.cell_metric.J)
+        solver = build_four_field_phi_solver(
+            replace(geometry, cell_metric=cell_metric), parameters,
+            conservative_stencil_builder=builder, face_projectors=None,
+        )
+        return jnp.mean(solver(omega, face_bc=face_bc))
+
+    scale = 1.2
+    value, gradient = jax.jit(jax.value_and_grad(objective))(scale)
+    assert np.isfinite(value)
+    assert abs(float(gradient)) > 1e-6
+    evaluate = jax.jit(objective)
+    h = 1e-4
+    finite_difference = (evaluate(scale + h) - evaluate(scale - h)) / (2.0 * h)
+    np.testing.assert_allclose(gradient, finite_difference, rtol=1e-6)
+
+
 def test_plane_block_preconditioner_cuts_gmres_iterations() -> None:
     from solvax import gmres
 
-    from drbx.geometry import ConservativeStencilBuilder, build_conservative_stencil_from_field
-    from drbx.native.fci_4_field_rhs import Fci4FieldBlobParameters
     from drbx.native.fci_operators import build_plane_block_preconditioner
-    from drbx.native.stellarator_turbulence import build_four_field_phi_solver, radial_dirichlet_face_bc
     from drbx.native.fci_boundaries import CutWallBC3D
 
     geometry = build_rotating_ellipse_geometry((8, 12, 6))
     solver = build_four_field_phi_solver(
         geometry, Fci4FieldBlobParameters(phi_inversion_tol=1e-8),
         conservative_stencil_builder=ConservativeStencilBuilder(build_conservative_stencil_from_field.build_fn),
-        face_projectors=None)
+        face_projectors=None, use_plane_blocks=True,
+    )
+    assert solver.plane_preconditioner is not None
     face_bc = radial_dirichlet_face_bc(geometry)
     apply = lambda v: jnp.ravel(solver._apply_A(jnp.reshape(v, geometry.shape), face_bc, CutWallBC3D.empty(), False))  # noqa: E731
     rhs = jnp.ravel(jnp.asarray(np.random.default_rng(0).standard_normal(geometry.shape)))
