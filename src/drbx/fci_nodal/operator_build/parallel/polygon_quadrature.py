@@ -233,7 +233,12 @@ class PolygonQuadrature:
                 n = int(diag[shard_number, 0])
                 if not n:
                     continue
-                rid, value, poly = (np.asarray(s.data[:n]) for s in shards)
+                # CPU results already finish on the host. Copy only the valid rows
+                # so the packed output does not keep the padded buffers alive.
+                if shards[0].device.platform == 'cpu':
+                    rid, value, poly = (np.asarray(s.data)[:n].copy() for s in shards)
+                else:
+                    rid, value, poly = (np.asarray(s.data[:n]) for s in shards)
                 radius = np.clip(np.linalg.norm(value[:, 4:], axis=1), 1e-10, 1 - 1e-10)
                 theta = np.arctan2(value[:, 5], value[:, 4]) % (2*np.pi)
                 q = np.column_stack((radius, theta, np.full(n, 0. if measure is None else measure)))

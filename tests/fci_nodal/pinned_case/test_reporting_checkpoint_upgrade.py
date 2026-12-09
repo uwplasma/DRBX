@@ -1,4 +1,4 @@
-"""Opt-in regression against a bbb5a41 checkpoint paused by the actual CLI."""
+"""Opt-in regressions against historical checkpoints paused by the actual CLI."""
 
 import json
 import os
@@ -30,11 +30,12 @@ def _latest(checkpoint):
 
 
 @pytest.mark.pinned_case
-def test_reporting_upgrade_resumes_known_parent(tmp_path, monkeypatch, capsys):
-    # The case must be an isolated, single-owner bbb5a41 run paused at step two.
-    case = _require_path("DRBX_REPORTING_PARENT_CASE")
+@pytest.mark.parametrize("upgrade", ["REPORTING", "CPU_TRIM"])
+def test_upgrade_resumes_known_parent(upgrade, tmp_path, monkeypatch, capsys):
+    # Use an isolated, single-owner run paused at step two on the parent revision.
+    case = _require_path(f"DRBX_{upgrade}_PARENT_CASE")
     deck = _require_path("DRBX_FCI_NODAL_REFERENCE_DECK")
-    uninterrupted = _require_path("DRBX_REPORTING_UNINTERRUPTED_RUN")
+    uninterrupted = _require_path(f"DRBX_{upgrade}_UNINTERRUPTED_RUN")
     (checkpoint,) = (case / "mms_run").glob("*/checkpoint")
     parent_manifest, parent = _latest(checkpoint)
     assert parent["steps"] == 2 and parent["time"] > 0
