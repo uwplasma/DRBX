@@ -106,5 +106,14 @@ def code_identity(files):
 
 def verify_code(name, identity):
     files = identity["code_files"]
-    if files != code_files(name, files) or identity["code_sha256"] != code_identity(files):
+    recorded = identity["code_sha256"]
+    if recorded != code_identity(files):
+        raise ValueError("code identity changed")
+    current = code_files(name, files)
+    if files != current:
+        if name == "mms_run":
+            from ...runtime._mms_checkpoint_compat import accepts_reporting_parent
+
+            if accepts_reporting_parent(BACKEND_ROOT, recorded, files, current, code_identity):
+                return
         raise ValueError("code identity changed")

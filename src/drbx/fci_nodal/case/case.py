@@ -177,6 +177,7 @@ def run_mms(case_dir, mms_options, *, stage_threads=2, build_options=None, refer
     options = dict(mms_options)
     launch = options.get("launch_mode", "local")
     device = options.get("device", "cpu")
+    device_selection = options.pop("device_selection", None)
     if launch not in ("local", "per_owner", "scheduler"):
         raise ValueError("Invalid MMS launch mode")
     validate_mms_device(device, launch, owners=options["runtime"].owner_count)
@@ -204,7 +205,7 @@ def run_mms(case_dir, mms_options, *, stage_threads=2, build_options=None, refer
             from .reference import mms_reference
 
             reference = partial(mms_reference, build_options, directory)
-        inputs = dict(case=case, case_id=case_id, mms_reference=reference)
+        inputs = dict(case=case, case_id=case_id, mms_reference=reference, device_selection=device_selection)
         options["runtime"] = replace(runtime, owner_count=parts, cpu_device_count=parts)
         scientific = {k:v for k,v in options.items() if k not in controls}
         scientific["runtime"] = asdict(options["runtime"])

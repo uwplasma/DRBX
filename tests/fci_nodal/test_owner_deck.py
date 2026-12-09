@@ -203,16 +203,17 @@ def test_owner_deck_rejects_conflicting_settings(tmp_path, owner_setting, tables
         main(["inspect", str(deck)])
 
 
-@pytest.mark.parametrize("owner_setting, settings, visible, expected", [
-    ("", "", False, {}),
-    ("", "face_record_chunk = 65536", False, {"face_record_chunk": 65536}),
-    ("", 'device = "cpu"', True, {}),
-    ("", 'device = "gpu"', False, {"device": "gpu"}),
-    ("", "", True, {"device": "gpu"}),
-    ("owners = 2", "", True, {}),
-    ("", 'launch_mode = "per_owner"', True, {}),
+@pytest.mark.parametrize("owner_setting, settings, visible, expected, selection", [
+    ("", "", False, {}, "auto, no visible JAX GPU"),
+    ("", "face_record_chunk = 65536", False, {"face_record_chunk": 65536}, "auto, no visible JAX GPU"),
+    ("", 'device = "cpu"', True, {}, "override"),
+    ("", 'device = "gpu"', False, {"device": "gpu"}, "override"),
+    ("", "", True, {"device": "gpu"}, "auto, visible JAX GPU"),
+    ("owners = 2", "", True, {}, "auto, multiple owners"),
+    ("", 'launch_mode = "per_owner"', True, {}, "auto, ranked launch"),
 ])
-def test_deck_forwards_only_configured_run_settings(tmp_path, monkeypatch, owner_setting, settings, visible, expected):
+def test_deck_forwards_run_settings_and_device_selection(tmp_path, monkeypatch, owner_setting, settings,
+                                                        visible, expected, selection):
     deck = write_deck(tmp_path, owner_setting, tables=f"[mms]\n{settings}")
     _, config = load_deck(deck)
     publication = tmp_path / "case/case.nc"
@@ -223,6 +224,7 @@ def test_deck_forwards_only_configured_run_settings(tmp_path, monkeypatch, owner
 
     def run_mms(directory, options, *, stage_threads, build_options):
         assert {key: options[key] for key in ("face_record_chunk", "device") if key in options} == expected
+        assert options["device_selection"] == selection
         return {"steps": 1, "time": .001}
 
     monkeypatch.setattr(case, "run_mms", run_mms)

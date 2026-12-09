@@ -1,4 +1,5 @@
 """One-CPU-device-per-rank owner MMS launch and publication."""
+from contextlib import nullcontext
 import json
 import math
 import os
@@ -11,6 +12,7 @@ from threading import Thread
 import time
 
 from .._hashing import sha256_file as digest
+from ...runtime._mms_resources import relay_mms_resources
 from ._receipts import file_receipts, peak_rss, worker_code_files, write_json
 
 
@@ -258,10 +260,12 @@ def launch_rank_run(options, out, inputs, settings):
     (out/"ranks").mkdir()
     payloads = [(options,out,inputs,dict(owner=p,owner_count=parts,edges=edges[p:p+2],case_id=case_id))
                 for p in range(parts)]
-    if scheduler is None:
-        seconds = _team(directory,payloads,env,timeout)
-    else:
-        seconds = _scheduler_team(directory,payloads,env,timeout,command,index_env)
+    relay = relay_mms_resources(directory / "rank0000.log") if inputs.get("device_selection") else nullcontext()
+    with relay:
+        if scheduler is None:
+            seconds = _team(directory,payloads,env,timeout)
+        else:
+            seconds = _scheduler_team(directory,payloads,env,timeout,command,index_env)
     from ..mms.error_report import merge_reports
 
     summary,rss,sources,reports = _verify_replies(
