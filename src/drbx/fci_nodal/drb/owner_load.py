@@ -14,6 +14,8 @@ from .operator import Plan
 from .owner_route_store import addressable, replicate
 from .rank_runtime import sbp_slices
 
+BETA_HAT = 19.29
+
 
 @dataclass(frozen=True)
 class OwnerResolution:
@@ -33,7 +35,8 @@ def perpendicular_partition_specs(plan):
         return replace(shape, **{name:shard for name in fields if getattr(tree, name) is not None})
     return sbp.OwnerPlan(specs(plan.nodal, sbp.NODAL_PLANE_FIELDS),
                          specs(plan.laplacian, sbp.PLANE_FIELDS),
-                         jax.tree.map(lambda _: shard, plan.factors))
+                         jax.tree.map(lambda _: shard, plan.factors),
+                         jax.tree.map(lambda _: shard, plan.ampere_factors))
 
 
 def _put_plans(plans, mesh):
@@ -105,7 +108,7 @@ def _load_limiter(reader, q, stiffness):
         request("forward"),request("reverse"))
 
 
-def load_case_resolution(reader, options, *, devices=None, mms=False):
+def load_case_resolution(reader, options, *, devices=None, mms=False, shifted_ampere=False):
     """Place canonical data and rebuild templates using only addressable owner groups."""
     from ..operators.parallel.case_sparse import load_matrix, path
     from ..operator_build.perp.sbp_setup import _layout
@@ -137,7 +140,9 @@ def load_case_resolution(reader, options, *, devices=None, mms=False):
                for k in ("aee_h","ge_diag")}) for p in owners}
     q.p["B2"] = nodes.put({p:x["B"].ravel()**2 for p,x in metrics.items()},mesh,1)
     data = sbp_slices(mesh,slabs,metrics,setup)
-    plans = {p:sbp.build_owner_plan(layout,slabs,p,data[p],c_kappa=opts.laplacian_c_kappa) for p in owners}
+    ampere_shift = BETA_HAT * options.mu if shifted_ampere else None
+    plans = {p: sbp.build_owner_plan(layout, slabs, p, data[p], c_kappa=opts.laplacian_c_kappa,
+                                    ampere_shift=ampere_shift) for p in owners}
     H = nodes.put({p:v.nodal.Hp[:slabs.counts[p]].ravel()*layout.deta for p,v in plans.items()},mesh,1)
     boundary = layout.walls[0]
     width = layout.blocks[boundary.block_idx].sides[boundary.side].N
@@ -158,7 +163,7 @@ def load_case_resolution(reader, options, *, devices=None, mms=False):
     graph = _load_limiter(reader,q,stiffness)
     par = NodalPerpendicularParams(replicate(mesh,.00045),replicate(mesh,options.tau),replicate(mesh,D))
     plan = Plan(_put_plans(list(plans.values()),mesh),par,q.p,
-        replicate(mesh,CHI),q.p["H"]/H,replicate(mesh,.0027),replicate(mesh,19.29),opts,q.params,
+        replicate(mesh,CHI),q.p["H"]/H,replicate(mesh,.0027),replicate(mesh,BETA_HAT),opts,q.params,
         wall_ops=WallOps(**wall),afc=graph,runtime_options=options)
     def active(layout):
         return layout.put({p:v>=0 for p,v in layout.ids_by_owner.items()},mesh)

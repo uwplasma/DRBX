@@ -90,6 +90,45 @@ def test_owner_perpendicular_setup_matches_full_layout():
         assert (sbp.tau,sbp.tau_w,sbp.rings_per_block)==(full.tau,full.tau_w,2)
 
 
+def test_owner_ampere_factors_use_the_owned_laplacian_mass(monkeypatch):
+    from drbx.fci_nodal.operators.nodal.nodal_plan import NodalMetric
+    from drbx.fci_nodal.operators.perp import sbp_owner as sbp
+
+    layout = build_zernike_core_ring_layout(16)
+    slabs = SlabLayout(layout.n_eta, 3)
+    owner = 2
+    count = slabs.counts[owner]
+    width = layout.P
+    window = slabs.plane_ids(owner, sbp.PLAN_HALO)
+    jac = np.broadcast_to(1. + window[:, None] / 16, (len(window), width))
+    owned = jac[sbp.PLAN_HALO:sbp.PLAN_HALO + count]
+    zeros = np.zeros((count, width, 3))
+    nodal = NodalMetric(zeros, 2. * owned, np.ones_like(owned), zeros)
+    laplacian = LaplacianMetric(np.eye(3) * jac[..., None, None], jac)
+    data = sbp.OwnerSBPSlice(nodal, laplacian, np.ones_like(jac), 1., 1., np.zeros_like(owned), 2)
+
+    def blocks(*args, **kwargs):
+        for k in range(count):
+            yield k, k + 1, sparse.eye(width, format="csr") * 2.
+
+    monkeypatch.setattr(sbp, "iter_inplane_blocks", blocks)
+    baseline = sbp.build_owner_plan(layout, slabs, owner, data)
+    shift = 1836.
+    shifted = sbp.build_owner_plan(layout, slabs, owner, data, ampere_shift=shift)
+    assert baseline.ampere_factors is None
+    assert shifted.ampere_factors.meta.E == slabs.capacity
+    for a, b in zip(jax.tree.leaves(baseline.factors), jax.tree.leaves(shifted.factors), strict=True):
+        np.testing.assert_array_equal(a, b)
+
+    with enable_x64():
+        rhs = jnp.ones(slabs.capacity * width)
+        solved = sbp.apply_core_schur_preconditioner(shifted.ampere_factors, rhs)
+    mass = shifted.laplacian.Hp[sbp.PLAN_HALO:sbp.PLAN_HALO + count] * layout.deta
+    np.testing.assert_allclose(np.asarray(solved).reshape(-1, width)[:count],
+                               1. / (2. + shift * mass), rtol=3e-14, atol=0.)
+
+
+
 def test_cross_owner_limiter_correction():
     mesh = cpu_mesh(2)
     ids = {0:np.array([0,1],np.int32),1:np.array([2,3],np.int32)}

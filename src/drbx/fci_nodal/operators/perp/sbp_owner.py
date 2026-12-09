@@ -6,6 +6,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 from jax import lax
+from scipy.sparse import diags
 
 from ..nodal.nodal_layout import NodalLayout
 from ..nodal.sbp_laplacian_plan import (
@@ -76,6 +77,7 @@ class OwnerPlan(NamedTuple):
     nodal: NodalPlan
     laplacian: LaplacianPlan
     factors: CoreSchurPreconditioner
+    ampere_factors: CoreSchurPreconditioner | None = None
 
 
 def _laplacian_window(layout, metric, aee_h, tau, tau_w):
@@ -137,9 +139,16 @@ def _pad_axis(a, count, axis=0):
     return np.pad(np.asarray(a), widths, mode="edge")
 
 
+def _ampere_mass(laplacian: LaplacianPlan, planes: int):
+    return laplacian.Hp[PLAN_HALO:PLAN_HALO + planes] * laplacian.structure.deta
+
+
 def build_owner_plan(layout: NodalLayout, slabs: SlabLayout, owner: int, data: OwnerSBPSlice,
-                     *, c_kappa=1.0, factor_dtype="float64") -> OwnerPlan:
-    """Construct one plan and its factors using its owner payload."""
+                     *, c_kappa=1.0, factor_dtype="float64", ampere_shift=None) -> OwnerPlan:
+    """Construct one plan and its factors using its owner payload.
+
+    Build additional Ampère factors at unit density when given beta times mu.
+    """
     if layout.n_eta != slabs.n_eta:
         raise ValueError("Nodal layout and owner slabs disagree")
     size = len(slabs.plane_ids(owner))
@@ -154,22 +163,36 @@ def build_owner_plan(layout: NodalLayout, slabs: SlabLayout, owner: int, data: O
         raise ValueError("Expected a finite owned Ge_diag")
     shared = dict(A=local.A, auu=local.auu_f, att=local.att_h, aee=local.aee_h, Ge_diag=ge,
                   c_core=1.0, c_wall=1.0, s_in=1.0, s_wall=1.0)
-    blocks = iter_inplane_blocks(local, c_kappa=c_kappa, group_planes=1, shared=shared)
-    factors = build_core_schur_preconditioner(
-        blocks, n_planes=size, n_core=st.Nc, n_rings=st.m, ring_size=st.N,
-        rings_per_block=data.rings_per_block, factor_dtype=factor_dtype,
-    )
+    def plane_blocks():
+        return iter_inplane_blocks(local, c_kappa=c_kappa, group_planes=1, shared=shared)
+
     padding = slabs.capacity - size
+
+    def factor(plane_blocks):
+        f = build_core_schur_preconditioner(
+            plane_blocks, n_planes=size, n_core=st.Nc, n_rings=st.m, ring_size=st.N,
+            rings_per_block=data.rings_per_block, factor_dtype=factor_dtype,
+        )
+        return CoreSchurPreconditioner(
+            _pad_axis(f.lo, padding, 1), _pad_axis(f.dinv, padding, 1),
+            _pad_axis(f.z, padding), _pad_axis(f.sinv, padding),
+            replace(f.meta, E=slabs.capacity),
+        )
+
+    factors = factor(plane_blocks())
+    ampere_factors = None
+    if ampere_shift is not None:
+        # Reassemble one plane at a time to keep CSR setup storage independent of the slab length.
+        diagonal = ampere_shift * _ampere_mass(lap, size)
+        ampere_factors = factor(
+            (k0, k1, (matrix + diags(diagonal[k0], format="csr")).tocsr())
+            for k0, k1, matrix in plane_blocks()
+        )
     nodal = replace(nodal, structure=replace(nodal.structure, n_eta=slabs.n_eta),
                     **{name: _pad_axis(getattr(nodal, name), padding) for name in NODAL_PLANE_FIELDS})
     lap = replace(lap, structure=replace(lap.structure, n_eta=slabs.n_eta),
                   **{name: _pad_axis(getattr(lap, name), padding) for name in PLANE_FIELDS})
-    factors = CoreSchurPreconditioner(
-        _pad_axis(factors.lo, padding, 1), _pad_axis(factors.dinv, padding, 1),
-        _pad_axis(factors.z, padding), _pad_axis(factors.sinv, padding),
-        replace(factors.meta, E=slabs.capacity),
-    )
-    return OwnerPlan(nodal, lap, factors)
+    return OwnerPlan(nodal, lap, factors, ampere_factors)
 
 
 def _owned_count(slabs):
@@ -273,7 +296,7 @@ def strong_psi_owner(omega, H, datum, sigma, factors: CoreSchurPreconditioner, s
 def ampere_owner(lp: LaplacianPlan, factors: CoreSchurPreconditioner, slabs: SlabLayout, n, vi, w,
                  *, beta, mu, rtol, maxit, c_kappa=1.0, source=None):
     """Shifted Ampère and current reconstruction, with the Dirichlet Ampère operator."""
-    H = lp.Hp[PLAN_HALO:PLAN_HALO + slabs.capacity] * lp.structure.deta
+    H = _ampere_mass(lp, slabs.capacity)
     # Padded entries do not enter the dot products or halo send windows.
     rhs = H * beta * n * (vi - w)
     if source is not None:

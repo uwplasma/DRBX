@@ -44,8 +44,9 @@ def owner_actions(resolution, *, switches, face_record_chunk=None, optimistic_re
     def ampere(ctx,U,source,beta):
         ctx = unpack(ctx)
         u = U.reshape(*shape,6)
+        factors = ctx.factors if ctx.ampere_factors is None else ctx.ampere_factors
         return sbp.ampere_owner(
-            ctx.laplacian,ctx.factors,slabs,u[...,0],u[...,3],u[...,4],beta=beta,mu=mu,
+            ctx.laplacian,factors,slabs,u[...,0],u[...,3],u[...,4],beta=beta,mu=mu,
             rtol=opts.phi_rtol,maxit=opts.phi_maxit,c_kappa=opts.laplacian_c_kappa,
             source=None if source is None else source.reshape(shape))
 

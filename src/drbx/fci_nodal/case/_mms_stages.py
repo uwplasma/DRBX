@@ -105,7 +105,7 @@ def run(options, out, inputs, *, rank=None):
             if ([d.process_index for d in devices]!=list(range(parts))
                     or jax.process_index()!=rank["owner"] or jax.local_device_count()!=1):
                 raise ValueError("Expected one CPU device per owner in global rank order")
-        resolution = load_case_resolution(reader,runtime,devices=devices,mms=True)
+        resolution = load_case_resolution(reader,runtime,devices=devices,mms=True,shifted_ampere=True)
     max_steps = options.get("max_steps")
     if max_steps is not None and max_steps<0:
         raise ValueError("max_steps must be nonnegative")
