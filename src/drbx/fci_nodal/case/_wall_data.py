@@ -295,3 +295,5 @@ def write_operators(writer, *, options, layout, edges, parallel, perp, evaluator
     _write_dirichlet(writer,parallel,cuts,layout.P,patterns,budget,retained)
     del patterns
     _limiter(writer,[q["K_N"] for q in parallel],cuts,budget)
+    from ..operator_build.parallel.endpoint import write_endpoint
+    write_endpoint(writer, layout, edges, parallel, perp, evaluator, budget)

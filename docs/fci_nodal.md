@@ -51,7 +51,7 @@ split form with characteristic upwind face dissipation (`owner_runtime.py`).
 
 | Symbol | Discretisation |
 | --- | --- |
-| \(\nabla_\parallel = H_q^{-1}C\), \(\nabla_\parallel\cdot = -H_q^{-1}C^T\) | flux-box SBP pair on traced field lines, \(H_q\) the parallel mass |
+| Parallel transport gradient and divergence | With weak gradient \(S\), surface trace \(T\) and signed surface measure \(W\), the gradient is \(H_p^{-1}S p\) and the divergence is \(H_p^{-1}(T^T W f_w-S^T f)\). Here \(f_w\) is the flux supplied by the wall closure. |
 | \([\phi,f]\) | split-form SBP E×B advection of \((\mathbf h\times\nabla\phi)\cdot\nabla f/\lvert J\rvert\) (`operators/perp/sbp_bracket.py`) |
 | \(\mathcal C(f)\) | SBP derivative along the curvature flux \(\lvert J\rvert\mathbf K/B\) (`operators/perp/sbp_curvature.py`) |
 | \(\nabla_\perp^2\) | nodal SBP Laplacian on the Zernike core-ring planes, nodal mass \(H_p\) |
@@ -88,12 +88,10 @@ as in the magnetic-presheath conditions of Loizu et al., Phys. Plasmas 19,
 (`case/_wall_data.py`); it is not a sheath model.
 
 **Time step.** SSPRK3 (Shu–Osher) with
-\(\Delta t = 0.9\min_{f\in\{n,T_e,T_i\}}\min_i H_{p,i}/(\chi_f d_i)\), the
-forward-Euler bound of the AFC low-order parallel diffusion, \(d_i\) its
+\(\Delta t = 0.9\min_{f\in\{n,T_e,T_i\}}\min_i H_{p,i}/(\chi_f d_{f,i})\), the
+forward-Euler bound of the AFC low-order parallel diffusion, \(d_{f,i}\) the field-specific
 diagonal (`drb/afc.py`, `owner_timestep`). There is no advective, E×B,
-curvature, electron-wave or Alfvén limit. On the resolution 16 HSX case the
-bound is 1.46117 × 10⁻⁴ and \(\Delta t = 1.31506\times10^{-4}\); the two MMS
-targets are \(t = 6.906\times10^{-4}\) and \(t = 5\times10^{-3}\) (39 steps).
+curvature, electron-wave or Alfvén limit. The MMS targets are \(t = 6.906\times10^{-4}\) and \(t = 5\times10^{-3}\).
 
 ## Device inputs and symmetry
 
@@ -175,10 +173,18 @@ operator assembly in memory.
 | `case.nc:/shared` | Model parameters, reference magnetic field and perpendicular penalties |
 | `owners/<id>/layout` | Record and wall-hit ownership |
 | `owners/<id>/parallel/{nodal,faces,wall_hits,mass_solve}` | Sparse weak forms, face quadrature, interpolation, wall observations and local mass factors |
-| `owners/<id>/{perpendicular,mass,wall,limiter}` | Metric and SBP coefficients, parallel mass, boundary maps and flux-correction connectivity |
+| `owners/<id>/endpoint` | Weak mapped gradient, surface trace, wall traction and heat transfer, quadrature weights and electron heat stiffness |
+| `owners/<id>/{perpendicular,mass,wall,limiter,electron_limiter}` | Metric and SBP coefficients, parallel mass, boundary maps and flux-correction connectivity |
 
-The runtime reconstructs coordinates and quadrature weights from the layout.
-It uses the same stored stiffness for parallel diffusion and the limiter.
+The runtime reconstructs nodal coordinates and reference quadrature weights from the layout.
+The paired parallel gradient and divergence use the perpendicular mass and the
+same weak gradient and wall trace. Wall fluxes use a 4 × 4 surface rule per
+angular cell. Electron heat diffusion includes the traced cut-segment energy
+and its prescribed surface load. Algebraic flux correction uses the stiffness
+of each scalar, and the step size is 0.9 times the smallest scalar positivity
+bound. This operator layout requires a v3 case and a fresh trace. For the first
+build after upgrading, point the deck's `case_dir` at a new directory and run
+`drbx build`. Subsequent builds can resume from the new tracing checkpoints.
 Each owner also stores its rows of the nodal transposes `CT` and `BT`.
 The Dirichlet stiffness includes the wall contribution. The velocity update
 combines the prescribed wall load and stiffness action before dividing by
@@ -300,6 +306,7 @@ to 2.3e-14 relative after eight steps.
 
 ## Accuracy
 
+The following convergence measurements used the operator before the endpoint change.
 HSX, floating wall, `wall_flat_temperature`, one owner, one A100. Hp-RMS error over all nodes
 at \(t = 5\times10^{-3}\); \(p\) is the observed order from 16 to 32:
 
@@ -328,20 +335,14 @@ give the same errors to 3 digits, and halving it at N = 16 changes none of them.
   setting `fci_nodal.initial_state` reports the missing physical-state loader.
   There is no physical sheath with current closure, no IMEX stepping and no
   coupled neutrals.
-- Particle content is not conserved to round-off. The parallel rows of \(n\),
-  \(T_e\), \(T_i\), \(V_{\parallel i}\) and \(w\) keep weight 1 and conserve in the
-  flux-box mass \(H_q\) (`FLUX_BOX_ADVECTIVE_MASS_FIELDS` in
-  `operators/parallel/owner_runtime.py`). Parallel diffusion, the vorticity
-  row, the perpendicular terms and AFC use the nodal mass \(H_p\) (`mass_ratio` \(= H_q/H_p\) in `drb/owner_load.py`).
-  Each term conserves in its own mass; their sum conserves in neither. On the
-  resolution 16 HSX case \(H_q/H_p\) ranges from 0.29 to 2.20 node by node.
+- In parallel transport, the volume sum of the electron particle divergence in
+  \(H_p\) equals the signed surface flux. The full particle budget also includes
+  face dissipation, perpendicular terms, boundary loads and any manufactured source.
 - The time step has no advective or wave limit (see Model); a smaller
   \(\chi\) raises \(\Delta t\) without any other check. The driver stops
   with `Nonfinite or nonpositive owner MMS state` when a stage leaves
   \(n, T_e, T_i > 0\).
 - The MMS error grows between the two targets because of spatial truncation
   error; see [Accuracy](#accuracy).
-- `jax.jvp` and `jax.grad` of the RHS fail in the AFC statistics (`drb/afc.py`)
-  with `Differentiation rule for 'pmin' not implemented`.
 - Multi-process owner runs fail; see
   [Running FCI nodal cases](fci_nodal_running.md#owners-and-launch-modes).

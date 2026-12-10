@@ -10,7 +10,7 @@ from ..operators.perp.sbp_boundary import SatBoundaryData
 from ..operators.perp.sbp_curvature import curvature_flux
 from ..operators.parallel.owner_runtime import coupled_action
 from ..operators.parallel.owner_sparse import _expand
-from . import afc, walls
+from . import afc, endpoint, walls
 from .owner_load import perpendicular_partition_specs
 from .stepper import ssprk3_step
 
@@ -95,14 +95,33 @@ def owner_actions(resolution, *, switches, face_record_chunk=None, optimistic_re
         own = w.Tc @ physical
         psi,br,curv,B,pol = p_map(plan.ctx,physical,pd['psi'],w.trace_gram,w.H,
                 wall.polarization_source,own,w.T.arrays,w.TT.arrays,w.K.arrays,plan.params.rho_star)
-        qd = walls.parallel_wall_relations(physical,psi,plan,cl,hit_active=hit_active)
-        p,bn,bd = walls.owner_wall_rows(physical,psi,plan,cl,pd,qd,br,curv,B,hit_active=hit_active)
-        recovery_args = {"hit_active": hit_active} if optimistic_recovery else {}
-        q_result = q_action(*q_arrays,physical,psi,qd['g'],bn,bd,plan.chi,
-                            plan.mass_ratio,w.H,**recovery_args)
-        parallel,status,_ = q_result[:3]
+        p = walls.perpendicular_wall_rows(physical,psi,plan,pd,br,curv,B)
+        data,Bmap,BT,KN,KD,L,R,meta = q_arrays
+        hp = w.H
+        hit,jwall = endpoint.wall_state(plan,physical,psi,cl)
+        parallel = endpoint.transport(plan.endpoint,physical,hit,jwall,psi,hp,data['B2'],tau,mu)
+        faces = q_action(data,Bmap,BT,L,R,meta,physical,plan.mass_ratio)
+        parallel += faces[0]
+        status = faces[1]
         if optimistic_recovery:
-            aux['needs_root_recovery'] = q_result[3]
+            aux['needs_root_recovery'] = faces[2]
+        if cl.wall_law == CONDUCTING_WALL:
+            viscous_load = plan.endpoint["traction"].transpose_apply(hit[:,3:5])
+        else:
+            viscous_load = walls.floating_viscous_load(physical,plan,cl,hit_active)
+        scalar, aux['limiter'] = afc.scalar_diffusion(plan.afc,plan.electron_afc,physical,plan.chi,hp)
+        other = jnp.array([0,2])
+        flux = jax.lax.stop_gradient(cl.residual.q_flux[:,other])
+        load = data['RT']@((data['mu']*data['sg'])[:,None]*flux)
+        scalar = scalar.at[:,other].add(load/hp[:,None])
+        heat_flux = plan.endpoint['weight']*jax.lax.stop_gradient(cl.residual.surface_heat)
+        heat_load = plan.endpoint['heat_lift'].transpose_apply(heat_flux[:,None])[:,0]
+        scalar = scalar.at[:,1].add(heat_load/hp)
+        velocity = (viscous_load-KD@physical[:,3:5])*plan.chi[3:5]/hp[:,None]
+        vorticity = -(KN@physical[:,5:6])*plan.chi[5]/hp[:,None]
+        parallel += jnp.column_stack((scalar,velocity,vorticity))
+        aux['wall_flux'] = jnp.sum(plan.endpoint['weight']*hit[:,0]*hit[:,3])
+        aux['wall_current'] = jnp.sum(plan.endpoint['weight']*jwall)
         current = physical[:,0]*(physical[:,3]-physical[:,4])
         local = jnp.zeros_like(U).at[:,4].set(mu*plan.nu*current)
         local = local.at[:,1].set(2*plan.nu*current**2/(3*physical[:,0]))
@@ -110,10 +129,6 @@ def owner_actions(resolution, *, switches, face_record_chunk=None, optimistic_re
         if cl.wall_law == CONDUCTING_WALL:
             hard.append((1,(w.curvature_flux!=0).astype(U.dtype)))
         value = walls.project_mass(w,p+parallel+local,hard)
-        if switches.limiter == 'afc':
-            delta,stats = afc.owner_correction(plan.afc,physical,plan.chi,w.H,w,wall_law=cl.wall_law)
-            value = value+delta
-            aux['limiter'] = stats
         return jnp.where(node_active[:,None],value,0), dict(aux,psi=psi,polarization=pol,records=status)
 
     def forced(U,plan,q_arrays,stage,node_active,hit_active):
@@ -141,6 +156,10 @@ def owner_timestep(resolution):
     """Locked global AFC bound and step size."""
     p = resolution.plan
     bound = afc.owner_positivity_bound(p.afc,p.wall_ops.H,p.chi)
+    heat = afc.owner_positivity_bound(p.electron_afc,p.wall_ops.H,p.chi)
+    bounds = bound['bounds_n_Te_Ti'].at[1].set(heat['bounds_n_Te_Ti'][1])
+    bound = dict(bound,bounds_n_Te_Ti=bounds,minimum=jnp.min(bounds),
+                 electron_low_diagonal_over_Hp_max=heat['low_diagonal_over_Hp_max'])
     return bound,.9*bound['minimum']
 
 

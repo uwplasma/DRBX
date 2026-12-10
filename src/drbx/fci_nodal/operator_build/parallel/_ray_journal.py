@@ -6,6 +6,9 @@ import os
 import zlib
 
 
+JOURNAL_VERSION = 3
+
+
 def _record(value):
     data = json.dumps(value, separators=(",", ":"), allow_nan=False).encode("ascii")
     return b"%08x " % zlib.crc32(data) + data + b"\n"
@@ -23,8 +26,8 @@ def _header(stream):
     if not line.endswith(b"\n"):
         raise ValueError("Missing or incomplete ray checkpoint header")
     header = _decode(line, 0)
-    if header.get("version") != 2:
-        raise ValueError("Ray checkpoint requires a version-2 journal with the original fitted evaluator")
+    if header.get("version") != JOURNAL_VERSION:
+        raise ValueError("Unsupported ray checkpoint version. Start a fresh trace in a new case directory.")
     size = header["fit"]["bytes"]
     if type(size) is not int or size < 0 or size > os.fstat(stream.fileno()).st_size - stream.tell():
         raise ValueError("Incomplete ray checkpoint fitted evaluator")
@@ -87,7 +90,7 @@ class RayJournal:
             self.fit_digest = hashlib.sha256(payload).hexdigest()
             descriptor = dict(bytes=len(payload), sha256=self.fit_digest)
             with pending.open("wb") as stream:
-                stream.write(_record(dict(version=2, ray=header, fit=descriptor)))
+                stream.write(_record(dict(version=JOURNAL_VERSION, ray=header, fit=descriptor)))
                 stream.write(payload)
                 self.end = stream.tell()
             pending.replace(self.path)

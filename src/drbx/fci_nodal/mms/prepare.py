@@ -21,7 +21,9 @@ def prepare_case_rows(resolution, reference, *, wall_law, field_profile, chi, di
     import jax
     from types import SimpleNamespace
     from .cache import place_mms_rows
-    from .manufactured_field_data import _manufactured_field_rows
+    from .manufactured_field_data import _manufactured_field_rows, base_jets
+    from ..operator_build.parallel.endpoint import quadrature_points
+    from ..options import FLOATING_WALL
     from ..drb.owner_route_store import addressable
 
     local = addressable(resolution.q.mesh)
@@ -42,5 +44,16 @@ def prepare_case_rows(resolution, reference, *, wall_law, field_profile, chi, di
             data = _manufactured_field_rows(ref,hit,geometry,-geometry["along_logmag"],
                 jax.device_put(coeff,device),modes,jax.device_put(chi,device),jax.device_put(diffusion,device),
                 wall_law=wall_law,field_profile=field_profile,c_j=C_J)
-            rows[owner] = dict(data,wall_ginv=data["wall_ginv"].reshape(-1,3))
+            lo,hi = resolution.slabs.edges[owner:owner+2]
+            sites = quadrature_points(perp.layout,slice(lo,hi))
+            surface = []
+            for begin in range(0,len(sites),2048):
+                pts = sites[begin:begin+2048]
+                B,mag,_,_ = evaluator(pts)
+                jets,_ = base_jets(pts,coeff,.5 if wall_law==FLOATING_WALL else 0.,C_J,
+                                   modes=modes,field_profile=field_profile,wall_law=wall_law)
+                ds = np.einsum('pi,pfi->pf',B/mag[:,None],np.asarray(jets.gradient[:,:5]))
+                surface.append(np.column_stack((jets.value[:,:6],ds)))
+            data['surface_samples'] = np.concatenate(surface)
+            rows[owner] = data
     return place_mms_rows(resolution,rows), launches

@@ -117,7 +117,7 @@ def run(options, out, inputs, *, rank=None):
         verify_replicas(resolution.q.mesh,(resolution.plan,resolution.q.arrays(),data),
                         metadata=(runtime,resolution.slabs,resolution.wall_grid,resolution.plan.opts))
     stage = owner_stage(resolution,data,wall_law=wall_law)
-    switches = Switches(em="on",wall=wall_law,limiter="afc")
+    switches = Switches(em="on",wall=wall_law)
     chunk = options.get("face_record_chunk")
     optimistic = options.get("device") == "gpu"
     raw,force,project = owner_actions(

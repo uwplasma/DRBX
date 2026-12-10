@@ -123,20 +123,18 @@ def test_owner_mms_cache_and_stage(tmp_path):
         return ExactJet(value,np.zeros(value.shape+(3,)),np.zeros(value.shape+(3,3)),np.zeros_like(value))
 
     state = np.broadcast_to([1.,1.,1.,0.,0.,0.,0.],(4,7)).copy()
-    normal = np.broadcast_to([1.,0.,0.],(4,1,3))
-    data = dict(nodal=jet(state),pwall=jet(state),A=jet(np.zeros(4)),g=state[:,:6],
-                h=normal[:,0],jac=np.ones(4),K=np.zeros((4,3)),B=np.ones(4),
+    data = dict(nodal=jet(state),A=jet(np.zeros(4)),g=state[:,:6],
+                h=np.broadcast_to([1.,0.,0.],(4,3)),jac=np.ones(4),K=np.zeros((4,3)),B=np.ones(4),
                 metric=np.broadcast_to(np.eye(3),(4,3,3)),divA=np.zeros((4,3)),
-                ds=np.zeros((4,7)),divb=np.zeros(4),lap=np.zeros((4,6)),wall_ginv=normal)
+                ds=np.zeros((4,7)),divb=np.zeros(4),lap=np.zeros((4,6)))
     from types import SimpleNamespace
     mesh = cpu_mesh(1)
     layout = LocalLayout.contiguous((0,4))
     resolution = SimpleNamespace(q=SimpleNamespace(mesh=mesh,nodes=layout,walls=layout),p_walls=layout)
-    placed = place_mms_rows(resolution,{0:dict(data,wall_ginv=normal.reshape(-1,3))})
+    placed = place_mms_rows(resolution,{0:data})
     params = StageParameters(.00045,jnp.ones(6),jnp.ones(6),1.,1836.,.0027,19.29)
-    expected = manufactured_inputs(jnp.array(.001),params,data,wall_shape=(4,1),psi_mode='phi_plus_tau_pi')
-    result = manufactured_inputs(jnp.array(.001),params,dict(placed,wall_ginv=placed['wall_ginv'].reshape(4,1,3)),
-                                 wall_shape=(4,1),psi_mode='phi_plus_tau_pi')
+    expected = manufactured_inputs(jnp.array(.001),params,data,psi_mode='phi_plus_tau_pi')
+    result = manufactured_inputs(jnp.array(.001),params,placed,psi_mode='phi_plus_tau_pi')
     for a,b in zip(jax.tree.leaves(result),jax.tree.leaves(expected),strict=True):
         np.testing.assert_array_equal(a,b)
 

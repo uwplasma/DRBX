@@ -52,7 +52,7 @@ table_grid = [257, 256, 1.02]      # radial, poloidal samples, max logical radiu
 [mms]
 wall_law = "floating_wall"         # or "conducting_wall"
 field_profile = "wall_flat_temperature"   # or "prescribed_wall_heat_flux"
-max_steps = 3                      # omit to run 39 steps to t = 5e-3
+max_steps = 3                      # omit to advance to t = 5e-3
 ```
 
 Relative paths resolve from the deck file. The

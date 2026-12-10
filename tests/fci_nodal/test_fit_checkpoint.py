@@ -1,10 +1,27 @@
+import hashlib
 from types import SimpleNamespace
 
 import numpy as np
 import pytest
 
 from drbx.fci_nodal.case import fields
-from drbx.fci_nodal.operator_build.parallel._ray_journal import RayJournal
+from drbx.fci_nodal.operator_build.parallel._ray_journal import RayJournal, _record
+
+
+def test_previous_trace_requires_a_fresh_build(tmp_path):
+    header = {"identity": {"input": "same inputs"}}
+    payload = b"fitted evaluator"
+    fit = {"bytes": len(payload), "sha256": hashlib.sha256(payload).hexdigest()}
+    path = tmp_path / "calls.journal"
+    original = _record(dict(version=2, ray=header, fit=fit)) + payload
+    path.write_bytes(original)
+
+    with pytest.raises(ValueError, match="Start a fresh trace"):
+        RayJournal.read_fit(tmp_path, "same inputs")
+    for replay_only in (False, True):
+        with pytest.raises(ValueError, match="Start a fresh trace"):
+            RayJournal(tmp_path, header, replay_only, None)
+    assert path.read_bytes() == original
 
 
 def test_journal_authenticates_fit_and_recovers_truncated_call(tmp_path):

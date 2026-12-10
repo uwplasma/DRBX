@@ -5,6 +5,19 @@ import pytest
 from drbx.fci_nodal.case.storage import CaseReader, CaseWriter
 
 
+@pytest.mark.parametrize("version", [1, 2])
+def test_previous_case_requires_a_fresh_build(tmp_path, monkeypatch, version):
+    from drbx.fci_nodal.case import storage
+
+    path = tmp_path / "case.nc"
+    with monkeypatch.context() as previous:
+        previous.setattr(storage, "SCHEMA", f"drbx.fci_nodal.case.v{version}")
+        with CaseWriter(path) as writer:
+            writer.write("value", 1)
+    with pytest.raises(ValueError, match="new case directory"):
+        CaseReader(path)
+
+
 def test_publication_and_verification(tmp_path):
     path = tmp_path / "case.nc"
     with CaseWriter(path, {"nfp":4}) as writer:

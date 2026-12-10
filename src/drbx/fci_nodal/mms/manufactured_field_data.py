@@ -55,7 +55,7 @@ def _manufactured_field_rows(ref,hits,parallel,divb,coeff,modes,chi,D,*,wall_law
     else:
         pflux=pflux.at[:,1:].set(0.)
         if wall_law==CONDUCTING_WALL:pflux=jnp.zeros_like(pflux)
-    result=dict(current_coefficient=jnp.asarray(c_j),nodal=jets,pwall=pjets,A=A,g=g,ds=ds,lap=lap,parallel_wall_flux_base=flux,perpendicular_wall_flux_base=pflux,uses_nonlinear_manufactured_potential=jnp.asarray(True),
-        divb=jnp.asarray(divb),h=ref.h.reshape(nn,3),jac=ref.jac.reshape(nn),K=ref.K.reshape(nn,3),B=ref.B.reshape(nn),metric=ref.A.reshape(nn,3,3),divA=ref.divA.reshape(nn,3),wall_ginv=ref.wall_ginv_u)
+    result=dict(current_coefficient=jnp.asarray(c_j),nodal=jets,A=A,g=g,ds=ds,lap=lap,parallel_wall_flux_base=flux,perpendicular_wall_flux_base=pflux,uses_nonlinear_manufactured_potential=jnp.asarray(True),
+        divb=jnp.asarray(divb),h=ref.h.reshape(nn,3),jac=ref.jac.reshape(nn),K=ref.K.reshape(nn,3),B=ref.B.reshape(nn),metric=ref.A.reshape(nn,3,3),divA=ref.divA.reshape(nn,3))
     if field_profile==PRESCRIBED_WALL_HEAT_FLUX and wall_law==CONDUCTING_WALL:result['uses_grounded_wall_potential']=jnp.asarray(True)
     return result

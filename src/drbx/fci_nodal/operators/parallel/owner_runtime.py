@@ -10,8 +10,6 @@ from . import linear_ops as ops, record_runtime as rr
 from .status import checked, initial_status, status_add
 
 
-FLUX_BOX_ADVECTIVE_MASS_FIELDS = (True, True, True, True, True, False)
-
 
 @lru_cache(None)
 def leg_kernel(mesh,tau,mu):
@@ -109,38 +107,11 @@ def coupled_records(mesh,params,rhs_chunk,*,robust=True):
 
 @lru_cache(None)
 def coupled_action(mesh,params,rhs_chunk,*,robust=True):
-    """JIT entry for sharded physical fields, wall hits and native Q loads."""
-    from .absolute_flux import absolute_action
-    tau,mu=params
-
-    def apply(p,B,BT,KN,KD,L,R,meta,U,psi,g,load_N,load_D,chi,mass_ratio,perpendicular_mass,
-              *,hit_active=None):
-        t_A=g
-        j_wall=g[:,0]*(g[:,3]-g[:,4])
-        center=ops.corrected_center_wall_band(p,U,t_A,jw=j_wall)
-        f,j=face_inputs(L,R,meta,U,rr.bw_action(p,B,U))
-        records=coupled_records(mesh,params,rhs_chunk,robust=robust)(f,j,meta['ids'])
-        record,status=records[:2]
-        acc=deposit(L,R,meta,record)
-        jump=-rr.bw_transpose(p,BT,acc)/p['H'][:,None]
-        t=g
-        d=t-g
-        if robust:
-            ab=absolute_action(g,d,tau,mu)
-        else:
-            ab,_,_,wall_failed=cf.action(g,d,jnp,tau,mu,robust=False)
-            wall_failed=jnp.any(wall_failed if hit_active is None else wall_failed & hit_active)
-        flux=.5*(-p['sg'][:,None]*jnp.einsum(
-            'pij,pj->pi',cf.material(g,jnp,tau,mu),d[:,:5])+ab)
-        flux=jnp.concatenate([flux,(.5*(-p['sg']*g[:,3]+jnp.abs(g[:,3]))*d[:,5])[:,None]],1)
-        sat=-ops.apply_lift(p,flux)
-        potential=rr.phi_action(p,psi)
-        pattern=jnp.array([True,True,True,False,False,True])
-        neumann=(-1/p['H'])[:,None]*(KN@U)+load_N
-        diffusion=chi[None,:]*jnp.where(pattern[None,:],neumann*mass_ratio[:,None],
-                   (load_D-KD@U)/perpendicular_mass[:,None])
-        weight=jnp.where(jnp.asarray(FLUX_BOX_ADVECTIVE_MASS_FIELDS)[None,:],1.,mass_ratio[:,None])
-        result=((center+jump+sat+potential)*weight+diffusion,status,
-                diffusion)
-        return result if robust else (*result,records[2]|wall_failed)
+    """Interior face dissipation for the endpoint material operator."""
+    def apply(p,B,BT,L,R,meta,U,mass_ratio):
+        f,j = face_inputs(L,R,meta,U,rr.bw_action(p,B,U))
+        records = coupled_records(mesh,params,rhs_chunk,robust=robust)(f,j,meta['ids'])
+        acc = deposit(L,R,meta,records[0])
+        jump = -rr.bw_transpose(p,BT,acc)/p['H'][:,None]
+        return (jump.at[:,5].multiply(mass_ratio), *records[1:])
     return jax.jit(apply)

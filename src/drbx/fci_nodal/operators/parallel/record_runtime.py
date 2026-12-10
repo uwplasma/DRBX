@@ -15,8 +15,3 @@ def bw_action(p,B,x):
 def bw_transpose(p,BT,y):
  z=y/p['H'][:,None]
  return BT@y-p['CT']@op.solve(p,p['RT']@((p['mu']*p['sg'])[:,None]*(p['R']@z)))
-
-@jax.jit
-def phi_action(p,phi):return jnp.zeros((len(phi),6)).at[:,4].set(p['mu_model']*op.gradient(p,phi[:,None])[:,0])
-
-
