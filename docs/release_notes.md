@@ -1,5 +1,34 @@
 # Release Notes
 
+## 2.3.0
+
+Since 2.2.0 the four-field driver picks its own stable step and stops on the
+first bad one, its potential solve has an opt-in plane-block preconditioner,
+and code with no caller is gone.
+
+- **Four-field step size**: the `dt` you pass is the largest step. Before every
+  `frame_stride` steps the driver lowers it to the RK4 limit of the current state,
+  including the radial part of the parallel wave, and prints each change.
+  `TurbulenceRun.times` holds the actual frame times.
+- **Four-field failures**: a non-finite field or a non-positive density stops the run
+  with `FloatingPointError`, the step, the reason and the last valid state.
+- **Four-field speed and memory**: the RK4 stage right-hand side is traced once;
+  large captured arrays are passed to `jit` as arguments (32^3 peak RSS
+  6.6 -> 4.1 GB on JAX 0.6.2); the potential solve of `run_stellarator_turbulence`
+  uses one factored block per plane (`use_plane_blocks` in `build_four_field_phi_solver`,
+  off by default; 32^3: 86 -> 5 GMRES iterations, warm RK4 step 1.17 -> 0.40 s on
+  64 CPU cores, 55 -> 28 ms on an A100).
+- **Distributed start**: `DRBX_DISTRIBUTED=1` joins the tasks of an `srun` or
+  `mpirun` step and `drbx run` writes output from the first task only.
+- **HSX status lines**: geometry-cache hits and misses and solver progress go through
+  one status object; the deck `quiet` option silences them.
+- **Removed** (no callers): ESSOS/VMEC field helpers and the NetCDF map loader in
+  `drbx.geometry`, the stencil-context aliases, the diverted-tokamak movie package and
+  three design helpers in `drbx.validation`, `dominant_mode`, three `local_*_op`
+  helpers and the multigrid V-cycle preconditioner in `drbx.native`.
+  `apply_sheath_sink` returns its particle loss as a JAX array.
+- `MetricTensor3D` is a registered JAX PyTree.
+
 ## 2.2.0
 
 Since 2.1.0 the HSX FCI Braginskii backend is coupled to the wall, neutrals and
@@ -77,11 +106,11 @@ The v2.0.0 release of the research-grade program tracked in the project
 planning notes. This is the first stable release under the **DRBX** name
 (the project was previously developed as `jax_drb`).
 
-Headline capabilities in 2.0.0:
+Capabilities in 2.0.0:
 
 - end-to-end differentiable drift-reduced Braginskii turbulence on closed and
   open field lines, in tokamak and stellarator (FCI) geometry;
-- Hasegawa-Wakatani drift-wave flagship with gradient-based optimization
+- Hasegawa-Wakatani drift-wave model with gradient-based optimization
   through saturated turbulence; linear dispersion solver (drift-wave,
   shear-Alfven, interchange) verified to machine precision;
 - rotating-ellipse and island-divertor stellarators, plus imported ESSOS coil
