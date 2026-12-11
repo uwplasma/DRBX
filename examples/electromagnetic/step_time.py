@@ -1,6 +1,7 @@
 """Cost of the electromagnetic closure: time per RK4 step of the four-field model, electrostatic and electromagnetic.
 
 Run:  PYTHONPATH=src python examples/electromagnetic/step_time.py
+The deck run of the same model is examples/inputs/electromagnetic_turbulence.toml.
 Prints milliseconds per step (median and minimum of REPEATS jitted steps after a warm-up step) for each grid in SHAPES.
 """
 

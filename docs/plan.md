@@ -445,7 +445,7 @@ default AMJUEL in 3D).
   Knudsen-layer error of the Maxwellian wall sink (the injected beam is counted in the cell density that the sink
   acts on); a kinetic wall albedo is the follow-up. alpha = 3 exceeds the pure-beam flux bound alpha = 2 (n vbar/2), so
   ballistic fluxes in a vacuum-like gap can be overestimated by up to 1.5x; that regime is not covered by the oracle yet.
-  N6 follow-up (2026-11-08): (1) Robustness. The NaN seen at 64-128 cells over 0.1 lambda with a strong wall source was not the
+  N6 follow-up (2026-11-08): (1) Stability. The NaN seen at 64-128 cells over 0.1 lambda with a strong wall source was not the
   pressure work or any T_n sink (switching the pressure-work and viscous-heating source off, or writing the energy equation in
   a positivity-preserving advective form, left it unchanged); it was the implicit solves losing convergence: the acoustic
   coupling is stiff for cells much smaller than the mean free path and GMRES(60) stagnated at relative residuals 1e-2 to 1,
@@ -1144,7 +1144,7 @@ At 32^3 the GMRES iterations per step go from 64.3 (four solves) to 38.7 (three 
 |---|---|---|
 | 2026-10-19 | #44, #45, #49, #38, #46, #47, #39, #37 | FCI unification PRs 0–1, threaded host eig, ESSOS adapter, HSX from coils, examples pattern, tutorial, vessel shipped |
 | 2026-10-20 | #59, #52–#56 (#62), #51, #57, #63 | decks; exhaust stack; integration; preconditioner `auto`; Bohm limiter |
-| 2026-10-21 | — | literature and code review (24 papers, Hermes-3/BOUT++/FELTOR source); this plan |
+| 2026-10-21 | none | literature and code review (24 papers, Hermes-3/BOUT++/FELTOR source); this plan |
 | 2026-11-02 | #68 | B2 merged (Aiken approved). Ledger correction: the wall-step ledger was by construction; independent `wall_step_check` replaces it, figures above retracted (see "Ledger correction 2026-11-01") |
 | 2026-11-02 | physics/conservative-perp-diffusion (stacked on #72) | Perpendicular T diffusion in flux form of n T (energy rate D lap(nT), sum-free); one `reference_density_m3` (neutrals now 1e19, was 5e18). Unit test added. Measured on the default 16^3 HSX deck (dt 7.5e-4, 800 steps to t = 0.6), before -> after: dW_e - int face -2.852e-3 -> -7.648e-4 (3.7x smaller), dW_i - int face -1.735e-3 -> -3.301e-4 (5.3x), total W_e+W_i+K_i minus integrated faces -3.98e-3 -> -4.87e-4 (8.2x); particles closed to 9.5e-5 of the wall loss (was 9.4e-5). Remaining bulk residual: -0.5% of the electron wall energy loss, not yet attributed term by term. Neutral rates change for decks that relied on the old 5e18 reference |
 | 2026-11-08 | perf lane | #84-#87 (open); ranked bottleneck table and results in section 4b |
