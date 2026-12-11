@@ -198,3 +198,23 @@ def test_resistivity_tangent_matches_central_difference(blob_case):
     difference = (objective(plan.nu + h) - objective(plan.nu - h)) / (2 * h)
     assert jnp.isfinite(tangent) and tangent != 0
     assert abs(tangent - difference) <= 1e-6 * abs(tangent), (float(tangent), float(difference))
+
+
+def test_restart_continues_bit_for_bit(device_case, tmp_path):
+    from drbx.fci_nodal.case._physical_run import run
+
+    inputs = dict(case=device_case[0] / "case.nc")
+    runtime = RuntimeOptions(resolution=16, symmetry="nfp", field_periods=8)
+
+    def advance_run(name, **settings):
+        out = tmp_path / name
+        out.mkdir()
+        run(dict(runtime=runtime, physical=dict(PHYSICAL, **settings)), out, inputs)
+        return out
+
+    whole = advance_run("whole", steps=4)
+    half = advance_run("half", steps=2, history_every=2)
+    resumed = advance_run("resumed", steps=4, restart=half / "history" / "step-00000002")
+    for name in ("node_ids.npy", "nodal_state.npy"):
+        np.testing.assert_array_equal(np.load(whole / "owners/owner0000" / name),
+                                      np.load(resumed / "owners/owner0000" / name))

@@ -1,12 +1,14 @@
 """Physical initial-value run: a seeded blob on a uniform background through the owner step."""
 
 from math import ceil
+from pathlib import Path
+import shutil
 from time import perf_counter
 
 from functools import cache
 
 from ._mms_stages import _gpus, _local, _solver_scalars, _with_root_recovery, _write_rows
-from ._receipts import write_json
+from ._receipts import read_json, write_json
 from ..options import CONDUCTING_WALL
 
 
@@ -72,6 +74,30 @@ def setup(options, inputs):
     return resolution, force, raw, project, stage, project(u, stage)
 
 
+def save_step(folder, resolution, u, *, step, time):
+    """Publish one history entry: per-owner node ids and state, then step.json, then an atomic rename."""
+    pending = folder.with_name("." + folder.name)
+    for stale in (pending, folder):
+        shutil.rmtree(stale, ignore_errors=True)
+    pending.mkdir(parents=True)
+    _write_rows(pending, resolution, dict(U=u), name="state")
+    write_json(pending/"step.json", dict(step=step, time=time))
+    pending.replace(folder)
+
+
+def load_step(folder, resolution, neutral):
+    """Return the saved state on the owner layout with its time and step."""
+    import numpy as np
+
+    nodes, rows = resolution.q.nodes, {}
+    for owner, ids in nodes.ids_by_owner.items():
+        if not np.array_equal(np.load(folder/f"owner{owner:04d}"/"node_ids.npy"), ids[ids >= 0]):
+            raise ValueError(f"{folder} was saved with a different owner layout")
+        rows[owner] = np.load(folder/f"owner{owner:04d}"/"nodal_state.npy")
+    saved = read_json(folder/"step.json")
+    return nodes.put(rows, resolution.q.mesh, np.asarray(neutral)), saved["time"], saved["step"]
+
+
 def run(options, out, inputs):
     """Advance the seeded state; write the final owner state and result.json to out."""
     import jax
@@ -100,8 +126,11 @@ def run(options, out, inputs):
 
     H = resolution.plan.wall_ops.H
     content = jax.jit(lambda u: jnp.sum(jnp.where(resolution.node_active, H*u[:, 0], 0.)))
-    t, seconds, particles, solves = 0., [], [float(_local(content(u)))], []
-    for step in range(steps):
+    t, start, every = 0., 0, physical.get("history_every")
+    if physical.get("restart") is not None:
+        u, t, start = load_step(Path(physical["restart"]), resolution, [*physical["background"], 0., 0., 0.])
+    seconds, particles, solves = [], [float(_local(content(u)))], []
+    for step in range(start, steps):
         h = end - t if end is not None and step == steps - 1 else dt
         begin = perf_counter()
         u, info, _ = owner_step(rhs, u, t, h, prepare=lambda _: stage, project=project, observe=observe, m0=stage)
@@ -109,6 +138,8 @@ def run(options, out, inputs):
         t += h
         particles.append(float(_local(content(u))))
         solves.append(info)
+        if every and (step + 1) % every == 0:
+            save_step(out/"history"/f"step-{step + 1:08d}", resolution, u, step=step + 1, time=t)
     (out/"owners").mkdir(exist_ok=True)
     _write_rows(out/"owners", resolution, dict(U=u), name="state")
     summary = out/"result.json"
