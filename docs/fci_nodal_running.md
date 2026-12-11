@@ -1,6 +1,6 @@
 # Running FCI nodal cases
 
-This page runs the resolution 16 HSX manufactured case. The model and its
+This page shows how to build and run HSX manufactured cases. The model and its
 [known limits](fci_nodal.md#known-limits) are in
 [FCI nodal manufactured solutions](fci_nodal.md). Install with `pip install -e .`
 (Python 3.10 or newer). The vessel file is in `examples/inputs/hsx/`; supply
@@ -52,7 +52,7 @@ table_grid = [257, 256, 1.02]      # radial, poloidal samples, max logical radiu
 [mms]
 wall_law = "floating_wall"         # or "conducting_wall"
 field_profile = "wall_flat_temperature"   # or "prescribed_wall_heat_flux"
-max_steps = 3                      # omit to run 39 steps to t = 5e-3
+max_steps = 3                      # omit to advance to t = 5e-3
 ```
 
 Relative paths resolve from the deck file. The
@@ -93,8 +93,9 @@ it is repeated for every owner count.
 
 ## What a step costs
 
-One SSPRK3 step, one owner, `threads = 16`, mean over steps 2–8; every row is
-one node with 64 cores and four A100-40GB:
+Mean SSPRK3 step time over steps 2–8 with `threads = 16` on one node with
+64 cores and four A100-40GB. The CPU and single-GPU columns use one owner.
+The four-GPU column uses four owners in one process.
 
 | Resolution | Grid nodes | CPU, s | One A100, s | Four A100, one process, s |
 | ---: | ---: | ---: | ---: | ---: |
@@ -110,9 +111,7 @@ resident 53 % of the time at 16 and 79–98 % from 24 up, at 23 µs per node per
 step from 40; the XLA allocator reserves 16.5 GiB at 40 and 48. GPU and CPU
 states agree to 2e-14–8e-14 after 8 steps. Before the first step a run spends
 18–49 s in `wall_data` and 26 s (16) to 145 s (48) in `mms_prepare`, on CPU.
-The four-A100 column was measured with the GPU one-owner lock lifted and the
-owner devices taken from all visible GPUs; on this commit the GPU takes one
-owner. The stage worker disables the JAX compilation cache, forces float64 and replaces
+The stage worker disables the JAX compilation cache, forces float64 and replaces
 `XLA_FLAGS`.
 
 `fci_nodal.threads` sets the OpenMP/BLAS/NPROC variables of each stage process;
@@ -127,10 +126,11 @@ Owners split the eta planes into slabs of at least four planes, so
 (`Zernike core-ring layout needs n divisible by 8`). Build each owner count in
 its own `case_dir`.
 
-Resolution 32 and higher accept one owner only, and the GPU takes one owner
-with local launch. The benchmarks below used a prototype with the one-owner
-limit lifted at resolution 32 and higher. Every multi-owner state agreed with
-one owner to 8.5e-14 after 8 steps.
+Cases at resolution 32 and above also support multiple owners. On CPU, the
+default `local` launch uses one process and one JAX device per owner. The
+`per_owner` and `scheduler` launch modes use one CPU process per owner.
+In the CPU benchmarks below, every multi-owner state agreed with one owner
+to 8.5e-14 after eight steps.
 
 | Resolution | One owner, s | Best on one node, s | Owners, launch | Two nodes, s | Four nodes, s |
 | ---: | ---: | ---: | --- | ---: | ---: |
@@ -150,6 +150,27 @@ slower than `scheduler`. A second or fourth node gives nothing at 24 and 32
 and 15–25 % at 48, because the work per rank does not change.
 
 ![Build time per stage against workers, step time against grid nodes, and CPU speedup against owners](media/fci_nodal_scaling.png)
+
+### Several GPUs on one node
+
+Set `mms.launch_mode = "local"` and `mms.device = "gpu"` for a multi-owner GPU
+advance. Owner 0 uses the first GPU that JAX sees, owner 1 uses the second, and
+so on. Reserve at least one visible GPU per owner and install a GPU-enabled
+JAX build. The default `mms.device = "auto"` selects CPU for multi-owner runs.
+
+For example, build a resolution 32 case with four owners using the HSX deck
+and its MAKEGRID archive, then run it with four GPUs visible to JAX. Use the
+same resolution, owner count and case directory for both commands.
+
+```bash
+drbx build examples/inputs/fci_nodal_mms.toml \
+    --set fci_nodal.resolution=32 --set fci_nodal.owners=4 \
+    --set fci_nodal.case_dir=../../output/nodal_mms_n32_4owners
+drbx run examples/inputs/fci_nodal_mms.toml \
+    --set fci_nodal.resolution=32 --set fci_nodal.owners=4 \
+    --set fci_nodal.case_dir=../../output/nodal_mms_n32_4owners \
+    --set mms.launch_mode=local --set mms.device=gpu
+```
 
 ### Several nodes on a Slurm cluster
 
@@ -177,9 +198,8 @@ The CLI prints `<deck>: <message>` and exits:
 
 | Setting | Message |
 | --- | --- |
-| `mms.device = "gpu"`, `owners` > 1 | `[mms] GPU runs require exactly one owner` |
+| `mms.device = "gpu"`, fewer visible GPUs than owners | `<owners> owner(s) need <owners> visible GPU(s); JAX sees <visible>.` |
 | `mms.device = "gpu"`, ranked launch | `[mms] GPU runs require local launch mode` |
-| `owners` > 1 at `resolution` >= 32 | `N32 and higher use one owner only` |
 | fewer than four planes per owner | `Owner export requires at least four eta planes per owner` |
 | `resolution` not a multiple of `field_periods` with `nfp` | `Eta planes must divide into whole copies` |
 | `mms.stop_after_first` away from resolution 16 | `First-milestone control is resolution 16 only` |

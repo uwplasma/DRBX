@@ -38,11 +38,20 @@ def test_ssprk3_scalar_third_order(runtime_module):
 
 
 def test_parallel_divergence_wall_balance(runtime_module):
-    import jax
     import jax.numpy as jnp
     import numpy as np
 
-    corrected_center_wall_band = runtime_module('operators.parallel.linear_ops').corrected_center_wall_band
+    transport = runtime_module('drb.endpoint').transport
+
+    class Matrix:
+        def __init__(self, values):
+            self.values = values
+
+        def __matmul__(self, x):
+            return self.values @ x
+
+        def transpose_apply(self, x):
+            return self.values.T @ x
 
     H = jnp.array([1., 2., 4.])
     C = jnp.array([[-1., 1., 0.], [0., -2., 2.], [1., 0., -1.]])
@@ -50,13 +59,11 @@ def test_parallel_divergence_wall_balance(runtime_module):
     mu, sg = jnp.array([.5, 1.5]), jnp.array([-1., 1.])
     n, vi, ve = jnp.array([[1., 2., 4.], [2., 2., 4.], [.5, 1., 2.]])
     gn, gvi, gve = jnp.array([[1., 2.], [2., 4.], [.5, 2.]])
-    p = dict(C=C, G=C/H[:, None], D=-C.T/H[:, None], R=R, RT=R.T, H=H,
-             mu=mu, sg=sg, leg=.5*sg, tau=1., mu_model=1836., B2=n,
-             blocks=jax.tree_util.Partial(lambda h,rhs: rhs/h[:,None]))
+    port = dict(gradient=Matrix(C), trace=Matrix(R), weight=mu*sg)
     U = jnp.column_stack([n,jnp.ones(3),jnp.ones(3),vi,ve,jnp.zeros(3)])
     g = jnp.column_stack([gn,jnp.ones(2),jnp.ones(2),gvi,gve,jnp.zeros(2)])
     jw = gn*(gvi-gve)
-    center = corrected_center_wall_band(p,U,g,jw=jw)
+    center = transport(port,U,g,jw,jnp.ones(3),H,n,1.,1836.)
     # Zero Omega removes its transport. B²/n = 1 extracts the current
     # divergence from the Omega row, and the density row is -D(n Ve).
     volume = H@jnp.column_stack([-center[:,0],center[:,5]])
@@ -71,10 +78,10 @@ def test_wall_laws_conductor_limit(runtime_module):
     import numpy as np
 
     RuntimeOptions = runtime_module().RuntimeOptions
-    admittance = runtime_module('drb.wall_traction').admittance
     walls = runtime_module('drb.walls')
     Closure, Residual = walls.Closure, walls.Residual
-    perpendicular_wall_relations, parallel_wall_relations = walls.perpendicular_wall_relations, walls.parallel_wall_relations
+    perpendicular_wall_relations = walls.perpendicular_wall_relations
+    wall_state = runtime_module("drb.endpoint").wall_state
 
     E, N = 4, 4
     count = E*N
@@ -87,15 +94,17 @@ def test_wall_laws_conductor_limit(runtime_module):
              blocks=lambda H, rhs: rhs/H[:, None])
     wall = SimpleNamespace(T=T, gi=1., Js=jnp.ones(count), hw=jnp.ones((count,3)),
                            curvature_flux=jnp.zeros(count), A0plus=jnp.zeros((count,3,3)),
-                           bn=bn, Y=jnp.asarray(np.stack([admittance(s,0.)[0] for s in (1,-1)])),
+                           bn=bn,
                            wall_foot_to_hit_area_ratio=jnp.ones(2))
     options=RuntimeOptions()
     plan=SimpleNamespace(wall_ops=wall,q=q,params=SimpleNamespace(tau=options.tau,rho_star=.00045),
                          qparams=(options.tau,options.mu),chi=jnp.ones(6),runtime_options=options,
                          ctx=SimpleNamespace(plan=SimpleNamespace(structure=SimpleNamespace(n_eta=E,n=N,deta=.5))))
-    res=Residual(jnp.zeros((2,3)),jnp.zeros(2),jnp.zeros(2),jnp.zeros((2,2)),
+    plan.endpoint = dict(weight=sg, trace=R, traction=R, traction_weight=jnp.ones(2))
+    res=Residual(jnp.zeros((2,3)),jnp.zeros(2),jnp.zeros(2),
                  jnp.zeros(count),jnp.zeros(count),jnp.zeros(count),
-                 jnp.zeros((count,3)),jnp.zeros((count,2)))
+                 jnp.zeros((count,3)),jnp.zeros((count,2)),
+                 jnp.zeros(2),jnp.zeros(2),jnp.zeros(2),jnp.zeros((2,2)))
     t0=Closure(res,U[:,:3],wall_law='conducting_wall')
     # Cancel the resting floating/Bohm offsets along a prescribed affine
     # residual path while keeping conducting_wall admittance and the thermal rest state fixed.
@@ -104,13 +113,13 @@ def test_wall_laws_conductor_limit(runtime_module):
 
     def differences(eps):
         p0=perpendicular_wall_relations(U,plan,t0)
-        q0=parallel_wall_relations(U,jnp.ones(count),plan,t0)['g']
-        residual=res._replace(q_vi=res.q_vi-(1.-eps)*sound,
+        q0=wall_state(plan,U,jnp.ones(count),t0)[0]
+        residual=res._replace(surface_vi=res.surface_vi-(1.-eps)*sound,
                               p_psi=res.p_psi-(1.-eps)*floating,
                               p_velocity=res.p_velocity-(1.-eps)*sound*bn[:,None])
         t1=replace(t0,wall_law='floating_wall',residual=residual)
         p1=perpendicular_wall_relations(U,plan,t1)
-        g1=parallel_wall_relations(U,jnp.ones(count),plan,t1)['g']
+        g1=wall_state(plan,U,jnp.ones(count),t1)[0]
         return jnp.stack([jnp.max(jnp.abs(p1[key]-p0[key])) for key in ('psi','flux','velocity')]
                          + [jnp.max(jnp.abs(g1-q0))])
 
@@ -120,6 +129,7 @@ def test_wall_laws_conductor_limit(runtime_module):
         print(f'Conductor residual eps={eps:g}, max differences '
               f'P psi/flux/velocity and Q g {numbers.tolist()}')
     assert np.isfinite(measured).all()
+    np.testing.assert_allclose(measured[-1], 0., atol=2e-7)
 
 
 def test_owner_pcg_honours_maxit(runtime_module):

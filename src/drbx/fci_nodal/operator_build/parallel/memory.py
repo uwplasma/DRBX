@@ -310,6 +310,7 @@ def _build_records(geometry, layout, table, by_plane, first_plane, cache, budget
 def _walls(geometry, table, layout, evaluator, a, b, planes, h0, budget, retained):
     ids = np.flatnonzero((planes>=a)&(planes<b))
     h,blocks,windows = [],[],[]
+    endpoint_hits = np.empty((len(ids),3))
     fields = {name:[] for name in ("flux","leg","area_ratio")}
     per_row = 224*table.width + 4096
     budget.require(per_row, "One wall observation", retained=retained)
@@ -324,6 +325,7 @@ def _walls(geometry, table, layout, evaluator, a, b, planes, h0, budget, retaine
         at = ids[start:start+chunk]
         f = take_columns(geometry,'wall',at,tuple(range(10)))
         owners = f[:len(at),0]
+        endpoint_hits[start:start+len(at)] = np.asarray(f[:len(at),1:4])
         prepared = evaluate_rows(table,owners,f[:len(at),4:6])
         windows.extend(_stencil_windows(prepared,owners,start,False))
         if cubic is not None:
@@ -366,7 +368,7 @@ def _walls(geometry, table, layout, evaluator, a, b, planes, h0, budget, retaine
             blocks.append((active+(p-a)*layout.P,lu,piv))
             retained += active.nbytes+lu.nbytes+piv.nbytes
     return dict(H=DeviceVector(h), wall_ids=ids, blocks=blocks, wall_fields=fields,
-                Rwall=RowCSR((len(ids),layout.nodes),windows),dirichlet_grams=grams)
+                endpoint_hits=endpoint_hits, Rwall=RowCSR((len(ids),layout.nodes),windows),dirichlet_grams=grams)
 
 
 def build_parallel(options, geometry, evaluator, edges, *, memory_budget_bytes):

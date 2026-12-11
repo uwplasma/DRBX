@@ -29,7 +29,7 @@ def _write_parts(writer, key, parts, dtype):
     writer.write_chunks(key, (sum(map(len, parts)),), dtype, parts)
 
 
-def _write_routes(writer, name, cuts, requests, budget, retained):
+def _write_routes(writer, name, cuts, requests, budget, retained, group):
     size = len(requests)
     if size == 1:
         return dict(delta=(), width=0), 0
@@ -60,7 +60,7 @@ def _write_routes(writer, name, cuts, requests, budget, retained):
     if delta:
         for owner, blocks in enumerate(requests):
             slots = []
-            prefix = path(owner, "limiter/" + name)
+            prefix = path(owner, group + "/" + name)
             for ids in blocks:
                 budget.require(scratch_per_request * len(ids), stage,
                                retained=retained + remote_bytes + written_bytes)
@@ -129,7 +129,7 @@ class _ShardedDiagonal:
             self.parts[peer] = _add_packet(self.parts[peer], ix, values)
             self.used[peer] = 0
 
-    def write(self, writer, cuts):
+    def write(self, writer, cuts, group):
         for peer in range(len(self.parts)):
             self.flush(peer)
         for owner, (start, stop) in enumerate(zip(cuts[:-1], cuts[1:], strict=True)):
@@ -139,10 +139,10 @@ class _ShardedDiagonal:
                 size = min(self.width - offset, stop - start)
                 chunks.append(self.parts[peer][offset:offset + size])
                 start += size
-            _write_parts(writer, path(owner, "limiter/diagonal"), chunks, self.weights.dtype)
+            _write_parts(writer, path(owner, group+"/diagonal"), chunks, self.weights.dtype)
 
 
-def write_limiter(writer, matrices, cuts, budget):
+def write_limiter(writer, matrices, cuts, budget, *, group="limiter"):
     from ..operator_build.parallel.row_csr import RowCSR
 
     cuts = np.asarray(cuts)
@@ -202,12 +202,12 @@ def write_limiter(writer, matrices, cuts, budget):
     ends = [sum(map(len, blocks)) for blocks in right]
     for owner in range(len(matrices)):
         for key, blocks in (("entries", entries[owner]), ("right", right[owner])):
-            _write_parts(writer, path(owner, "limiter/" + key), blocks, np.int32)
-    diagonal.write(writer, cuts)
+            _write_parts(writer, path(owner, group+"/" + key), blocks, np.int32)
+    diagonal.write(writer, cuts, group)
     del diagonal
     meta = dict(edge_capacity=max(1, max(counts)), end_capacity=max(1, max(ends)))
     retained = edge_bytes * prefix + diagonal_bytes
-    meta["forward"], forward_bytes = _write_routes(writer, "forward", cuts, targets, budget, retained)
+    meta["forward"], forward_bytes = _write_routes(writer, "forward", cuts, targets, budget, retained, group)
     meta["reverse"], _ = _write_routes(writer, "reverse", np.r_[0, np.cumsum(counts)], reverse,
-                                        budget, retained + forward_bytes)
-    writer.metadata["limiter"] = meta
+                                        budget, retained + forward_bytes, group)
+    writer.metadata[group] = meta

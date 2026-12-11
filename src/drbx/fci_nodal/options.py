@@ -21,14 +21,11 @@ def validate_face_record_chunk(value):
         raise ValueError("[mms] face_record_chunk must be a positive integer")
 
 
-def validate_mms_device(device, launch_mode, *, owners=1):
+def validate_mms_device(device, launch_mode):
     if device not in ("cpu", "gpu"):
         raise ValueError("[mms] device must be 'cpu' or 'gpu'")
-    if device == "gpu":
-        if launch_mode != "local":
-            raise ValueError("[mms] GPU runs require local launch mode")
-        if owners != 1:
-            raise ValueError("[mms] GPU runs require exactly one owner")
+    if device == "gpu" and launch_mode != "local":
+        raise ValueError("[mms] GPU runs require local launch mode")
 
 
 @dataclass(frozen=True)
@@ -40,7 +37,6 @@ class RuntimeOptions:
     symmetry: str | None = None
     field_periods: int | None = None
     cpu_device_count: int = 1
-    single_owner_from_resolution: int | None = 32
     first_milestone_resolution: int | None = 16
 
     def __post_init__(self):
@@ -56,21 +52,15 @@ class RuntimeOptions:
             raise ValueError('field_periods must be positive')
         if type(self.cpu_device_count) is not int or self.cpu_device_count < 1:
             raise ValueError('cpu_device_count must be a positive integer')
-        for name in ('single_owner_from_resolution', 'first_milestone_resolution'):
-            value = getattr(self, name)
-            if value is not None and (type(value) is not int or value < 1):
-                raise ValueError(f'{name} must be a positive integer or None')
+        value = self.first_milestone_resolution
+        if value is not None and (type(value) is not int or value < 1):
+            raise ValueError('first_milestone_resolution must be a positive integer or None')
 
     def check_cpu_device_capacity(self, available):
         if self.owner_count > available:
             raise ValueError(f'owner_count={self.owner_count} needs that many CPU devices; '
                              f'set cpu_device_count={self.owner_count} for the case worker or '
                              f'XLA_FLAGS=--xla_force_host_platform_device_count={self.owner_count} before importing JAX')
-
-    def check_mms_owner_count(self, resolution, owners):
-        threshold = self.single_owner_from_resolution
-        if threshold is not None and resolution >= threshold and owners != 1:
-            raise ValueError(f'N{threshold} and higher use one owner only')
 
     def check_first_milestone(self, resolution):
         allowed = self.first_milestone_resolution

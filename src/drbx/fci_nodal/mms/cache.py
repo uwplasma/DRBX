@@ -17,10 +17,14 @@ def place_mms_rows(resolution, rows):
                 raise ValueError('Prepared scalar differs across owners')
             return (jax.device_put(first,NamedSharding(q.mesh,P())) if len(local)==q.mesh.size
                     else replicate(q.mesh,first))
-        if key in ('g','parallel_wall_flux_base'):
+        if key == 'surface_samples':
+            from ..drb.owner_load import _plane_layout
+            layout = _plane_layout(resolution.slabs, resolution.wall_grid.wall_per_plane*16, owners=tuple(rows))
+            neutral = np.array([1,1,1,0,0,0,0,0,0,0,0])
+        elif key in ('g','parallel_wall_flux_base'):
             layout, neutral = q.walls, ([1,1,1,0,0,0] if key=='g' else 0.)
-        elif key in ('pwall','perpendicular_wall_flux_base','wall_ginv'):
-            layout, neutral = p_walls, ([1,0,0] if key=='wall_ginv' else 0.)
+        elif key == 'perpendicular_wall_flux_base':
+            layout, neutral = p_walls, 0.
         else:
             layout, neutral = q.nodes, (1. if key in ('B','jac') else 0.)
         return jax.tree.map(lambda *a:layout.put(dict(zip(rows,a,strict=True)),q.mesh,neutral),

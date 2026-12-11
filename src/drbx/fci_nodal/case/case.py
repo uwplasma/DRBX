@@ -99,7 +99,7 @@ def _case_lock(case):
         os.close(lock)
 
 
-def _settings(name, *, stage_threads=2, host_cpu_devices=1, device="cpu"):
+def _settings(name, *, device, stage_threads=2, host_cpu_devices=1):
     threads = str(stage_threads)
     settings = {
         **{key: threads for key in ("NPROC", "OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS",
@@ -159,7 +159,7 @@ def build_case(options: CaseOptions, case_dir):
     """Build with one coordinating process and publish one case.nc."""
     directory = Path(case_dir).resolve()
     with _case_lock(directory):
-        settings = _settings("build", stage_threads=options.stage_threads,
+        settings = _settings("build", device="cpu", stage_threads=options.stage_threads,
                              host_cpu_devices=options.build_devices)
         settings["JAX_NUM_CPU_DEVICES"] = str(options.build_devices)
         return _execute("build", options, directory, {}, settings)
@@ -179,7 +179,7 @@ def run_mms(case_dir, mms_options, *, stage_threads=2, build_options=None, refer
     device = options.get("device", "cpu")
     if launch not in ("local", "per_owner", "scheduler"):
         raise ValueError("Invalid MMS launch mode")
-    validate_mms_device(device, launch, owners=options["runtime"].owner_count)
+    validate_mms_device(device, launch)
     validate_face_record_chunk(options.get("face_record_chunk"))
     if type(stage_threads) is not int or stage_threads < 1:
         raise ValueError("stage_threads must be a positive integer")
@@ -195,7 +195,6 @@ def run_mms(case_dir, mms_options, *, stage_threads=2, build_options=None, refer
         runtime = options["runtime"]
         if runtime.owner_count not in (1, parts) or runtime.cpu_device_count not in (1, parts):
             raise ValueError("Requested runtime owner layout differs from the built case")
-        validate_mms_device(device, launch, owners=parts)
         if controls and (parts != 1 or launch != "local"):
             raise ValueError("MMS checkpoint controls require one local owner")
         if reference is None:

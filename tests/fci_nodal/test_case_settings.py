@@ -6,17 +6,14 @@ import pytest
 def test_runtime_resolution_limits_and_overrides(runtime_module):
     runtime = runtime_module().RuntimeOptions()
     driver = runtime_module('case.case')
-    assert driver._settings('mms_run')['XLA_FLAGS'].endswith('=1')
-    runtime.check_mms_owner_count(16, 2)
-    with pytest.raises(ValueError, match='one owner'):
-        runtime.check_mms_owner_count(32, 2)
+    assert driver._settings('mms_run', device='cpu')['XLA_FLAGS'].endswith('=1')
     runtime.check_first_milestone(16)
     with pytest.raises(ValueError, match='resolution 16 only'):
         runtime.check_first_milestone(32)
-    varied = replace(runtime, owner_count=2, cpu_device_count=2, single_owner_from_resolution=None,
+    varied = replace(runtime, owner_count=2, cpu_device_count=2,
                      first_milestone_resolution=32)
-    assert driver._settings('mms_run', host_cpu_devices=varied.cpu_device_count)['XLA_FLAGS'].endswith('=2')
-    varied.check_mms_owner_count(32, 2)
+    settings = driver._settings('mms_run', device='cpu', host_cpu_devices=varied.cpu_device_count)
+    assert settings['XLA_FLAGS'].endswith('=2')
     varied.check_first_milestone(32)
     varied.check_cpu_device_capacity(2)
     with pytest.raises(ValueError, match='needs that many CPU devices'):
@@ -26,7 +23,7 @@ def test_runtime_resolution_limits_and_overrides(runtime_module):
 @pytest.mark.parametrize('override, expected', [({}, '2'), ({'stage_threads': 8}, '8')])
 def test_stage_thread_environment(runtime_module, override, expected):
     driver = runtime_module('case.case')
-    assert driver._settings("build", **override) == {
+    assert driver._settings("build", device="cpu", **override) == {
         'NPROC': expected,
         'OMP_NUM_THREADS': expected,
         'OPENBLAS_NUM_THREADS': expected,
@@ -67,4 +64,4 @@ def test_mms_worker_reuses_xla_flags_and_cache(runtime_module, monkeypatch):
     assert "DRBX_DISABLE_COMPILATION_CACHE" not in settings
 
     monkeypatch.setattr(driver, "version", lambda _: "0.9.9")
-    assert driver._settings("mms_run")["JAX_ENABLE_COMPILATION_CACHE"] == "false"
+    assert driver._settings("mms_run", device="cpu")["JAX_ENABLE_COMPILATION_CACHE"] == "false"
