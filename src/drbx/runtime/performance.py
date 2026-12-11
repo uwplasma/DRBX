@@ -15,19 +15,95 @@ def initialize_distributed_runtime() -> tuple[int, int]:
     """Join the tasks of an ``srun`` or ``mpirun`` step when ``DRBX_DISTRIBUTED=1``.
 
     Returns ``(rank, world_size)``, ``(0, 1)`` on one process. Call it before
-    any JAX computation. It is opt-in because stepping across processes is not
-    validated: without it a step of N tasks runs N independent copies. A plain
-    ``python`` in a batch script is one task whatever ``SLURM_NTASKS`` says.
+    any JAX computation. Without it a step of N tasks runs N independent
+    copies. With it, a model that steps on one device per task (the four-field
+    turbulence driver) still computes N identical copies and the first task
+    writes the outputs. A plain ``python`` in a batch script is one task
+    whatever ``SLURM_NTASKS`` says.
     """
     import jax
 
     env = os.environ
-    tasks = env.get("SLURM_STEP_NUM_TASKS") or env.get("OMPI_COMM_WORLD_SIZE") or "1"
+    tasks, local, launcher = _launcher(env)
     wanted = env.get("DRBX_DISTRIBUTED", "").strip().lower() in {"1", "true", "yes", "on"}
-    if wanted and tasks.isdecimal() and int(tasks) > 1 and not jax.distributed.is_initialized():
+    if wanted and tasks > 1 and not jax.distributed.is_initialized():
         jax.config.update("jax_cpu_collectives_implementation", "gloo")
-        jax.distributed.initialize()
+        jax.distributed.initialize(local_device_ids=_local_gpu_ids(env, local, launcher, cuda=_cuda_requested(jax)),
+                                   cluster_detection_method=launcher)
     return int(jax.process_index()), int(jax.process_count())
+
+
+def _launcher(env) -> tuple[int, str, str | None]:
+    """``(tasks, local rank, launcher)`` of this step, all from one launcher.
+
+    ``mpirun`` (Open MPI) wins over Slurm, so an ``mpirun`` inside a batch
+    script does not read the batch step's one-task Slurm variables.
+    """
+
+    if env.get("OMPI_COMM_WORLD_SIZE", "").isdecimal():
+        return int(env["OMPI_COMM_WORLD_SIZE"]), env.get("OMPI_COMM_WORLD_LOCAL_RANK", ""), "ompi"
+    if env.get("SLURM_STEP_NUM_TASKS", "").isdecimal():
+        return int(env["SLURM_STEP_NUM_TASKS"]), env.get("SLURM_LOCALID", ""), "slurm"
+    return 1, "", None
+
+
+def _local_gpu_ids(env, local: str, launcher: str | None, *, cuda: bool) -> list[int] | None:
+    """GPUs of this task, as indices into its ``CUDA_VISIBLE_DEVICES``; ``None`` leaves JAX's choice.
+
+    ``cuda`` says whether JAX will start a CUDA backend. Each task takes G GPUs,
+    G from ``_slurm_gpus_per_task`` under Slurm and 1 otherwise. A task that
+    sees exactly its G GPUs (``srun --gpus-per-task``) takes them all; a single
+    visible GPU is taken by every task that sees it. When the tasks of a node
+    share more GPUs, local task ``i`` takes GPUs ``i G`` to ``i G + G - 1``,
+    and a task past the last group raises here instead of failing later in
+    the JAX coordination service. ``JAX_LOCAL_DEVICE_IDS`` overrides all of this.
+    """
+
+    visible = [v for v in env.get("CUDA_VISIBLE_DEVICES", "").split(",") if v.strip() not in ("", "-1", "NoDevFiles")]
+    if not cuda or not visible or not local.isdecimal() or env.get("JAX_LOCAL_DEVICE_IDS"):
+        return None
+    group = _slurm_gpus_per_task(env) if launcher == "slurm" else 1
+    if len(visible) in (1, group):
+        return list(range(len(visible)))
+    start = int(local) * group
+    if start + group > len(visible):
+        raise RuntimeError(
+            f"task {local} of this node has no GPU of its own: CUDA_VISIBLE_DEVICES lists {len(visible)} "
+            f"and each task takes {group}. Run at most {len(visible) // group} tasks per node, give each task "
+            "its GPUs (srun --gpus-per-task), or set JAX_LOCAL_DEVICE_IDS to share them."
+        )
+    return list(range(start, start + group))
+
+
+def _slurm_gpus_per_task(env) -> int:
+    """GPUs per task of a Slurm step, from ``SLURM_TRES_PER_TASK``, else ``SLURM_GPUS_PER_TASK``.
+
+    The TRES form is the step's resolved request and wins over a
+    ``SLURM_GPUS_PER_TASK`` inherited from the allocation. It lists
+    ``cpu:4,gres/gpu:2`` or ``gres/gpu=2``; a typed request adds the type,
+    ``gres/gpu:a100:2``, and a request naming several types gives the sum of
+    their counts. Returns 1 when neither gives a positive count.
+    """
+
+    counts = []
+    for entry in env.get("SLURM_TRES_PER_TASK", "").split(","):
+        fields = entry.replace("=", ":").split(":")
+        if fields[0] in ("gres/gpu", "gpu") and len(fields) > 1 and fields[-1].isdecimal():
+            counts.append(int(fields[-1]))
+    inherited = env.get("SLURM_GPUS_PER_TASK", "")
+    count = sum(counts) if counts else (int(inherited) if inherited.isdecimal() else 0)
+    return count if count > 0 else 1
+
+
+def _cuda_requested(jax) -> bool:
+    """Whether JAX will start a CUDA backend: allowed by the platform setting and a CUDA plugin installed."""
+
+    import importlib.util
+
+    platforms = str(jax.config.jax_platforms or os.environ.get("JAX_PLATFORM_NAME") or "")
+    if platforms and not any(name in platforms for name in ("cuda", "gpu")):
+        return False
+    return any(importlib.util.find_spec(name) is not None for name in ("jax_cuda12_plugin", "jax_cuda13_plugin"))
 
 
 def resolve_runtime_precision(
