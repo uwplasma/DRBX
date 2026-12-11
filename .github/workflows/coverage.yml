@@ -4,7 +4,6 @@ on:
   push:
     branches:
       - main
-      - backend_dev
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
   workflow_dispatch:
@@ -12,11 +11,9 @@ on:
 permissions:
   contents: read
 
-# A new push to a pull request cancels the superseded run; a push to main or
-# backend_dev is never cancelled.
 concurrency:
   group: coverage-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  cancel-in-progress: true
 
 jobs:
   whole-package-coverage:
