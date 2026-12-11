@@ -4,6 +4,7 @@ from pathlib import Path
 
 import numpy as np
 
+from ._metric_contract import DEFAULT_BASE_FIT, DEFAULT_SPLINE_FIT
 from .evaluators.eta_filtered_field import DEFAULT_TABLE_GRID, EtaFilterSpec
 
 
@@ -87,8 +88,20 @@ class MetricOptions:
     table_grid: tuple[int, int, float] = DEFAULT_TABLE_GRID
     bfield_toroidal: str = "compact_hermite_c3"
     filter_map: bool = False
+    base_fit: tuple[int, int, int, int] = DEFAULT_BASE_FIT
+    spline_fit: tuple[float, int] = DEFAULT_SPLINE_FIT
 
     def __post_init__(self):
+        mesh, degree, poloidal, toroidal = self.base_fit
+        if any(type(x) is not int or x < 1 for x in self.base_fit) or mesh < max(degree + 1, 2 * max(poloidal, toroidal) + 1):
+            raise ValueError("geometry.base_fit requires a grid large enough for its radial degree and mode counts")
+        h, nphi = self.spline_fit
+        if not np.isfinite(h) or h <= 0:
+            raise ValueError(f"geometry.spline_fit cell width must be positive, got {h}")
+        # The coarse fit uses nphi // 2 cells and needs at least degree + 1 = 6 of them.
+        if type(nphi) is not int or nphi < 12 or nphi % 2:
+            raise ValueError(f"geometry.spline_fit toroidal cell count must be an even integer of at least 12, "
+                             f"got {nphi}")
         nu, nv, ne = self.resolution
         if nu < 3 or nv < 3 or ne < 4 or nv % 2:
             raise ValueError("Metric normalization needs at least (3, 4, 4) cells and even poloidal resolution")
