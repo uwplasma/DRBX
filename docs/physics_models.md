@@ -11,7 +11,7 @@ the current code, so the docs remain useful even without the manuscript.
 `drbx` organizes its native physics into a small set of accuracy-tested
 families:
 
-- the JAX-native **Hasegawa-Wakatani drift-wave turbulence** flagship on a
+- the JAX-native **Hasegawa-Wakatani drift-wave turbulence** model on a
   closed-field-line (periodic flux-tube) plane;
 - the **flux-coordinate-independent (FCI) operator stack** for reduced and
   drift-reduced Braginskii dynamics on tokamak and non-axisymmetric
@@ -244,7 +244,7 @@ transport kernels live in:
   adaptive Dormand-Prince solver (`jax.experimental.ode.odeint`).
 - The FCI models advance with classical fourth-order Runge-Kutta in
   [native/fci_time_integrator.py](../src/drbx/native/fci_time_integrator.py).
-- The Hasegawa-Wakatani flagship is a pseudo-spectral solver in the
+- The Hasegawa-Wakatani model is a pseudo-spectral solver in the
   perpendicular plane.
 
 ### Elliptic Solves
@@ -257,8 +257,7 @@ structured-solver library. The electrostatic vorticity lane
 potential with that operator; the compact FCI vorticity component inverts the
 metric-weighted perpendicular operator with conjugate gradient; and the
 4-field/DRB lanes invert the conservative perpendicular Laplacian with the
-solvax GMRES `PerpLaplacianInverseSolver` (optionally multigrid-preconditioned
-with a prefactored LU coarse solve) — see
+solvax GMRES `PerpLaplacianInverseSolver`; see
 [Solvers and Design Decisions](solvers_and_design.md).
 
 ## Linear Stability And Dispersion
@@ -283,7 +282,7 @@ Source: [src/drbx/linear/](../src/drbx/linear/). Verification:
 
 ## Hasegawa-Wakatani Drift-Wave Turbulence
 
-The closed-field-line drift-wave turbulence flagship is the JAX-native
+The closed-field-line drift-wave turbulence model is the JAX-native
 Hasegawa-Wakatani model in
 [native/hasegawa_wakatani.py](../src/drbx/native/hasegawa_wakatani.py): a
 pseudo-spectral two-field solver for the potential and density fluctuations in
@@ -398,7 +397,7 @@ These are the surfaces used by the published sensitivity, uncertainty, and
 inverse-design examples (see
 [Autodiff And Scaling Examples](autodiff_and_scaling_examples.md)). The
 end-to-end differentiable lanes today are the compact native-exact diffusion and
-vorticity kernels, the Hasegawa-Wakatani turbulence flagship, and the
+vorticity kernels, the Hasegawa-Wakatani turbulence model, and the
 differentiable FCI drift-reduced RHS.
 
 ## JAX Implementation Boundary
@@ -421,7 +420,7 @@ In practice, the current JAX-native building blocks are:
   solves)
 
 `equinox` and `diffrax` are not used by any promoted kernel; they remain
-ecosystem options rather than dependencies. The full solver inventory, with
+optional libraries rather than dependencies. The full solver inventory, with
 parameters and design rationale, is on
 [Solvers and Design Decisions](solvers_and_design.md).
 

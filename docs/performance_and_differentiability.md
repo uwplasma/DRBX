@@ -16,7 +16,7 @@ numbers quantify the "fast and differentiable" claim:
   spectral Poisson bracket); it rises substantially on GPU and in float32.
 - **Differentiating *through* the turbulence is cheap.** One reverse-mode
   gradient of a diagnostic of the evolved state with respect to the
-  transport-drive parameter — taken through the *entire* multi-step rollout —
+  transport-drive parameter, taken through the *entire* multi-step rollout,
   costs only about **2.7x a single forward evaluation** (here, 200 steps at
   `n = 64`), the expected small constant factor of reverse-mode autodiff rather
   than a cost that grows with the number of steps.
@@ -39,13 +39,13 @@ never the answer (gated to machine agreement in
 ![Differentiation methods](media/differentiation_methods.png)
 
 - **Forward mode** (`jax.jacfwd`) is the most efficient for a *few* parameters:
-  one tangent rides along the rollout — no reverse sweep, no stored trajectory —
+  one tangent rides along the rollout, no reverse sweep, no stored trajectory,
   costing about **2x a forward evaluation** (vs ~3.1x for reverse mode here).
 - **Reverse mode** (`jax.grad`) wins when differentiating with respect to
   *many* parameters at once (fields, geometry): one backward sweep covers them
   all, at the cost of storing the trajectory.
 - **Checkpointed reverse** (`jax.grad` + `jax.checkpoint` on the step) trades a
-  modest recompute for bounded memory — the fix when a long reverse rollout is
+  modest recompute for bounded memory, the fix when a long reverse rollout is
   memory-bound.
 
 Rule of thumb: `jacfwd` for O(1-10) scalars, `grad` for parameter fields,
@@ -60,16 +60,16 @@ PYTHONPATH=src python examples/autodiff/differentiation_methods.py
 The FCI drift-reduced two-field step runs across multiple devices with
 `shard_map`. The domain is decomposed into shards, each device owns a block of
 cells plus a halo, and the halo is exchanged every step. The sharded RK4 step is
-**bit-exact** against the single-device step — `tests/test_fci_sharded_2field.py`
+**bit-exact** against the single-device step; `tests/test_fci_sharded_2field.py`
 checks a single-device sharded run and a forced four-device run
 (`XLA_FLAGS=--xla_force_host_platform_device_count=4`) both reproduce the direct
-step to ~1e-16 — so sharding changes only *where* the work runs, not the result.
+step to ~1e-16, so sharding changes only *where* the work runs, not the result.
 
 The strong-scaling driver is
 [`examples/benchmarks/fci_sharded_strong_scaling.py`](../examples/benchmarks/fci_sharded_strong_scaling.py).
 It sweeps device counts by launching one short worker subprocess per count (the
 XLA host device count must be set before JAX imports) and, on Linux, binds one physical core per
-shard with `taskset` — the crucial detail: without core-binding a single-device
+shard with `taskset`; the crucial detail: without core-binding a single-device
 CPU program already spreads across all cores via XLA intra-op threading, so the
 domain decomposition looks like it does nothing. On a 36-core Linux host with
 core-binding, a 1.05M-cell (`256 x 128 x 32`) two-field step scales as
@@ -83,7 +83,7 @@ These ratios are lower than the earlier `lineax`-era curve (which reached
 7.4x at 16) for a good reason: the single-device baseline is now much faster.
 The `solvax` GMRES potential solve and the sync-free RHS cut the per-step cost
 sharply, so the fixed halo-exchange cost is a larger fraction of a smaller
-total — there is less work left to parallelize. The absolute step time still
+total; there is less work left to parallelize. The absolute step time still
 improves monotonically with shard count.
 
 On one NVIDIA RTX A4000 GPU the same step runs about **21x faster than a single
@@ -149,7 +149,7 @@ The intended end-to-end differentiable lane is:
 - portable array payload;
 - JAX-side objective or analysis functional.
 
-The compact diffusion and vorticity kernels, the Hasegawa-Wakatani flagship, and
+The compact diffusion and vorticity kernels, the Hasegawa-Wakatani model, and
 the differentiable FCI drift-reduced RHS (`native/fci_drb_rhs.py`) are the best
 starting points today because they stay fully inside JAX.
 
@@ -162,7 +162,7 @@ The diffusion lane has committed focused differentiable examples:
 The current artifact bundle is documented in
 [autodiff_and_scaling_examples.md](autodiff_and_scaling_examples.md).
 
-The Hasegawa-Wakatani flagship is differentiable end-to-end, enabling
+The Hasegawa-Wakatani model is differentiable end-to-end, enabling
 gradient-based inverse design through turbulence; see
 [Drift-Wave Turbulence](drift_wave_turbulence.md). The FCI drift-reduced RHS is
 a PyTree that can be passed through `jax.jvp`, checked against finite
@@ -185,7 +185,7 @@ On the committed diffusion examples:
   CPU `pmap` mode.
 
 Those scaling numbers are intentionally framed narrowly: the compact diffusion
-curve is a differentiability and execution-mode check, not a headline
+curve is a differentiability and execution-mode check, not a general
 performance claim, and it is measured on a differentiable objective rather than
 only on a forward solve.
 
@@ -271,19 +271,19 @@ Profiling the 4-field interchange RK4 step on the rotating ellipse at
 step**, of which roughly half was host-synced convergence checking in the
 perpendicular-Laplacian phi solver: the diagnostic path recomputes the true
 residual after each GMRES solve and converts residual norms and iteration
-counts to Python floats — about **490 device transfers per 4 steps** (one
+counts to Python floats, about **490 device transfers per 4 steps** (one
 batch per RK4 stage). Three changes landed in response, bringing the same
 step to **0.623 s per step (1.9x)**, with all 26
 operator/turbulence/MMS/blob/sharded gates passing:
 
 - **phi-solver fast path**: constructing `PerpLaplacianInverseSolver` with
   `check_residual=False` and calling it without `return_diagnostics`
-  dispatches a jitted phi-only solve — no diagnostic matvecs, no residual
-  floats, no host syncs — making the solver safe to call from inside
+  dispatches a jitted phi-only solve, no diagnostic matvecs, no residual
+  floats, no host syncs, making the solver safe to call from inside
   `jit`-compiled stepping code. The diagnostic path is unchanged and remains
   the default for validation harnesses.
-- **whole-step JIT**: the entire RK4 step — all four RHS evaluations,
-  including their GMRES phi inversions — now compiles as **one jit program**
+- **whole-step JIT**: the entire RK4 step, all four RHS evaluations,
+  including their GMRES phi inversions, now compiles as **one jit program**
   in `drbx.native.stellarator_turbulence.run_stellarator_turbulence`
   (a one-time compile of about 9 s, then no per-stage Python dispatch).
   Supporting this, `compute_2field_rhs` / `compute_4field_*` now return
@@ -291,21 +291,15 @@ operator/turbulence/MMS/blob/sharded gates passing:
   `with_diagnostics=True` restores the host-synced stage-timings and
   phi-diagnostics payload the validation harnesses use.
 - **honored GMRES tolerance**: the phi solve now honors the requested
-  `phi_inversion_tol` — it was previously hardcoded to `rtol=atol=1e-6`,
+  `phi_inversion_tol`; it was previously hardcoded to `rtol=atol=1e-6`,
   silently over-solving every stage for models that asked for a looser
   tolerance. Solvers constructed with the default `tol=1e-6` are unchanged.
 
-Additionally, `build_perp_laplacian_mg_hierarchy` now LU-factorizes the
-coarsest-level dense operator once at build time
-(`jax.scipy.linalg.lu_factor`, coarse systems up to 512 cells), so each
-V-cycle does a triangular solve instead of relying on coarse smoothing
-sweeps (see [Solvers and Design Decisions](solvers_and_design.md)).
-
-## JAX Ecosystem Usage
+## JAX Libraries Used
 
 - `solvax` carries every structured solve: the FCI perpendicular-Laplacian
   inversion (`solvax.gmres`, restarted flexible GMRES over the matrix-free
-  conservative operator — it replaced the earlier `lineax` backend on
+  conservative operator; it replaced the earlier `lineax` backend on
   2026-07-17 and measured ~1.8x faster per turbulence step), plus the
   Fourier–Helmholtz and tridiagonal solves.
 - `equinox` and `diffrax` are still not used by any promoted kernel; they
@@ -321,7 +315,7 @@ If you need:
   use [validation_gallery.md](validation_gallery.md);
 - the best current base for differentiable research code:
   start from the compact native-exact diffusion and vorticity lanes, the
-  Hasegawa-Wakatani flagship, or the differentiable FCI drift-reduced RHS.
+  Hasegawa-Wakatani model, or the differentiable FCI drift-reduced RHS.
 
 ## Recommended Next Refactors
 
