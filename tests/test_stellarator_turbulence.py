@@ -20,8 +20,11 @@ import pytest
 from drbx.geometry import (
     ConservativeStencilBuilder,
     build_conservative_stencil_from_field,
+    build_island_divertor_geometry,
     build_rotating_ellipse_geometry,
 )
+from drbx.geometry.island_divertor import IslandDivertorField
+from drbx.native import stellarator_turbulence as st
 from drbx.native.fci_4_field_rhs import Fci4FieldBlobParameters, Fci4FieldState
 from drbx.native.stellarator_turbulence import (
     advance_checked,
@@ -161,3 +164,22 @@ def test_jit_with_array_arguments_matches_jit_without_constants() -> None:
     (hoisted_arrays,) = hoisted.args
     assert len(hoisted_arrays) == 1
     np.testing.assert_array_equal(np.asarray(hoisted_arrays[0]), np.asarray(table))
+
+
+@pytest.mark.parametrize(("shape", "expected"), [((6, 8, 4), 0.0481512), ((24, 32, 16), 0.0068926)])
+def test_step_limit_includes_the_radial_parallel_term(shape, expected) -> None:
+    # Island-divertor deck resonances. Without b^x d/dx the limits were 0.053681
+    # and 0.007247. Walled radial modes reach sin(k_x dx) = 1 for even nx; the
+    # periodic set sin(2 pi j / 6) stops at 0.866 and gives 0.048825 at nx = 6.
+    geometry = build_island_divertor_geometry(shape, field=IslandDivertorField(resonances=((3, 2, 0.01), (4, 3, 0.01))))
+    parameters = Fci4FieldBlobParameters(rho_star=1.0, mi_over_me=st.EmPhysics().mi_over_me)
+    state = st.multi_mode_state(geometry, amplitude=0.08, seed=0)
+
+    def limit(density):
+        return st.four_field_step_limit(
+            Fci4FieldState(density, state.omega, state.v_ion_parallel, state.v_electron_parallel), jnp.zeros(shape), geometry=geometry, parameters=parameters,
+            stencil_builder=st.LocalStencilBuilder(st.build_local_stencil_from_field.build_fn),
+            boundary_conditions=st.build_free_decay_boundary_conditions(geometry)).dt
+
+    assert float(jax.jit(limit)(state.density)) == pytest.approx(expected, rel=1e-5)
+    assert np.all(np.isfinite(np.asarray(jax.grad(limit)(state.density))))

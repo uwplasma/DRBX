@@ -5,6 +5,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
+from drbx._status import quiet_status
 from drbx.fci_braginskii.geometry_build import hsx_fci_builder as hsx
 
 SENTINEL = object()
@@ -53,9 +54,42 @@ def test_same_field_reuses_cached_maps(monkeypatch):
 def test_different_field_retraces(monkeypatch, capsys, other):
     with pytest.raises(RuntimeError, match="MetricEvaluator is required"):
         _load(monkeypatch, _payload(_identity("a", [1.0, 2.0])), other)
-    assert "different magnetic field" in capsys.readouterr().out
+    assert "different magnetic field" in capsys.readouterr().err
 
 
 def test_cache_without_identity_retraces(monkeypatch):
     with pytest.raises(RuntimeError, match="MetricEvaluator is required"):
         _load(monkeypatch, _payload(None), _identity("a", [1.0]))
+
+
+def test_quiet_cache_miss_reports_only_a_write_failure(monkeypatch, tmp_path, capsys):
+    shape = (2, 2, 2)
+    fields = {name: np.zeros(shape) for name in hsx.FCI_MAP_FIELDS}
+    monkeypatch.setattr(hsx, "build_fci_maps_from_callbacks", lambda *_a, **_k: fields)
+    monkeypatch.setattr(
+        hsx,
+        "validate_hsx_fci_maps",
+        lambda *_a, **_k: {"counts": {"forward_boundary": 0, "backward_boundary": 0}},
+    )
+
+    def fail_write(_path, _payload):
+        raise OSError("test write error")
+
+    monkeypatch.setattr(hsx, "_write_npz_atomic", fail_write)
+    maps, *_ = hsx._build_or_load_hsx_fci_maps(
+        grid=SimpleNamespace(shape=shape),
+        topology="toroidal",
+        construct_fci_maps=True,
+        fci_trace_substeps=4,
+        cache_payload={},
+        cache_path=tmp_path / "maps.npz",
+        metric_evaluator=object(),
+        bfield=object(),
+        makegrid_path=None,
+        say=quiet_status,
+    )
+
+    assert maps is not None
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert captured.err == "[fci-map-cache] map-cache write failed: test write error\n"

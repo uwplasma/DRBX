@@ -48,10 +48,13 @@ def test_hsx_producer_calls_package_builder(monkeypatch, tmp_path):
         resolution=(4, 4, 8),
     )
 
-    result = hsx_simulation_geometry._call_builder(config)
+    messages = []
+    say = messages.append
+    result = hsx_simulation_geometry._call_builder(config, say=say)
 
     assert result[2] == 2
     assert calls and calls[0]["fci_trace_substeps"] == 64
+    assert calls[0]["say"] is say
     assert calls[0]["construct_fci_maps"] is True
     assert calls[0]["return_metric_context"] is True
     assert calls[0]["fci_trace_backend"] == "jax"

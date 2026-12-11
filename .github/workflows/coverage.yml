@@ -11,13 +11,50 @@ on:
 permissions:
   contents: read
 
+# A new push to a pull request cancels the superseded run; a push to main is
+# never cancelled.
 concurrency:
   group: coverage-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  # A pull request that touches only documentation and metadata cannot change
+  # what the tests measure. Pushes to main always take the full suite.
+  changes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      code: ${{ steps.filter.outputs.code }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: filter
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          if [ "${EVENT_NAME}" != "pull_request" ]; then
+            echo "code=true" >> "${GITHUB_OUTPUT}"
+            echo "not a pull request: taking the full suite"
+            exit 0
+          fi
+          git fetch --quiet origin "${BASE_REF}"
+          changed=$(git diff --name-only "origin/${BASE_REF}...HEAD")
+          echo "changed files:"
+          echo "${changed}"
+          if [ -z "${changed}" ] || printf '%s\n' "${changed}" | grep -qvE '^(docs/|[^/]+\.(md|rst)$|(LICENSE|mkdocs\.yml)$)'; then
+            echo "code=true" >> "${GITHUB_OUTPUT}"
+            echo "code paths touched: taking the full suite"
+          else
+            echo "code=false" >> "${GITHUB_OUTPUT}"
+            echo "documentation only: the test jobs skip their steps"
+          fi
+
   whole-package-coverage:
-    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
+    needs: changes
+    if: needs.changes.outputs.code == 'true' && (github.event_name != 'pull_request' || !github.event.pull_request.draft)
     # Self-hosted macOS runners (mac-1..3) via the CI_RUNS_ON repository variable; hosted Ubuntu otherwise.
     runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.CI_RUNS_ON || '"ubuntu-latest"') || 'ubuntu-latest' }}
     timeout-minutes: 120
@@ -27,6 +64,27 @@ jobs:
       GITHUB_TOKEN: ${{ github.token }}
       DRBX_USE_FIXTURE_REFERENCE_ROOT: "1"
     steps:
+      - name: Cap threads per job
+        env:
+          CI_THREADS_OVERRIDE: ${{ vars.CI_THREADS }}
+        run: |
+          # One variable sets every thread count. Three self-hosted runners share a
+          # 10-core Mac, so a job gets 3 threads there; set the repository variable
+          # CI_THREADS to change it without editing the workflows.
+          if [ -n "$CI_THREADS_OVERRIDE" ]; then
+            n="$CI_THREADS_OVERRIDE"
+          elif [ "$RUNNER_OS" = "macOS" ]; then
+            n=3
+          else
+            n=$(getconf _NPROCESSORS_ONLN)
+          fi
+          {
+            echo "CI_THREADS=$n"
+            echo "OMP_NUM_THREADS=$n"
+            echo "OPENBLAS_NUM_THREADS=$n"
+            echo "MKL_NUM_THREADS=$n"
+            echo "VECLIB_MAXIMUM_THREADS=$n"
+          } >> "$GITHUB_ENV"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false

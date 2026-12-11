@@ -13,6 +13,8 @@ import jax
 import jax.numpy as jnp
 from jax import lax
 
+from ..._status import console_status, report_alert
+
 # Definitions identical to (and closure-equivalent with) the shared module;
 # re-exported here so existing import paths keep working.
 from ...geometry.fci_geometry import (  # noqa: F401
@@ -3323,11 +3325,13 @@ def load_angular_agglomeration_host_geometry_cache(
                 raise ValueError("angular host cache has incompatible quadrature")
             return host
     except Exception as error:
-        print(f"[pole-angular-host] invalid cache {path}: {error}; rebuilding", flush=True)
+        report_alert(f"[pole-angular-host] invalid cache {path}: {error}; rebuilding")
         return None
 
 
-def write_angular_agglomeration_host_geometry_cache(path: Path, host) -> None:
+def write_angular_agglomeration_host_geometry_cache(
+    path: Path, host, *, say: Callable[[str], None] = console_status
+) -> None:
     """Atomically write an angular-agglomeration host geometry cache."""
 
     path = Path(path)
@@ -3346,7 +3350,7 @@ def write_angular_agglomeration_host_geometry_cache(path: Path, host) -> None:
     finally:
         if temporary_path is not None and temporary_path.exists():
             temporary_path.unlink()
-    print(f"[pole-angular-host] wrote cache {path}", flush=True)
+    say(f"[pole-angular-host] wrote cache {path}")
 
 
 def metric_aware_angular_group_profile(
@@ -3424,6 +3428,7 @@ def build_metric_aware_polar_angular_agglomeration_geometry(
     *,
     metric_cache_path: Path | None = None,
     explicit_profile: Sequence[int] | None = None,
+    say: Callable[[str], None] = console_status,
 ):
     """Build/cache the production RLP owner and physical-volume geometry."""
 
@@ -3453,9 +3458,9 @@ def build_metric_aware_polar_angular_agglomeration_geometry(
             angular_group_size=profile,
         )
         if cache_path is not None:
-            write_angular_agglomeration_host_geometry_cache(cache_path, host)
+            write_angular_agglomeration_host_geometry_cache(cache_path, host, say=say)
     else:
-        print(f"[pole-angular-host] loaded validated cache {cache_path}", flush=True)
+        say(f"[pole-angular-host] loaded validated cache {cache_path}")
 
     return host, safety_ratio
 
@@ -4234,6 +4239,7 @@ def build_fci_maps_from_callbacks(
     trace_batch: Callable[[np.ndarray, float], Mapping[str, object]] | None = None,
     trace_backend_identity: str = "numpy-callback",
     max_trace_batch_seeds: int = 2048,
+    say: Callable[[str], None] = console_status,
 ) -> dict[str, jnp.ndarray]:
     """Build FCI maps by evaluating the magnetic field at arbitrary points.
 
@@ -4607,16 +4613,14 @@ def build_fci_maps_from_callbacks(
                             )
                         outputs[name][...] = value
                     completed_directions.add(prefix)
-            print(
+            say(
                 "[fci-map-trace] resumed completed directions "
                 f"{sorted(completed_directions)} from {checkpoint_path}",
-                flush=True,
             )
         except (EOFError, KeyError, OSError, ValueError, zipfile.BadZipFile) as error:
-            print(
+            report_alert(
                 f"[fci-map-trace] ignored invalid direction checkpoint "
                 f"{checkpoint_path}: {error}",
-                flush=True,
             )
             completed_directions.clear()
 
@@ -4652,10 +4656,9 @@ def build_fci_maps_from_callbacks(
         finally:
             if temporary_path is not None and temporary_path.exists():
                 temporary_path.unlink()
-        print(
+        say(
             "[fci-map-trace] checkpointed completed directions "
             f"{sorted(completed_directions)} to {checkpoint_path}",
-            flush=True,
         )
 
     # Group planes with the same signed eta step, then trace each group in

@@ -22,6 +22,7 @@ from typing import Any, Callable, Mapping, Sequence
 import jax
 import numpy as np
 
+from ..._status import console_status, primary_status
 from .fci_geometry import (
     trace_fci_points_to_plane_from_callbacks,
 )
@@ -211,7 +212,7 @@ def _read_stage_checkpoint(
 
 
 def _call_builder(
-    config: HsxSimulationGeometryConfig,
+    config: HsxSimulationGeometryConfig, *, say: Callable[[str], None] = console_status
 ) -> tuple[
     Any,
     np.ndarray,
@@ -237,7 +238,7 @@ def _call_builder(
         )
     kwargs = dict(
         makegrid_path=None if config.coils_path is not None else Path(config.makegrid_path),
-        bfield_provider=hsx_coil_field_provider(config),
+        bfield_provider=hsx_coil_field_provider(config, say=say),
         vessel_path=Path(config.vessel_path),
         resolution=config.resolution,
         fit_sample_shape=config.fit_sample_shape,
@@ -264,6 +265,7 @@ def _call_builder(
         fci_map_cache_path=map_cache_path,
         rebuild_metric_cache=bool(config.rebuild_metric_cache),
         return_metric_context=True,
+        say=say,
         return_curvature_edge_one_form=bool(
             config.include_curvature_edge_one_form
         ),
@@ -309,7 +311,9 @@ class _ContinuousFieldAdapter:
         )
 
 
-def hsx_coil_field_provider(config: HsxSimulationGeometryConfig):
+def hsx_coil_field_provider(
+    config: HsxSimulationGeometryConfig, *, say: Callable[[str], None] = console_status
+):
     """The coil field provider for ``config.coils_path`` (or None).
 
     With ``coil_table_shape`` (the default) the coils are tabulated once on
@@ -326,12 +330,16 @@ def hsx_coil_field_provider(config: HsxSimulationGeometryConfig):
     if config.makegrid_currents is None:
         raise ValueError("coils_path needs makegrid_currents (one current per coil group)")
     shape = None if config.coil_table_shape is None else tuple(int(v) for v in config.coil_table_shape)
-    return _coil_field_provider(
+    started = time.perf_counter()
+    provider = _coil_field_provider(
         str(Path(config.coils_path).resolve()),
         tuple(float(v) for v in config.makegrid_currents),
         shape,
         str(Path(config.vessel_path).resolve()),
     )
+    if shape is not None:
+        say(f"[geometry] coil field table {shape} ready in {time.perf_counter() - started:.1f} s")
+    return provider
 
 
 @functools.lru_cache(maxsize=2)
@@ -347,15 +355,10 @@ def _coil_field_provider(coils_path, currents, table_shape, vessel_path):
     if table_shape is None:
         return coils
     box = hsx_provider_bfield(coils, Path(vessel_path))
-    start = time.perf_counter()
     table = CoilFieldTable.from_provider(
         coils, R_bounds=tuple(box.R), Z_bounds=tuple(box.Z), shape=table_shape
     )
     jax.block_until_ready(table)
-    print(
-        f"[geometry] coil field table {table_shape} built in {time.perf_counter() - start:.1f} s",
-        flush=True,
-    )
     return table
 
 
@@ -365,6 +368,8 @@ def _continuous_field_callback(
     config: HsxSimulationGeometryConfig,
     bfield_evaluator: Any | None = None,
     compiled_evaluator: Any | None = None,
+    *,
+    say: Callable[[str], None] = console_status,
 ) -> Callable[[np.ndarray], Any]:
     """Return the continuous MAKEGRID/metric field callback used by tracing."""
 
@@ -379,7 +384,7 @@ def _continuous_field_callback(
     if bfield is None and config.coils_path is not None:
         from .hsx_fci_builder import hsx_provider_bfield
 
-        bfield = hsx_provider_bfield(hsx_coil_field_provider(config), Path(config.vessel_path))
+        bfield = hsx_provider_bfield(hsx_coil_field_provider(config, say=say), Path(config.vessel_path))
     if bfield is None:
         bfield = bfield_evaluator_from_makegrid(
             Path(config.makegrid_path),
@@ -765,9 +770,11 @@ def build_hsx_simulation_geometry(
     status_path: Path | None = None,
     log_path: Path | None = None,
     progress_callback: Callable[[Mapping[str, Any]], None] | None = None,
+    say: Callable[[str], None] = console_status,
 ) -> Any:
-    """Build and write the independent HSX simulation geometry artifact."""
+    """Build and write the HSX artifact, with routine status sent to ``say``."""
 
+    say = primary_status(say)
     _artifact_api()
     if config.output is None:
         raise ValueError("config.output is required")
@@ -799,7 +806,7 @@ def build_hsx_simulation_geometry(
         _log(log, f"start resolution={config.resolution}")
         state["stage"] = "metric-and-cell-maps"
         _record_status(status, state)
-        builder_payload = _call_builder(config)
+        builder_payload = _call_builder(config, say=say)
         if len(builder_payload) == 6:  # lightweight legacy test doubles
             builder_payload = (
                 *builder_payload[:-1],
@@ -826,6 +833,7 @@ def build_hsx_simulation_geometry(
             config,
             bfield_evaluator,
             compiled_trace_field,
+            say=say,
         )
         state["stage"] = "vertex-trace-atlas"
         _record_status(status, state)
@@ -879,7 +887,7 @@ def build_hsx_simulation_geometry(
         )
         if owner_host is None:
             owner_host, safety_ratio = build_metric_aware_polar_angular_agglomeration_geometry(
-                geometry, metric_evaluator, metric_cache_path=metric_cache_path
+                geometry, metric_evaluator, metric_cache_path=metric_cache_path, say=say
             )
             _write_stage_checkpoint(
                 topology_checkpoint,
