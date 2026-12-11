@@ -51,19 +51,19 @@ def setup(options, inputs):
             raise ValueError("The selected case changed before the physical run")
         layout = case_layout(reader.metadata)
         resolution = load_case_resolution(reader, runtime, devices=devices, ampere_preconditioner="shifted")
-    switches = Switches(em="on", wall=law, limiter="afc")
+    switches = Switches(em="on", wall=law)
     raw, force, project = owner_actions(resolution, switches=switches, optimistic_recovery=True)
 
     @cache
     def full_actions():
         return owner_actions(resolution, switches=switches)
 
-    raw = _with_root_recovery(raw, lambda *args: full_actions()[0](*args))
-    force = _with_root_recovery(force, lambda *args: full_actions()[1](*args))
+    raw = _with_root_recovery(raw, lambda *args, **kwargs: full_actions()[0](*args, **kwargs))
+    force = _with_root_recovery(force, lambda *args, **kwargs: full_actions()[1](*args, **kwargs))
     plan, nodes = resolution.plan, resolution.q.nodes
     # No sources and constant wall data: the exterior state of the perpendicular wall flux is the background.
     z_ext = jnp.broadcast_to(jnp.asarray(background), (len(plan.wall_ops.Js), 3))
-    wall_data = make_wall_data(plan, WallData(None, None, None, None, None), wall_law=law, z_ext=z_ext)
+    wall_data = make_wall_data(plan, WallData(), wall_law=law, z_ext=z_ext)
     stage = Stage(None, 0., 0., wall_data)
     coords = nodes.put({owner: np.stack((layout.node_u[ids % layout.P], layout.node_theta[ids % layout.P]), -1)
                         for owner, ids in nodes.ids_by_owner.items()}, resolution.q.mesh)

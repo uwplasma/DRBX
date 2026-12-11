@@ -247,7 +247,7 @@ def run_physical(case_dir, physical_options, *, stage_threads=2):
             raise ValueError("[physical] GPU runs require exactly one owner")
         options["runtime"] = replace(runtime, owner_count=parts, cpu_device_count=parts)
         scientific = dict(options, runtime=asdict(options["runtime"]))
-        signature = hashlib.sha256(json.dumps([case_id, scientific], sort_keys=True).encode()).hexdigest()[:20]
+        signature = hashlib.sha256(json.dumps([case_id, scientific], sort_keys=True, default=str).encode()).hexdigest()[:20]
         run_dir = directory/"physical_run"/signature
         run_dir.mkdir(parents=True, exist_ok=True)
         env = _settings("physical_run", stage_threads=stage_threads, host_cpu_devices=parts, device=device)

@@ -183,8 +183,6 @@ def test_blob_run_is_deterministic(blob_case):
     np.testing.assert_array_equal(first, second)
 
 
-# The AFC statistics reduce alpha with lax.pmin, which has no JVP rule.
-@pytest.mark.xfail(raises=NotImplementedError, strict=False, reason="AFC alpha statistics need stop_gradient")
 def test_resistivity_tangent_matches_central_difference(blob_case):
     import jax
     import jax.numpy as jnp
