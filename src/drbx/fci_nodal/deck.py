@@ -73,7 +73,7 @@ class MmsConfig:
     segment_wall_seconds: float | None = None
     segment_steps: int | None = None
     checkpoint_interval_seconds: float | None = None
-    face_record_chunk: int | None = 131072
+    face_record_chunk: int | None = None
     device: str = "auto"
     ampere_rtol: float = 2e-13
     ampere_preconditioner: str = DEFAULT_AMPERE_PRECONDITIONER
@@ -223,8 +223,6 @@ def run(config, say):
     if mms.launch_mode == "scheduler":
         run_options.update({key: getattr(mms, key) for key in SCHEDULER_OPTIONS})
     run_options.update(segment_controls(vars(mms)))
-    if mms.face_record_chunk is not None:
-        run_options["face_record_chunk"] = mms.face_record_chunk
     device = mms.device
     selection = "override"
     if device == "auto":
@@ -236,6 +234,10 @@ def run(config, say):
             device, selection = "gpu", "auto, visible JAX GPU"
         else:
             device, selection = "cpu", "auto, no visible JAX GPU"
+    if mms.face_record_chunk is not None:
+        run_options["face_record_chunk"] = mms.face_record_chunk
+    elif device == "cpu":
+        run_options["face_record_chunk"] = 131072
     if device == "gpu":
         run_options["device"] = device
     run_options["device_selection"] = selection

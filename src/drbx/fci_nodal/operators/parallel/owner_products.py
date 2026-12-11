@@ -4,7 +4,8 @@ import jax
 import numpy as np
 from jax.sharding import Mesh, NamedSharding, PartitionSpec as P
 
-from .case_sparse import MatrixAction, load_matrix, padded, path, read_csr, read_ids, read_stencils
+from .case_sparse import MatrixAction, expand_face_stencils, load_matrix, padded, path, read_csr, read_ids, read_stencils
+from .face_stencils import pack_face_stencils
 from .owner_routes import owner_array
 from .owner_runtime import OwnedRuntime
 from .owner_sparse import OwnedSolve
@@ -117,13 +118,25 @@ def load_owner_parallel(reader, options, *, devices=None):
     stencils = {p:read_stencils(reader,p) for p in owners}
     for name in ("L","R"):
         key = "parallel/faces/"+name
-        obs = {p:read_csr(reader,key,p,n.n,stencils=stencils[p]) for p in owners}
+        if len(selected) == 1 and owners and selected[0].platform == "gpu":
+            owner = owners[0]
+            prefix = path(owner, key)
+            codes = reader.read(prefix + "/stencil")
+            data = reader.read(prefix + "/data")
+            packed = pack_face_stencils(stencils[owner], codes, data, f.cap, n.cap, selected[0])
+            if packed is not None:
+                setattr(rt, name, packed)
+                continue
+            obs = {owner: expand_face_stencils(stencils[owner], codes, data, n.n)}
+        else:
+            obs = {p:read_csr(reader,key,p,n.n,stencils=stencils[p]) for p in owners}
         setattr(rt,name,load_matrix(reader,mesh,key,n,f,matrices=obs,transpose=True))
     rt.meta = {key:f.put(rows("parallel/faces/"+key),mesh,neutral) for key,neutral in (("ell",1),("mu",0))}
     rt.meta["ids"] = f.put(ids("parallel/faces/ids"),mesh,-1)
     rt.meta["valid"] = f.put({p:v>=0 for p,v in f.ids_by_owner.items()},mesh)
     rt.structure = dict(owned_node_counts=np.diff(md["owner_plane_offsets"])*md["nodes_per_plane"],
                         owned_wall_counts=md["hit_counts"],owned_record_counts=md["face_counts"],record_cap=f.cap)
-    rt.rhs_chunk,rt.cache_chunk = 16384,4096
+    rt.rhs_chunk = 65536 if selected[0].platform == "gpu" and f.cap >= 65536 else 16384
+    rt.cache_chunk = 4096
     rt.configure()
     return rt,stiffness

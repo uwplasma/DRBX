@@ -192,22 +192,26 @@ def read_stencils(reader, owner):
 def read_csr(reader, name, owner, ncols, *, stencils=None):
     prefix = path(owner, name)
     data = reader.read(prefix + "/data")
-    if stencils is None:
-        ptr, indices = (reader.read(prefix + "/" + k) for k in ("indptr", "indices"))
-    else:
-        offsets, template = stencils
-        ids = reader.read(prefix + "/stencil")
-        width = offsets[ids + 1] - offsets[ids]
-        ptr = np.empty(len(ids) + 1, np.int32)
-        ptr[0] = 0
-        np.cumsum(width, out=ptr[1:])
-        indices = np.empty(len(data), np.int32)
-        for first in range(0, len(ids), 4096):
-            last = min(len(ids), first + 4096)
-            a,b = ptr[first],ptr[last]
-            starts = offsets[ids[first:last]] - ptr[first:last]
-            indices[a:b] = template[np.arange(a,b) + np.repeat(starts, width[first:last])]
+    if stencils is not None:
+        codes = reader.read(prefix + "/stencil")
+        return expand_face_stencils(stencils, codes, data, ncols)
+    ptr, indices = (reader.read(prefix + "/" + k) for k in ("indptr", "indices"))
     return sparse.csr_matrix((data, indices, ptr), shape=(len(ptr)-1,ncols))
+
+
+def expand_face_stencils(stencils, codes, data, ncols):
+    offsets, template = stencils
+    width = offsets[codes + 1] - offsets[codes]
+    ptr = np.empty(len(codes) + 1, np.int32)
+    ptr[0] = 0
+    np.cumsum(width, out=ptr[1:])
+    indices = np.empty(len(data), np.int32)
+    for first in range(0, len(codes), 4096):
+        last = min(len(codes), first + 4096)
+        a,b = ptr[first],ptr[last]
+        starts = offsets[codes[first:last]] - ptr[first:last]
+        indices[a:b] = template[np.arange(a,b) + np.repeat(starts, width[first:last])]
+    return sparse.csr_matrix((data, indices, ptr), shape=(len(codes),ncols))
 
 
 def transpose_rows(matrix, capacity):

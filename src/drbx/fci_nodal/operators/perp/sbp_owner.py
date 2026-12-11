@@ -266,7 +266,7 @@ def _dot(a, b, slabs):
 
 def _solve(matvec, rhs, precondition, norm, rtol, slabs, maxit):
     def solve(mv, b):
-        return _pcg(mv, b, precondition, norm, jnp.zeros_like(b), rtol, maxit, zero_rhs_exact=True,
+        return _pcg(mv, b, precondition, norm, rtol, maxit,
                     dot=lambda a, x: _dot(a, x, slabs))
 
     value, info = lax.custom_linear_solve(matvec, rhs, solve=solve, transpose_solve=solve, symmetric=True, has_aux=True)

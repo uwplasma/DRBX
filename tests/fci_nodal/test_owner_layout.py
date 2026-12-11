@@ -257,3 +257,60 @@ def test_shifted_selection_needs_a_resolution_with_shifted_factors():
     resolution = SimpleNamespace(plan=SimpleNamespace(ctx=SimpleNamespace(shifted=None)), q=None, slabs=None)
     with pytest.raises(ValueError, match='ampere_preconditioner="shifted"'):
         owner_actions(resolution, switches=switches, ampere_preconditioner="shifted")
+
+
+def test_radial_wall_projection_on_unequal_owner_slabs():
+    from drbx.fci_nodal.drb.owner_operator import _wall_trace, _wall_lift
+    from jax.sharding import PartitionSpec as P
+
+    slabs = SlabLayout(16, 3)
+    mesh = cpu_mesh(slabs.parts)
+    shape, n = (slabs.capacity, 17), 3
+    weights = np.array([-.0625, .5625, .5625, -.0625])
+    trace = np.pad(np.kron(weights[None, :], np.eye(n)), ((0, 0), (shape[1]-4*n, 0)))
+    rng = np.random.default_rng(29)
+    field = rng.normal(size=(slabs.parts*shape[0], shape[1]))
+    datum = rng.normal(size=(len(field), n))
+    gram = np.full_like(datum, weights @ weights)
+
+    def apply(x, d, g):
+        lift = lambda z: _wall_lift(z, g, weights, shape, n, slabs)
+        return lift(d), x-lift(_wall_trace(x, weights, n))
+
+    sh = P('records')
+    lift, projected = jax.shard_map(apply, mesh=mesh, in_specs=(sh,)*3,
+                                    out_specs=(sh,sh), check_vma=False)(field, datum, gram)
+    active = np.concatenate([np.arange(shape[0]) < count for count in slabs.counts])[:,None]
+    np.testing.assert_allclose(lift, active*((datum/gram)@trace), atol=1e-12)
+    np.testing.assert_allclose(projected, field-active*((field@trace.T/gram)@trace), atol=1e-12)
+
+
+def test_shared_face_stencils_preserve_rows_and_adjoint(runtime_module):
+    import jax
+    import jax.numpy as jnp
+    import numpy as np
+
+    pack = runtime_module("operators.parallel.face_stencils").pack_face_stencils
+    rng = np.random.default_rng(187)
+    # Overlapping node supports, shuffled face order, multiple tiles and partial tiles.
+    nodes = np.array([0, 2, 1, 2, 3, 1, 3], np.int32)
+    ptr = np.array([0, 2, 5, 7], np.int32)
+    codes = rng.permutation(np.repeat(np.arange(3), [69, 43, 28]))
+    data = rng.normal(size=np.diff(ptr)[codes].sum())
+    matrix = np.zeros((len(codes), 4))
+    start = 0
+    for row, code in enumerate(codes):
+        cols = nodes[ptr[code]:ptr[code+1]]
+        matrix[row, cols] = data[start:start+len(cols)]
+        start += len(cols)
+    op = pack((ptr, nodes), codes, data, *matrix.shape, jax.devices("cpu")[0])
+    fields = jnp.asarray(rng.normal(size=(4, 6)))
+    flux = jnp.asarray(rng.normal(size=(len(codes), 6)))
+    apply = jax.jit(lambda a, x: a @ x)
+    deposit = jax.jit(lambda a, y: a.transpose_apply(y))
+    np.testing.assert_allclose(apply(op, fields), matrix @ fields, rtol=1e-13, atol=1e-13)
+    np.testing.assert_allclose(deposit(op, flux), matrix.T @ flux, rtol=1e-13, atol=1e-13)
+    _, vjp = jax.vjp(lambda x: apply(op, x), fields)
+    np.testing.assert_allclose(vjp(flux)[0], deposit(op, flux), rtol=1e-13, atol=1e-13)
+    # A case with one face per stencil is smaller in CSR.
+    assert pack((ptr, nodes), np.arange(3), data[:7], 3, 4, jax.devices("cpu")[0]) is None

@@ -68,21 +68,29 @@ def _load_limiter(reader, q, stiffness, *, group="limiter", matrix=None):
     from ..operators.parallel.case_sparse import padded, path
     from ..operators.parallel.owner_routes import Requests, owner_array
     from .afc import OwnerLimiterGraph
+    from .limiter_extrema import interval_indices
 
     mesh,nodes = q.mesh,q.nodes
     matrix = q.KN if matrix is None else matrix
     meta = reader.metadata[group]
     edges,ends = meta["edge_capacity"],meta["end_capacity"]
     pieces = {}
+    levels = 0
     for p,owned in nodes.ids_by_owner.items():
         A = stiffness[p]
         def read(key):
             return reader.read(path(p,group+"/"+key))
         pos,right = read("entries"),read("right")
-        row = np.repeat(np.arange(A.shape[0],dtype=np.int32),np.diff(A.indptr))
-        item = dict(row=padded(row,matrix.arrays[0].shape[1],nodes.cap),i=padded(row[pos],edges,nodes.cap),
+        left = np.searchsorted(A.indptr[1:], pos, side="right").astype(np.int32)
+        item = dict(i=padded(left,edges,nodes.cap),
                     j=padded(right,ends,nodes.cap),weights=padded(A.data[pos],edges),diag=read("diagonal"),
                     edge_valid=np.arange(edges)<len(pos))
+        if mesh.size == 1 and mesh.devices.flat[0].platform == "gpu" and A.nnz == matrix.arrays[1].shape[1]:
+            # Single-owner node columns are canonical and have no halo or padding.
+            item["row"], item["interval_slots"], levels = interval_indices(A.indptr, A.indices, nodes.cap)
+        else:
+            row = np.repeat(np.arange(A.shape[0],dtype=np.int32),np.diff(A.indptr))
+            item["row"] = padded(row,matrix.arrays[0].shape[1],nodes.cap)
         for name,cap in (("forward",edges),("reverse",ends)):
             desc = meta[name]
             delta,width = desc["delta"],desc["width"]
@@ -105,7 +113,7 @@ def _load_limiter(reader, q, stiffness, *, group="limiter", matrix=None):
     return OwnerLimiterGraph(matrix,pack("row"),pack("i"),pack("j"),pack("weights"),
         nodes.put({p:x["diag"] for p,x in pieces.items()},mesh),
         nodes.put({p:a>=0 for p,a in nodes.ids_by_owner.items()},mesh),pack("edge_valid"),
-        request("forward"),request("reverse"))
+        request("forward"),request("reverse"),pack("interval_slots") if levels else None,levels)
 
 
 def load_case_resolution(reader, options, *, devices=None, mms=False, ampere_preconditioner=None):

@@ -25,6 +25,19 @@ def _sparse_local(matrix, arrays, value):
     return BCSR((data,index,ptr),shape=shape,indices_sorted=True,unique_indices=True) @ expanded
 
 
+def _wall_trace(field, weights, nodes_per_ring):
+    # Each angular wall node traces the four outer radial rings on its plane.
+    outer = field[:, -4 * nodes_per_ring:].reshape(field.shape[0], 4, nodes_per_ring)
+    return jnp.sum(weights[None, :, None] * outer, axis=1)
+
+
+def _wall_lift(rows, gram, weights, shape, nodes_per_ring, slabs):
+    scaled = rows.reshape(-1, nodes_per_ring) / gram.reshape(-1, nodes_per_ring)
+    outer = scaled[:, None, :] * weights[None, :, None]
+    lifted = jnp.pad(outer.reshape(shape[0], -1), ((0, 0), (shape[1] - 4 * nodes_per_ring, 0)))
+    return sbp._mask_owned(lifted, slabs)
+
+
 def owner_actions(resolution, *, switches, face_record_chunk=None, optimistic_recovery=False,
                   ampere_rtol=None, ampere_preconditioner=DEFAULT_AMPERE_PRECONDITIONER,
                   stage_status_only=False):
@@ -68,13 +81,14 @@ def owner_actions(resolution, *, switches, face_record_chunk=None, optimistic_re
                               out_specs=(sh,sh,sh,P()),check_vma=False)
     maps = plan.wall_ops
 
-    def p_stage(ctx,U,datum,gram,H,sigma,own,T,TT,K,rho):
+    def p_stage(ctx,U,datum,gram,H,sigma,own,K,rho):
         ctx = unpack(ctx)
         u = U.reshape(*shape,6)
+        coeff = ctx.laplacian.t_out[-4:]
         def lift(x):
-            return _sparse_local(maps.TT,TT,(x.ravel()/gram)[:,None]).reshape(shape)
+            return _wall_lift(x, gram, coeff, shape, N, slabs)
         def project(x):
-            return x-lift(_sparse_local(maps.T,T,x.reshape(-1,1)))
+            return x - lift(_wall_trace(x, coeff, N))
         def positive(x):
             return _sparse_local(maps.K,K,x.reshape(-1,1)).reshape(shape)
         psi,info = sbp.strong_psi_owner(u[...,5],H.reshape(shape),datum,
@@ -87,7 +101,7 @@ def owner_actions(resolution, *, switches, face_record_chunk=None, optimistic_re
         curv = sbp.curvature_derivative_owner(ctx.nodal,curvature_flux(ctx.nodal),fields,slabs)
         return psi.ravel(),br.reshape(-1,6),curv.reshape(-1,5),ctx.nodal.B.ravel(),info
 
-    p_map = jax.shard_map(p_stage,mesh=mesh,in_specs=(spec,)+(sh,)*9+(P(),),
+    p_map = jax.shard_map(p_stage,mesh=mesh,in_specs=(spec,)+(sh,)*7+(P(),),
                          out_specs=(sh,sh,sh,sh,P()),check_vma=False)
 
     def evaluate(U,plan,q_arrays,wall,node_active,hit_active):
@@ -105,7 +119,7 @@ def owner_actions(resolution, *, switches, face_record_chunk=None, optimistic_re
         pd = walls.perpendicular_wall_relations(physical,plan,cl,owner_grid=grid)
         own = w.Tc @ physical
         psi,br,curv,B,pol = p_map(plan.ctx,physical,pd['psi'],w.trace_gram,w.H,
-                wall.polarization_source,own,w.T.arrays,w.TT.arrays,w.K.arrays,plan.params.rho_star)
+                wall.polarization_source,own,w.K.arrays,plan.params.rho_star)
         p = walls.perpendicular_wall_rows(physical,psi,plan,pd,br,curv,B)
         data,Bmap,BT,KN,KD,L,R,meta = q_arrays
         hp = w.H
