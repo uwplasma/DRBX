@@ -15,10 +15,74 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
+  # A pull request that touches only documentation and metadata cannot change
+  # what the tests measure. Pushes to main always take the full suite.
+  changes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      code: ${{ steps.filter.outputs.code }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: filter
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          if [ "${EVENT_NAME}" != "pull_request" ]; then
+            echo "code=true" >> "${GITHUB_OUTPUT}"
+            echo "not a pull request: taking the full suite"
+            exit 0
+          fi
+          git fetch --quiet origin "${BASE_REF}"
+          changed=$(git diff --name-only "origin/${BASE_REF}...HEAD")
+          echo "changed files:"
+          echo "${changed}"
+          if [ -z "${changed}" ] || printf '%s\n' "${changed}" | grep -qvE '^(docs/|[^/]+\.(md|rst)$|(LICENSE|mkdocs\.yml)$)'; then
+            echo "code=true" >> "${GITHUB_OUTPUT}"
+            echo "code paths touched: taking the full suite"
+          else
+            echo "code=false" >> "${GITHUB_OUTPUT}"
+            echo "documentation only: the test jobs skip their steps"
+          fi
+
+  # The tests that read the documentation and the example decks still run on a
+  # pull request that changes only documentation, on a hosted runner.
+  docs-contracts:
+    needs: changes
+    if: needs.changes.outputs.code == 'false' && (github.event_name != 'pull_request' || !github.event.pull_request.draft)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      DRBX_USE_FIXTURE_REFERENCE_ROOT: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          python-version: "3.12"
+      - name: Select the job environment
+        run: |
+          echo "VIRTUAL_ENV=$RUNNER_TEMP/venv" >> "$GITHUB_ENV"
+          echo "UV_PROJECT_ENVIRONMENT=$RUNNER_TEMP/venv" >> "$GITHUB_ENV"
+      - name: Install package and test tools
+        run: |
+          uv venv "$VIRTUAL_ENV"
+          uv pip install -e . pytest
+      - name: Run the tests that read the documentation
+        run: |
+          uv run pytest -q -m "not slow" tests/test_decks.py \
+            tests/test_restartable_diffusion_tutorial.py tests/test_runtime_artifacts.py
+
   pytest:
+    needs: changes
     if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     # Self-hosted macOS runners (mac-1..3) via the CI_RUNS_ON repository variable; hosted Ubuntu otherwise.
-    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.CI_RUNS_ON || '"ubuntu-latest"') || 'ubuntu-latest' }}
+    runs-on: ${{ needs.changes.outputs.code == 'false' && 'ubuntu-latest' || ((github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.CI_RUNS_ON || '"ubuntu-latest"') || 'ubuntu-latest') }}
     timeout-minutes: 120
     env:
       FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
@@ -29,22 +93,49 @@ jobs:
       matrix:
         python-version: ["3.10", "3.11", "3.12"]
     steps:
+      - name: Cap threads per job
+        env:
+          CI_THREADS_OVERRIDE: ${{ vars.CI_THREADS }}
+        run: |
+          # One variable sets every thread count. Three self-hosted runners share a
+          # 10-core Mac, so a job gets 3 threads there; set the repository variable
+          # CI_THREADS to change it without editing the workflows.
+          if [ -n "$CI_THREADS_OVERRIDE" ]; then
+            n="$CI_THREADS_OVERRIDE"
+          elif [ "$RUNNER_OS" = "macOS" ]; then
+            n=3
+          else
+            n=$(getconf _NPROCESSORS_ONLN)
+          fi
+          {
+            echo "CI_THREADS=$n"
+            echo "OMP_NUM_THREADS=$n"
+            echo "OPENBLAS_NUM_THREADS=$n"
+            echo "MKL_NUM_THREADS=$n"
+            echo "VECLIB_MAXIMUM_THREADS=$n"
+          } >> "$GITHUB_ENV"
+        if: needs.changes.outputs.code != 'false'
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+        if: needs.changes.outputs.code != 'false'
       - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           python-version: ${{ matrix.python-version }}
+        if: needs.changes.outputs.code != 'false'
       - name: Select the job environment
         run: |
           echo "VIRTUAL_ENV=$RUNNER_TEMP/venv" >> "$GITHUB_ENV"
           echo "UV_PROJECT_ENVIRONMENT=$RUNNER_TEMP/venv" >> "$GITHUB_ENV"
+        if: needs.changes.outputs.code != 'false'
       - name: Install package and test tools
         run: |
           uv venv "$VIRTUAL_ENV"
           uv pip install -e . pytest pytest-cov
+        if: needs.changes.outputs.code != 'false'
       - name: Run full fast test suite
         env:
           DRBX_USE_FIXTURE_REFERENCE_ROOT: "1"
         run: |
           uv run pytest -q -m "not slow"
+        if: needs.changes.outputs.code != 'false'
