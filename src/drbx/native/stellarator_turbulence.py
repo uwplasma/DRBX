@@ -58,7 +58,11 @@ from .fci_boundaries import (
     FourFieldBoundaryConditions,
 )
 from ..fci._shared import _take_stencil_finite_difference
-from .fci_operators import PerpLaplacianInverseSolver, build_perp_laplacian_face_projectors
+from .fci_operators import (
+    PerpLaplacianInverseSolver,
+    build_perp_laplacian_face_projectors,
+    build_plane_block_preconditioner,
+)
 from .electromagnetic import EmPhysics, FciEmClosure, build_fci_em_closure, em_energies
 from .fci_sheath_recycling import compute_fci_sheath_recycling
 
@@ -138,10 +142,15 @@ def build_four_field_phi_solver(
     *,
     conservative_stencil_builder: ConservativeStencilBuilder,
     face_projectors: tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray] | None,
+    use_plane_blocks: bool = False,
 ) -> PerpLaplacianInverseSolver:
-    """GMRES inverter for the perpendicular Laplacian used by the phi inversion."""
+    """Build the GMRES inverter for the perpendicular Laplacian.
 
-    return PerpLaplacianInverseSolver(
+    Enable ``use_plane_blocks`` only for fixed geometry with setup outside JAX
+    transformations. The block probe assembles dense matrices on the host.
+    """
+
+    solver = PerpLaplacianInverseSolver(
         geometry,
         conservative_stencil_builder,
         tol=float(parameters.phi_inversion_tol),
@@ -164,6 +173,13 @@ def build_four_field_phi_solver(
         # check_residual=True.
         check_residual=False,
     )
+    if use_plane_blocks:
+        face_bc = radial_dirichlet_face_bc(geometry)
+        solver.plane_preconditioner = build_plane_block_preconditioner(
+            lambda phi: solver._apply_A(phi, face_bc, CutWallBC3D.empty(), False),
+            geometry.shape,
+        )
+    return solver
 
 
 def four_field_rk4_step(
@@ -471,6 +487,7 @@ def run_stellarator_turbulence(geometry: FciGeometry3D, *, steps: int, dt: float
     phi_solver = build_four_field_phi_solver(
         geometry, parameters,
         conservative_stencil_builder=conservative_builder, face_projectors=projectors,
+        use_plane_blocks=True,
     )
 
     closure = build_fci_em_closure(geometry, physics, conservative_stencil_builder=conservative_builder,
