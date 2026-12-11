@@ -13,7 +13,7 @@ def owner_array(mesh, arrays, *, packed=False):
     """Place equally shaped local pieces without constructing a host gather."""
     devices=tuple(mesh.devices.flat)
     values=[jax.device_put(np.asarray(arrays[p])[None] if packed else arrays[p],d)
-            for p,d in enumerate(devices)]
+            for p,d in enumerate(devices) if d.process_index == jax.process_index()]
     shape=(len(devices)*values[0].shape[0],*values[0].shape[1:])
     return jax.make_array_from_single_device_arrays(shape,NamedSharding(mesh,P('records')),values)
 
@@ -127,6 +127,6 @@ def take_requests(mesh,request,x):
 @lru_cache(None)
 def _take(mesh,delta,width):
     def local(slots,send,x):
-        return _expand(x,send[0],delta,mesh)[slots[0]]
+        return _expand(x,send,delta,mesh)[slots[0]]
     return jax.jit(jax.shard_map(local,mesh=mesh,in_specs=(P('records'),)*3,
                                 out_specs=P('records'),check_vma=False))

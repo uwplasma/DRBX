@@ -1,26 +1,24 @@
 """Local exact-key lookup and ordered dispatch of dense field-line tracing."""
 
-from collections import deque
-from concurrent.futures import ProcessPoolExecutor
 from contextlib import contextmanager
 from functools import cache, lru_cache, partial
 from hashlib import sha256
-from itertools import islice
 import json
 import math
-import multiprocessing
 import re
 
 import numpy as np
 
-from ._io import dump, load, save
 from ._ray_archive import PlaneRayArchive
+from ._ray_journal import RayJournal
 from ._geometry import TAU
 from ...geometry_build.parallel_geometry_reader import FrameReader
-from ...geometry_build.trace_rays import sample
+from ...geometry_build.trace_rays import sample, observations
 
-SIZES = (8, 16, 128)
-STEPS = 64
+_AUTO_BATCH_LIMIT = 64
+_CHECKPOINT_SIZES = (8, 16, 128)
+_MAX_CHECKPOINT_ROWS = 4 * _CHECKPOINT_SIZES[-1]
+_READ_CACHE_FRAMES = 8
 
 
 def key(q, d):
@@ -28,25 +26,17 @@ def key(q, d):
                   + np.asarray(d, dtype='<f8').tobytes()).hexdigest()
 
 
-def batch_size(n, workers):
-    return next((s for s in SIZES if s >= math.ceil(n / workers)), 128)
+def lookup_key(seed, delta):
+    q = np.array(seed, float)
+    q[1:] %= TAU
+    return key(q, delta)
 
 
-def _initialize_trace_worker(tracer, evaluator_factory):
-    global _trace, _evaluator
-    _trace, _evaluator = tracer, evaluator_factory()
-
-
-def trace_pool(workers, tracer, evaluator_factory):
-    return ProcessPoolExecutor(workers, mp_context=multiprocessing.get_context('spawn'),
-                               initializer=_initialize_trace_worker, initargs=(tracer, evaluator_factory))
-
-
-def _trace_batch(seeds, delta, size, extrema):
-    _evaluator.trace_batch_size = size
-    _evaluator.beta_min, _evaluator.beta_max, _evaluator.max_u = extrema
-    result = _trace(_evaluator, seeds, delta, steps=STEPS)
-    return result, (_evaluator.beta_min, _evaluator.beta_max, _evaluator.max_u)
+def _checkpoint_width(count, sizing_workers):
+    """Keep the established frame sizing policy for reading and writing archives."""
+    target = math.ceil(count / sizing_workers)
+    size = next((s for s in _CHECKPOINT_SIZES if s >= target), _CHECKPOINT_SIZES[-1])
+    return size * min(4, math.ceil(target / size))
 
 
 def merge_extrema(ev, extrema):
@@ -59,45 +49,36 @@ def merge_extrema(ev, extrema):
 
 
 class RayCache:
-    """Use a caller-owned work directory and optional matching-archive lookup.
+    """Record dense traces in per-plane frames and replay the committed call prefix."""
 
-    The on-disk files belong to the map/table/kernel/options supplied for this
-    route. Use a fresh root for different inputs. The archive callback, when
-    supplied, returns a full dense record for the normalized seed and delta.
-    """
-
-    def __init__(self, root, options, tracer, archive=None, prior_ledgers=()):
-        self.root = root / 'rays'
+    def __init__(self, root, options, tracer, *, identity, replay_only=False, check_memory=None, trace_mesh=None, make_fit=None):
+        self.root = root
         self.options = options
+        self.check_memory = check_memory
         self.tracer = tracer
-        self.archive = archive
-        self._pool = None
+        self.replay_only = replay_only
+        self.trace_mesh = trace_mesh
         self.entries = {}
         self._plane_archive = None
+        self._committed_bytes = {}
         self._frame_reader = FrameReader()
-        inherited = max((ledger['new_rays'] for ledger in prior_ledgers), default=0)
-        self.ledger = dict(new_rays=inherited, inherited_count=inherited,
-                           cap=options.max_rays, calls=[])
-        journal = self.root / 'ledger.json'
-        if journal.is_file():
-            self.ledger = json.loads(journal.read_text())
-            if (self.ledger['cap'] != options.max_rays
-                    or self.ledger.get('inherited_count', 0) != inherited):
-                raise ValueError('The saved route and its ray-budget inputs differ')
-            for call in self.ledger['calls']:
-                self._index_call(call)
+        self.ledger = dict(new_rays=0, cap=options.max_rays, calls=[],
+                           identity=json.loads(json.dumps(identity, allow_nan=False)))
+        header = dict(identity=self.ledger['identity'], cap=options.max_rays)
+        self._journal = RayJournal(root, header, replay_only, check_memory, make_fit)
+        # Replay exposes exactly the keys visible at the original call boundary.
+        self._replay = self._journal.calls
 
     def _index_call(self, call):
         for batch in call['batches']:
-            location = batch['file']
-            if 'offset' in batch:
-                location = (location, batch['offset'], batch['bytes'], batch['sha256'])
+            self._committed_bytes[batch['file']] = batch['offset'] + batch['bytes']
+            location = (batch['file'], batch['offset'], batch['bytes'], batch['sha256'])
             for index, cache_key in enumerate(batch['keys']):
                 self.entries[cache_key] = (location, index)
 
     @contextmanager
     def plane_archive(self, phase, plane):
-        writer = PlaneRayArchive(self.root, phase, plane, len(self.ledger['calls']))
+        writer = PlaneRayArchive(self.root, phase, plane, len(self.ledger['calls']), self._committed_bytes)
         self._plane_archive = writer
         try:
             yield
@@ -105,68 +86,66 @@ class RayCache:
             self._plane_archive = None
             writer.close()
 
+    def check_replay_complete(self):
+        if self._replay:
+            raise ValueError(f'Build ended with {len(self._replay)} unmatched ray checkpoint calls')
+
     def close(self):
         self._file.cache_clear()
         self._frame_reader.close()
 
-    def _write_ledger(self, ledger):
-        dump(self.root / 'ledger.json', ledger)
+    def _append_call(self, call):
+        if self.replay_only or self._replay:
+            raise RuntimeError('Cannot extend this ray checkpoint')
+        self._journal.append(len(self.ledger['calls']), call)
+        self.ledger['calls'].append(call)
+        self.ledger['new_rays'] += call['rays']
+        self._index_call(call)
 
-    def append_call(self, call):
-        self.append_calls([call])
-
-    def append_calls(self, calls):
-        if not calls:
-            return
-        ledger = self.ledger
-        replacement = dict(ledger, new_rays=ledger['new_rays'] + sum(call['rays'] for call in calls),
-                           calls=[*ledger['calls'], *calls])
-        self._write_ledger(replacement)
-        self.ledger = replacement
-        for call in calls:
-            self._index_call(call)
-
-    @contextmanager
-    def tracing(self, evaluator_factory):
-        """Keep each spawned worker's evaluator and compiled kernels for the route."""
-        if self.options.workers == 1:
-            yield
-            return
-        pool = trace_pool(self.options.workers, self.tracer, evaluator_factory)
-        self._pool = pool
-        try:
-            yield
-        finally:
-            self._pool = None
-            pool.shutdown(cancel_futures=True)
+    def _batch_size(self, count, row_bytes, retained_bytes, label):
+        lanes = self.trace_mesh.size if self.trace_mesh is not None else 1
+        target = math.ceil(count / lanes)
+        maximum = self.options.trace_batch_size or _AUTO_BATCH_LIMIT
+        size = min(maximum, max(8, 1 << (target - 1).bit_length()))
+        if self.check_memory is None:
+            return size
+        while True:
+            # The trace pads its last batch and can use one device for a short tail.
+            active = 1 if count <= size else lanes
+            workspace = 4 * active * size * row_bytes
+            try:
+                self.check_memory(retained_bytes + workspace, f'trace batch {label}')
+                return size
+            except MemoryError:
+                if size == 1:
+                    raise
+                size //= 2
 
     def _trace_missing(self, ev, seeds, delta, missing, size, width):
-        batches = ((lo, missing[lo:lo + width]) for lo in range(0, len(missing), width))
-        if self._pool is None:
-            for lo, ids in batches:
-                yield lo, ids, self.tracer(ev, seeds[ids], delta[ids], steps=STEPS)
-            return
-
-        # These accumulators affect validation only. Merge worker extrema in
-        # serial batch order to retain the sign check across worker boundaries.
-        extrema = ev.beta_min, ev.beta_max, ev.max_u
-
-        def submit(lo, ids):
-            return lo, ids, self._pool.submit(_trace_batch, seeds[ids], delta[ids], size, extrema)
-
-        pending = deque(submit(lo, ids) for lo, ids in islice(batches, self.options.workers))
-        for lo, ids in batches:
-            pending.append(submit(lo, ids))
-            yield self._collect_batch(ev, pending.popleft())
-        while pending:
-            yield self._collect_batch(ev, pending.popleft())
-
-    @staticmethod
-    def _collect_batch(ev, batch):
-        lo, ids, future = batch
-        result, extrema = future.result()
-        merge_extrema(ev, extrema)
-        return lo, ids, result
+        mesh = self.trace_mesh
+        wave = size if mesh is None else mesh.size * size
+        trace = self.tracer if mesh is None else partial(self.tracer, mesh=mesh)
+        for start in range(0, len(missing), wave):
+            ids = missing[start:start + wave]
+            result = trace(ev, seeds[ids], delta[ids], steps=self.options.trace_substeps)
+            # Read addressable buffers in canonical order. Each dense frame is
+            # materialized once for its writer, including frames spanning shards.
+            shards = {}
+            for name, array in result.items():
+                if hasattr(array, "addressable_shards"):
+                    shards[name] = sorted(((s.index[0].start or 0, np.asarray(s.data))
+                                           for s in array.addressable_shards if not s.replica_id),
+                                          key=lambda entry: entry[0])
+                else:
+                    shards[name] = [(0, array)]
+            for offset in range(0, len(ids), width):
+                end = min(offset + width, len(ids))
+                frame = {}
+                for name, pieces in shards.items():
+                    slices = [data[max(0, offset-a):min(len(data), end-a)] for a, data in pieces
+                              if a < end and a + len(data) > offset]
+                    frame[name] = slices[0] if len(slices) == 1 else np.concatenate(slices)
+                yield start + offset, ids[offset:end], frame
 
     def book(self):
         return self.ledger
@@ -185,23 +164,21 @@ class RayCache:
         return sum(c['rays'] for c in self.book()['calls'] if c['label'].startswith(prefix)
                    and re.search(r'(?:half|plane|strip)' + str(k) + r'(?!\d)', c['label']))
 
-    @lru_cache(maxsize=8)
+    @lru_cache(maxsize=_READ_CACHE_FRAMES)
     def _file(self, location):
         return self._read_batch(location)
 
     def _read_batch(self, location, fields=None):
-        if isinstance(location, str):
-            path = self._file_path(location)
-            return load(path) if fields is None else load(path, fields)
         filename, offset, size, checksum = location
-        frame = dict(path=self._file_path(filename), offset=offset, bytes=size, sha256=checksum)
+        frame = dict(path=self.root / filename, offset=offset, bytes=size, sha256=checksum)
         return self._frame_reader.get_frame(frame, fields, True, buffered=True)
-
-    def _file_path(self, filename):
-        return self.root / filename
 
     def lookup(self, seed, delta):
         return self._lookup(seed, delta, self._file)
+
+    def has_ray(self, seed, delta):
+        """Check current lookup visibility without loading its dense frame."""
+        return lookup_key(seed, delta) in self.entries
 
     def field_reader(self, *fields):
         """Read selected archive members once per reader, for read-only scans."""
@@ -209,65 +186,95 @@ class RayCache:
         def load_file(location):
             return self._read_batch(location, fields)
 
-        return partial(self._lookup, load_file=load_file, fields=fields)
+        return partial(self._lookup, load_file=load_file)
 
-    def _lookup(self, seed, delta, load_file, fields=None):
-        q = np.array(seed, float)
-        q[1:] %= TAU
-        location = self.entries.get(key(q, delta))
+    def _lookup(self, seed, delta, load_file):
+        location = self.entries.get(lookup_key(seed, delta))
         if location is None:
-            row = self.archive(q, delta) if self.archive is not None else None
-            return row if row is None or fields is None else {name: row[name] for name in fields}
+            return None
         filename, index = location
         return {name: array[index] for name, array in load_file(filename).items()}
 
-    def _find_cached(self, seeds, delta, keys):
-        # One observation can visit more archives than the shared LRU holds.
-        # Its row views already retain the decoded arrays until assembly.
-        load_file = cache(self._file)
-        found, missing = {}, []
-        for i, k in enumerate(keys):
-            if k not in found:
-                found[k] = self._lookup(seeds[i], delta[i], load_file)
-                if found[k] is None:
-                    missing.append(i)
+    def _find_cached(self, keys, *, wall_quadrature=False):
+        """Read each occupied frame once, retaining only the requested rows."""
+        groups, found, missing = {}, {}, []
+        for index, cache_key in enumerate(keys):
+            if cache_key in found:
+                continue
+            found[cache_key] = None
+            entry = self.entries.get(cache_key)
+            if entry is None:
+                missing.append(index)
+            else:
+                location, row = entry
+                groups.setdefault(location, []).append((cache_key, row))
+        for location, requested in groups.items():
+            names, indices = zip(*requested)
+            frame = self._file(location)
+            indices = np.asarray(indices, dtype=np.intp)
+            selected = observations({field: array[indices] for field, array in frame.items()},
+                                    wall_quadrature=wall_quadrature)
+            for i, name in enumerate(names):
+                found[name] = {field: column[i] for field, column in selected.items()}
         return found, missing
 
-    def trace_cached(self, ev, seeds, delta, label):
+    def trace_cached(self, ev, seeds, delta, label, *, wall_quadrature=False):
+        row_bytes = (self.options.trace_substeps * 4 * 3 + 16) * 8
+        retained_bytes = 0
+        if self.check_memory is not None and len(seeds):
+            # Replay may read frames written with a different device count or batch limit.
+            cache_bytes = _READ_CACHE_FRAMES * _MAX_CHECKPOINT_ROWS * row_bytes
+            observation_bytes = len(seeds) * (1024 if wall_quadrature else 768)
+            index_bytes = 384 * (len(self.entries) + len(seeds))
+            retained_bytes = cache_bytes + observation_bytes + index_bytes
+            self.check_memory(retained_bytes, f'trace call {label}')
         seeds = np.array(seeds, float)
         seeds[:, 1:] %= TAU
         delta = np.broadcast_to(delta, (len(seeds),)).copy()
         keys = [key(q, d) for q, d in zip(seeds, delta)]
         if not len(seeds):
-            return dict(seed=seeds, delta=delta, history=np.empty((0, STEPS, 4, 3)),
-                        hit=np.empty(0, bool), wall=np.empty((0, 3)), wall_length=np.empty(0))
-        found, missing = self._find_cached(seeds, delta, keys)
+            result = dict(seed=seeds, delta=delta, midpoint=np.empty((0, 3)),
+                          hit=np.empty(0, bool), wall=np.empty((0, 3)), wall_length=np.empty(0))
+            if wall_quadrature:
+                result["wall_samples"] = np.empty((0, 8, 3))
+            return result
+        found, missing = self._find_cached(keys, wall_quadrature=wall_quadrature)
         budget = self.book()
+        if missing and self._replay:
+            call = self._replay.popleft()
+            ordered_keys = [k for batch in call['batches'] for k in batch['keys']]
+            if (call['label'] != label or call['rays'] != len(missing)
+                    or ordered_keys != [keys[i] for i in missing]):
+                raise ValueError(f'Ray checkpoint stream diverged at trace call {label!r}')
+            self._index_call(call)
+            budget['calls'].append(call)
+            budget['new_rays'] += call['rays']
+            replayed, _ = self._find_cached([keys[i] for i in missing], wall_quadrature=wall_quadrature)
+            found.update(replayed)
+            missing = []
         if missing:
+            if self.replay_only:
+                raise ValueError(f'Polygon replay has no committed rays for {label!r}')
+            if self._plane_archive is None:
+                raise RuntimeError('A tracing call must belong to a polygon plane')
             self.check_call_budget(len(missing))
-            workers = self.options.trace_sizing_workers
-            size = batch_size(len(missing), workers)
-            width = size * max(1, min(4, math.ceil(math.ceil(len(missing) / size) / workers)))
+            size = self._batch_size(len(missing), row_bytes, retained_bytes, label)
+            width = _checkpoint_width(len(missing), self.options.trace_sizing_workers)
             ev.trace_batch_size = size
             batches = []
             for lo, ids, actual in self._trace_missing(ev, seeds, delta, missing, size, width):
                 actual.update(seed=seeds[ids], delta=delta[ids])
                 ordinal = len(budget['calls'])
-                if self._plane_archive is None:
-                    filename = f"{ordinal:08d}_{lo}.npz"
-                    save(self.root / filename, **actual)
-                    batch = dict(file=filename)
-                else:
-                    batch = self._plane_archive.append(ordinal, lo, actual)
+                batch = self._plane_archive.append(ordinal, lo, actual)
                 batch_keys = [keys[i] for i in ids]
                 batches.append(dict(batch, keys=batch_keys))
+                compact = observations(actual, wall_quadrature=wall_quadrature)
                 for index, cache_key in enumerate(batch_keys):
-                    found[cache_key] = {name: data[index] for name, data in actual.items()}
+                    found[cache_key] = {name: data[index] for name, data in compact.items()}
             call = dict(label=label, rays=len(missing), batch_size=size, batches=batches,
                         identity_segment=None)
-            if self._plane_archive is not None:
-                self._plane_archive.flush()
-            self.append_call(call)
+            self._plane_archive.flush()
+            self._append_call(call)
         return {name: np.array([found[k][name] for k in keys]) for name in found[keys[0]]}
 
     def trace_sides(self, ev, seeds, deltas, labels):

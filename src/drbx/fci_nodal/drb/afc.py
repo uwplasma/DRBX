@@ -1,10 +1,4 @@
-"""Accepted parameter-free semi-discrete AFC on wrong-sign K_N pairs.
-
-Parameter-free semidiscrete algebraic flux correction from the 2026-10-23 baseline.
-The budgets do not contain dt, mass, affine loads or tuning parameters.
-Only n/Te/Ti natural-Neumann diffusion is enabled by the operator switch.
-"""
-from ..options import CONDUCTING_WALL
+"""Conservative algebraic flux correction on the active stiffness of each scalar."""
 from dataclasses import dataclass
 import numpy as np
 import jax
@@ -86,7 +80,7 @@ def owner_action(graph,u,chi,mass):
     high=-(graph.K@u)*chi
 
     def flux(row,col,send,perm,i,v,u,uj,chi):
-        idx=_expand(u,send[0],graph.K.delta,mesh)[perm[0]]
+        idx=_expand(u,send,graph.K.delta,mesh)[perm[0]]
         mn=u.at[row[0]].min(idx[col[0]],mode='drop')
         mx=u.at[row[0]].max(idx[col[0]],mode='drop')
         f=v[0,:,None]*chi*(u[i[0]]-uj)
@@ -119,10 +113,12 @@ def owner_action(graph,u,chi,mass):
 
     def finish(i,j,u,rejected,received,alpha,valid):
         correction=jnp.zeros_like(u).at[i[0]].add(-rejected,mode='drop').at[j[0]].add(received,mode='drop')
+        # Diagnostics only: pmin has no JVP rule, so keep them out of jax.jvp/grad through the RHS.
+        alpha=jax.lax.stop_gradient(alpha)
         count=jnp.concatenate((jnp.sum((alpha<1.)&valid[0,:,None],axis=0),jnp.sum(valid[0])[None]))
         counts=jax.lax.all_gather(count,'records')
         sums=jax.lax.fori_loop(0,mesh.size,lambda p,s:s+counts[p],jnp.zeros_like(count))
-        stats=dict(fraction_limited=sums[:-1]/sums[-1],alpha_min=jax.lax.pmin(jnp.min(alpha,axis=0),'records'),
+        stats=dict(fraction_limited=sums[:-1]/jnp.maximum(1,sums[-1]),alpha_min=jax.lax.pmin(jnp.min(alpha,axis=0),'records'),
                    wrong_sign_pairs=sums[-1])
         return correction,stats
     correction,stats=mapped(finish,(spec,)*7,(spec,P()))(
@@ -142,12 +138,18 @@ def owner_positivity_bound(graph,mass,chi):
     return dict(low_diagonal_over_Hp_max=rate,bounds_n_Te_Ti=bounds,minimum=jnp.min(bounds))
 
 
-def owner_correction(graph,U,chi,mass,wall_ops,*,wall_law):
-    """Natural-Neumann AFC additions with the existing strong-row projection."""
-    from .walls import project_mass
-    _,integrated,stats=owner_action(graph,U[:,:3],chi[:3],mass)
-    delta=jnp.zeros_like(U).at[:,:3].set(integrated/mass[:,None])
-    hard=[(5,jnp.ones_like(wall_ops.Js))]
-    if wall_law==CONDUCTING_WALL:
-        hard.append((1,(wall_ops.curvature_flux!=0).astype(U.dtype)))
-    return project_mass(wall_ops,delta,hard),stats
+def scalar_diffusion(graph, electron_graph, state, chi, mass):
+    """Apply limited density, electron heat and ion heat diffusion in field order."""
+    ni = jnp.array([0, 2])
+    other, _, common = owner_action(graph, state[:, ni], chi[ni], mass)
+    heat, _, electron = owner_action(electron_graph, state[:, 1:2], chi[1:2], mass)
+
+    def ordered(key):
+        return jnp.stack((common[key][0], electron[key][0], common[key][1]))
+
+    return jnp.column_stack((other[:, 0], heat[:, 0], other[:, 1])), dict(
+        fraction_limited=ordered("fraction_limited"),
+        alpha_min=ordered("alpha_min"),
+        wrong_sign_pairs=common["wrong_sign_pairs"],
+        electron_wrong_sign_pairs=electron["wrong_sign_pairs"],
+    )

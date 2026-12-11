@@ -29,7 +29,9 @@ pip install drbx
 git clone https://github.com/uwplasma/drbx && cd drbx && pip install -e .
 ```
 
-Python 3.12 or newer with JAX 0.12. CPU JAX is installed by default; for a GPU, install the
+Python 3.10 or newer with JAX 0.4.38 or newer. Python 3.10 installs at most JAX 0.6.2, which can
+constant-fold a CPU gather to wrong values (jax-ml/jax#33479, fixed in JAX 0.8.2); prefer Python 3.11
+or newer. CPU JAX is installed by default; for a GPU, install the
 matching JAX wheel following the
 [JAX guide](https://docs.jax.dev/en/latest/installation.html). ESSOS coil
 imports need `pip install "drbx[essos]"`; the 3D (PyVista, offscreen) renders in
@@ -170,27 +172,6 @@ python examples/stellarator/rotating_ellipse_fci.py
 python examples/stellarator/fci_differentiable.py     # shape derivative of the operator
 ```
 
-## Tilted planes in the archived HSX geometry
-
-Classic FCI codes put the poloidal planes at fixed toroidal angles and trace
-field lines from plane to plane. The archived HSX geometry keeps
-the plane-to-plane field-line maps, but its logical planes (the `eta` index of
-the geometry bundle) are wall-fitted surfaces: the boundary of every plane is
-a vessel contour, and the planes are tilted and curved to follow the twisting
-HSX cross-section. In the 32^3 bundle the toroidal angle of the cell centres
-varies by about 9 degrees across one plane, almost the 11.25 degrees between
-planes. The figure shows three consecutive planes (coloured), the
-constant-angle planes of a classic grid at the same positions (black outlines)
-and field lines traced through the coil field. Parallel
-operators use field lines traced from each cell to the neighbouring plane
-(mean traced length 0.27 m; about 3% of the forward maps end on the wall).
-
-<img src="docs/media/hsx_fci_planes.png" width="800" alt="Tilted FCI planes of the HSX geometry">
-
-```bash
-PYTHONPATH=src python examples/stellarator/hsx_fci_planes.py   # needs the 32^3 bundle and drbx[viz]
-```
-
 ## Island divertor
 
 A sheared rotational transform with resonant perturbations forms island chains
@@ -280,17 +261,6 @@ Steady neutral profile entering a uniform plasma slab matches the analytic exp(-
 The [standalone fluid-neutral slab examples](docs/neutrals_recycling.md#standalone-fluid-neutrals)
 use the retained reaction and transport code on synthetic geometry.
 
-The following figures use saved runs from the retired HSX driver. The
-[neutral examples](docs/examples.md#open-field-line-sol-and-neutrals) read the archived history and ledger logs.
-
-<img src="docs/media/fig1_hsx_neutrals.png" width="800" alt="Fluid neutrals on the HSX poloidal section">
-
-Neutral density, neutral temperature and Knudsen number on the phi = 0 (bean) poloidal section of the 32^3 HSX artifact at t = 0.18 L_ref/c_s0 (240 steps of the default fluid-neutral run with recycling, n0 = 1e19 m^-3), when the neutral inventory is growing by 3.2% over the last tenth of the run (down from 8% earlier). Neutrals reach a peak of 15.4e17 m^-3 with T_n of 4.9-14 eV, but Kn > 1 in 98% of neutral-bearing cells (median 2.7, Kn < 0.3 in 0.2%), so the fluid closure is outside its validity range at HSX edge parameters (cells with n_n < 1e15 m^-3 are masked).
-
-<img src="docs/media/fig3_conservation.png" width="800" alt="Wall-face conservation ledger">
-
-The independent wall-face ledger on the 16^3 HSX run (800 steps, t = 0.6) shows applied and wall-face rates agreeing per step to 1.3e-4 or better for particles, 5.7e-4 for electron energy and 1.9e-4 for ion energy (relative to the larger of the two), and particles closed to 9.5e-5 of the wall loss. Flux-form perpendicular diffusion reduces the final energy residual from 2.85e-3 to 0.76e-3 (W_e), 1.74e-3 to 0.33e-3 (W_i) and 3.98e-3 to 0.49e-3 in total (8.2x), in the run's normalised energy units.
-
 ## Differentiable design and control
 
 The steady-state solve is differentiated with the implicit-function theorem, so
@@ -361,6 +331,20 @@ python examples/benchmarks/fci_sharded_strong_scaling.py
 Use `drbx build` to assemble the spline/exact HSX geometry and P and Q operators,
 then `drbx run` to evolve a manufactured solution. See the [nodal guide](docs/fci_nodal.md).
 
+<img src="docs/media/fci_nodal_hsx_grid.webp" width="720" alt="fci_nodal grid and field lines in the HSX vessel">
+
+The resolution 32 grid: 32 planes of 952 nodes inside the HSX vessel (one plane shows its node layout), and coil-field lines traced from near the wall of that plane until they reach the vessel (red).
+
+<img src="docs/media/fci_nodal_blob_density.webp" width="720" alt="Seeded density blob in HSX, resolution 32">
+
+A density blob, seeded uniform along the toroidal planes and advanced by the nodal step with a floating wall at resolution 32 for 2400 steps (t = 0.076, the `[physical]` driver of PR #166), shown as the difference from a run without the blob; it demonstrates the step and is not a validated physics result.
+
+<img src="docs/media/fci_nodal_blob_potential.webp" width="720" alt="Potential perturbation of the blob run">
+
+The potential of the same run minus that of the run without the blob, on every second plane.
+The [data preparation script](examples/stellarator/fci_nodal_movie_data.py)
+and [renderer](examples/stellarator/fci_nodal_movies.py) give the commands to recreate the movies.
+
 The archived HSX geometry figure uses the coils in
 [`examples/inputs/hsx/coils.hsx`](examples/inputs/hsx/coils.hsx) (QHS currents)
 and the vessel outline [`vessel_hsx_flare.txt`](examples/inputs/hsx/vessel_hsx_flare.txt).
@@ -383,7 +367,7 @@ pip install -e ".[dev]"   # or: pip install pytest pytest-xdist
 pytest -n 2 -q -m "not slow"
 ```
 
-CI runs the fast suite on Python 3.12 (CPU). Policy:
+CI runs the fast suite on Python 3.10, 3.12 and 3.14 (CPU, two host devices). Policy:
 [docs/testing_strategy.md](docs/testing_strategy.md).
 
 ## More

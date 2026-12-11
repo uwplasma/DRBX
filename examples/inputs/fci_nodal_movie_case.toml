@@ -1,0 +1,42 @@
+# Obtain the 12-group HSX vacuum MAKEGRID archive from the DRBX maintainers.
+# SHA-256 of that input: 45dd643a4ae3930386b8f8bff7a789c796a0d5174b5209e1202b5bfd4ac87e44
+# This deck uses its br, bp and bz summed over groups 1 through 6 as one raw
+# field group, preserving the grid and field periods. You can also use the
+# original archive with makegrid_currents = [10722,10722,10722,10722,10722,10722,0,0,0,0,0,0].
+# To build a new grid from the bundled HSX coils, use MAKEGRID with four field
+# periods and 316 R, 356 Z and 90 toroidal samples per period. The original grid
+# spans R = 0.835 to 1.625 m and Z = -0.444 to 0.444 m. The movie used the
+# archive above. A newly generated grid needs a separate comparison.
+[model]
+backend = "fci_nodal"
+
+[fci_nodal]
+case_dir = "../../output/fci_nodal_movies/case"
+resolution = 32
+symmetry = "nfp"
+field_periods = 4
+threads = 32
+
+[geometry]
+makegrid_path = "hsx/mgrid.nc"
+vessel_path = "hsx/vessel_hsx_flare.txt"
+makegrid_currents = [10722.0]
+rings = 9
+resolution = [16, 16, 16]
+workers = 32
+
+[field_filter]
+max_harmonic_per_period = 3
+samples_per_period = 64
+table_grid = [257, 256, 1.02]
+
+[parallel]
+workers = 32
+
+[physical]
+center = [0.5, 0.0]
+width = 0.15
+amplitude = [0.5, 0.0, 0.0]
+background = [1.0, 1.0, 1.0]
+steps = 1
+wall_law = "floating_wall"

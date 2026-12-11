@@ -12,48 +12,30 @@ from ..operators.nodal.nodal_plan import NodalMetric
 from .owner_route_store import addressable
 
 
-METRICS = ('points','h','jac','B','K','A','ginv_u')
-SETUP = ('aee_h','ge_diag','tau','tau_w','rings_per_block')
-
-
-def read_owned_p(bundle, owner):
-    """Load only this owner's metric and setup files, dropping saved legacy halos."""
-    bundle.verify(owner,leaves=METRICS+SETUP)
-    metrics = bundle.read(owner,leaves=METRICS)
-    specs = bundle.manifest['sbp_leaves']
-    setup = bundle._load(owner,SETUP,specs)
-    halo = specs['aee_h']['halo']
-    if halo not in (0,sbp.PLAN_HALO) or specs['ge_diag']['halo']!=0:
-        raise ValueError('Unexpected layout of owner SBP setup leaves')
-    if halo:
-        setup['aee_h'] = setup['aee_h'][halo:-halo]
-    return metrics,setup
-
-
-def rank_sbp(mesh, slabs, owner, local_data):
-    """Exchange two metric planes each way; other ranks' files stay closed."""
-    metrics,setup = local_data
-    count = slabs.counts[owner]
-    local = addressable(mesh)
-    if len(local)!=1 or local[0][0]!=owner:
-        raise ValueError('Expected one addressable CPU device at the owner rank')
+def sbp_slices(mesh, slabs, metrics, setups):
+    """Exchange only the two neighboring metric planes required by each SBP slice."""
+    from ..operators.parallel.owner_routes import owner_array
+    owners = addressable(mesh)
     spec = P(sbp.AXIS)
-    sharding = NamedSharding(mesh,spec)
-    device = local[0][1]
-    leaves = (metrics['A'],metrics['jac'],metrics['ginv_u'],setup['aee_h'])
-    def put(value):
-        pad = [(0,slabs.capacity-count)]+[(0,0)]*(value.ndim-1)
-        data = jax.device_put(np.pad(value,pad,mode='edge')[None],device)
-        return jax.make_array_from_single_device_arrays((mesh.size,*data.shape[1:]),sharding,[data])
+    def extend(values):
+        pieces = {p:np.pad(v, [(0,slabs.capacity-len(v))]+[(0,0)]*(v.ndim-1),mode="edge")
+                  for p,v in values.items()}
+        return owner_array(mesh,pieces,packed=True)
     def exchange(*xs):
         return tuple(sbp.exchange_owner_halo(x[0],sbp.PLAN_HALO,slabs)[None] for x in xs)
-    mapped = jax.jit(jax.shard_map(exchange,mesh=mesh,in_specs=(spec,)*4,
-                                  out_specs=(spec,)*4,check_vma=False))
-    windows = tuple(np.asarray(v.addressable_data(0))[0,:count+2*sbp.PLAN_HALO]
-                    for v in mapped(*map(put,leaves)))
-    nodal = NodalMetric(*(metrics[name] for name in ('h','jac','B','K')))
-    return sbp.OwnerSBPSlice(nodal,LaplacianMetric(*windows[:3]),windows[3],
-        float(setup['tau']),float(setup['tau_w']),setup['ge_diag'],int(setup['rings_per_block']))
+    mapped = jax.jit(jax.shard_map(exchange,mesh=mesh,in_specs=(spec,)*4,out_specs=(spec,)*4,check_vma=False))
+    inputs = [extend({p:metrics[p][k] for p,_ in owners}) for k in ("A","jac","ginv_u")]
+    inputs.append(extend({p:setups[p]["aee_h"] for p,_ in owners}))
+    shards = [{s.device:s.data for s in array.addressable_shards} for array in mapped(*inputs)]
+    result = {}
+    for p,d in owners:
+        end = slabs.counts[p]+2*sbp.PLAN_HALO
+        windows = [np.asarray(m[d])[0,:end] for m in shards]
+        nodal = NodalMetric(*(metrics[p][k] for k in ("h","jac","B","K")))
+        setup = setups[p]
+        result[p] = sbp.OwnerSBPSlice(nodal,LaplacianMetric(*windows[:3]),windows[3],
+                      setup["tau"],setup["tau_w"],setup["ge_diag"],setup["rings_per_block"])
+    return result
 
 
 def verify_replicas(mesh, tree, *, metadata):

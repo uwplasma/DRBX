@@ -395,9 +395,7 @@ def test_polar_axis_regular_rule_exchanges_theta_shards() -> None:
         owned = 100.0 * i + 10.0 * j + k
         return field.at[layout.owned_slices_cell].set(owned)
 
-    fields = jax.device_put_sharded(
-        [make_field(0), make_field(1)], jax.local_devices()[:2]
-    )
+    fields = jnp.stack([make_field(0), make_field(1)])
     filled = jax.pmap(
         lambda field: rule(field, domain),
         axis_name="theta",
@@ -628,9 +626,7 @@ def test_two_shard_nonperiodic_exchange_fills_only_internal_faces() -> None:
         owned = (100.0 + 10.0 * shard) * jnp.ones(owned_shape)
         return field.at[layout.owned_slices_cell].set(owned)
 
-    fields = jax.device_put_sharded(
-        [make_field(0), make_field(1)], jax.local_devices()[:2]
-    )
+    fields = jnp.stack([make_field(0), make_field(1)])
     exchanged = jax.pmap(
         lambda field: exchange(field, domain),
         axis_name="x",

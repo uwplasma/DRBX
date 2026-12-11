@@ -18,15 +18,15 @@ def test_deck_sets_physics_and_starts_the_physical_run(tmp_path, monkeypatch):
                       'chi = [1, 2, 3, 4, 5, 6]\n' + PHYSICAL)
     _, config = load_deck(deck)
     monkeypatch.setattr(nodal_deck, "_check_publication", lambda *_: None)
-    (tmp_path/"case/owner_inputs").mkdir(parents=True)
-    (tmp_path/"case/owner_inputs/receipt.json").touch()
+    (tmp_path/"case").mkdir()
+    (tmp_path/"case/case.nc").touch()
     calls = {}
 
-    def run_mms(directory, options, *, stage_threads):
+    def run_physical(directory, options, *, stage_threads):
         calls.update(options)
         return {"steps": 2, "time": 1e-4}
 
-    monkeypatch.setattr(case, "run_mms", run_mms)
+    monkeypatch.setattr(case, "run_physical", run_physical)
     nodal_deck.run(config, lambda _: None)
     runtime = calls["runtime"]
     assert (runtime.tau, runtime.mu, runtime.nu, runtime.chi) == (2., 400., .01, (1., 2., 3., 4., 5., 6.))

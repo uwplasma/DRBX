@@ -42,7 +42,7 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     build_parser.add_argument(
         "--verify-only", action="store_true",
-        help="Check the published receipt chain without building or updating the case.",
+        help="Verify the manifest and every dataset in the published case.nc.",
     )
     build_parser.set_defaults(command=_build_command)
 

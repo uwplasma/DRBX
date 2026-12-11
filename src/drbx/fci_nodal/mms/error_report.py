@@ -1,7 +1,5 @@
 """Common-Hp manufactured-solution error reductions by owner."""
 
-from contextlib import closing
-
 import jax
 import jax.numpy as jnp
 import numpy as np
@@ -13,32 +11,26 @@ REGIONS = ("wall_touch", "other", "all")
 METRIC = "absolute common-Hp RMS error and maximum node error against the exact field"
 
 
-def owner_masks(nodes, wall, q, q_products, indexed_geometry):
-    """Find wall-touching columns for each addressable owner."""
-    from ..operator_build.parallel.indexed_input import IndexedInput
-
+def owner_masks(resolution, launches):
+    """Combine wall launch nodes with the support of the trace and conormal rows."""
+    from ..operators.parallel.owner_sparse import HaloCSR
+    wall = resolution.plan.wall_ops
+    unit = jnp.ones_like(wall.Js)[:,None]
+    def support(matrix, transpose):
+        index = 3 if transpose else 0
+        arrays = list(matrix.arrays)
+        arrays[index] = (arrays[index]!=0).astype(unit.dtype)
+        binary = HaloCSR(tuple(arrays),matrix.mesh,matrix.rows,matrix.cols,matrix.delta,matrix.width)
+        return (binary.transpose_apply(unit) if transpose else binary @ unit)[:,0]>0
+    touched = _shards(support(wall.TT,False) | support(wall.F,True), resolution.q.mesh)
     masks = {}
-    with closing(IndexedInput(indexed_geometry)) as indexed:
-        for owner, ids in nodes.ids_by_owner.items():
-            begin, end = q.edges[owner:owner+2]
-            start, stop = begin*q.width, end*q.width
-            touch = np.zeros(len(ids), dtype=bool)
-            _, hits, _ = q.hits(owner, q_products, indexed)
-            launch = hits[:, 0].astype(np.int64)
-            if np.any((launch < start) | (launch >= stop)):
-                raise ValueError("Q wall launch nodes differ from the owner layout")
-            touch[launch-start] = True
-            # The trace is local. Conormal wall rows reach two periodic eta planes.
-            planes = np.arange(begin-2, end+2) % q.edges[-1]
-            neighbors = np.unique(np.searchsorted(q.edges[1:], planes, side="right"))
-            for source in neighbors:
-                path = wall / f"owner{source:04d}" / "wall_plan.npz"
-                with np.load(path, allow_pickle=False) as archive:
-                    for matrix in (("T", "F") if source == owner else ("F",)):
-                        columns = archive[matrix+"_indices"][archive[matrix+"_data"] != 0]
-                        keep = (columns >= start) & (columns < stop)
-                        touch[columns[keep]-start] = True
-            masks[owner] = (ids >= 0, touch)
+    for p,ids in resolution.q.nodes.ids_by_owner.items():
+        indices = launches[p]-ids[0]
+        if np.any(indices<0) or np.any(indices>=np.count_nonzero(ids>=0)):
+            raise ValueError("Wall launch outside the addressable owner")
+        touch = touched[p].copy()
+        touch[indices] = True
+        masks[p] = (ids>=0,touch)
     return masks
 
 

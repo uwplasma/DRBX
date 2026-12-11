@@ -1,6 +1,4 @@
-"""Local perpendicular nodal metric extraction and bundle assembly."""
-
-from .build import build_nodal_bundle
+"""Perpendicular nodal sampling and SBP construction."""
 from .options import PerpendicularBuildOptions
 
-__all__ = ["PerpendicularBuildOptions", "build_nodal_bundle"]
+__all__ = ["PerpendicularBuildOptions"]

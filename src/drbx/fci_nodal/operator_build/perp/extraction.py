@@ -58,3 +58,28 @@ def _laplacian_values(reference, points, wp, chunk):
                 wall_ginv_u=gw.reshape(E, Nw, 3))
 
 
+
+
+def production_laplacian_values(reference, points, wp, chunk):
+    """Sample only the tensor and metric quantities consumed by the solver."""
+    tensor = reference.autodiff_perpendicular().tensor
+    A = np.empty((*points.shape[:2], 3, 3))
+    def sample(q, values):
+        q = q.reshape(-1, 3)
+        gu = np.empty_like(q)
+        jac = np.empty(len(q))
+        for lo in range(0, len(q), chunk):
+            sl = slice(lo, lo + chunk)
+            metric = reference.metric_evaluator.evaluate(q[sl], reject_nonpositive_J=False)
+            gu[sl] = metric.contravariant_metric[:, 0, :]
+            jac[sl] = metric.signed_J
+            if values is not None:
+                values[sl] = np.sign(jac[sl])[:, None, None] * tensor(q[sl])
+        return jac, gu
+    jac, gu = sample(points, A.reshape(-1, 3, 3))
+    if not (np.all(jac > 0) or np.all(jac < 0)):
+        raise ValueError("The Jacobian changes sign over the nodes")
+    wall_j, wall_gu = sample(wp, None)
+    return dict(A=A, J=np.abs(jac).reshape(points.shape[:2]), ginv_u=gu.reshape(points.shape),
+                sign=float(np.sign(jac[0])), wall_J=np.abs(wall_j).reshape(wp.shape[:2]),
+                wall_ginv_u=wall_gu.reshape(wp.shape))

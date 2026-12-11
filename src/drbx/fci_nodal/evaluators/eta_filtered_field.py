@@ -320,6 +320,34 @@ def _bspline_prefilter(values: np.ndarray) -> np.ndarray:
         A[k, k:k + 3] = (1.0 / 6.0, 4.0 / 6.0, 1.0 / 6.0)
     A[nu, 0:5] = (1.0, -4.0, 6.0, -4.0, 1.0)                 # no third-derivative jump at the second node
     A[nu + 1, nu - 3:nu + 2] = (1.0, -4.0, 6.0, -4.0, 1.0)   # ... and at the second-to-last node
+    if isinstance(values, jax.Array):
+        from ..build_mesh import current_mesh
+        from jax.sharding import NamedSharding, PartitionSpec as P
+
+        mesh = current_mesh()
+        if mesh is not None:
+            axis, = mesh.axis_names
+            # Each theta column owns a complete radial solve. Repartition
+            # the result by radial rows for the independent periodic transforms.
+            tpad = (-nt) % mesh.size
+            rhs = jnp.pad(values, ((0, 2), (0, tpad), (0, 0)))
+            split_theta = NamedSharding(mesh, P(None, axis))
+            rhs = jax.device_put(rhs, split_theta)
+            def radial(local):
+                return jnp.linalg.solve(jnp.asarray(A), local.reshape(n,-1)).reshape(local.shape)
+            solved = jax.jit(jax.shard_map(radial, mesh=mesh, in_specs=P(None,axis),
+                                           out_specs=P(None,axis)))(rhs)
+            rpad = (-n) % mesh.size
+            tiles = jax.device_put(jnp.pad(solved, ((0,rpad),(0,0),(0,0))),
+                                   NamedSharding(mesh,P(axis)))
+            def periodic(local):
+                spectrum = jnp.fft.rfft(local[:, :nt], axis=1)
+                symbol = (4. + 2. * jnp.cos(2.*jnp.pi*jnp.arange(spectrum.shape[1])/nt)) / 6.
+                return jnp.fft.irfft(spectrum / symbol[None,:,None], n=nt, axis=1)
+            coef = jax.jit(jax.shard_map(periodic, mesh=mesh, in_specs=P(axis), out_specs=P(axis)))(tiles)
+            if nt % mesh.size == 0:
+                coef = jax.device_put(coef, split_theta)
+            return coef[:n]
     rhs = np.zeros((n, nt * nc))
     rhs[:nu] = values.reshape(nu, nt * nc)
     c = np.linalg.solve(A, rhs).reshape(n, nt, nc)
@@ -349,8 +377,11 @@ class EtaFilterTable:
     """
 
     def __init__(self, values: np.ndarray, spec: EtaFilterSpec, u_max: float, *, metric_evaluator: Any = None,
-                 meta: Mapping[str, Any] | None = None) -> None:
-        values = np.asarray(values, dtype=np.float64)
+                 meta: Mapping[str, Any] | None = None, prefiltered=None) -> None:
+        if isinstance(values, jax.Array):
+            values = jnp.asarray(values, dtype=jnp.float64)
+        else:
+            values = np.asarray(values, dtype=np.float64)
         if values.ndim != 4 or values.shape[2:] != (spec.n_coefficients, 3):
             raise ValueError(f"values must have shape (nu, ntheta, {spec.n_coefficients}, 3), got {values.shape}")
         self.values = values
@@ -360,7 +391,12 @@ class EtaFilterTable:
         self.metric_evaluator = metric_evaluator
         self.meta = dict(meta or {})
         self.archive_sha256: str | None = None
-        self._coef = _bspline_prefilter(values.reshape(self.nu, self.ntheta, -1))
+        if prefiltered is None:
+            self._coef = _bspline_prefilter(values.reshape(self.nu, self.ntheta, -1))
+        else:
+            if prefiltered.shape != (self.nu + 2, self.ntheta, spec.n_coefficients * 3) or prefiltered.dtype != np.float64:
+                raise ValueError("Invalid prefiltered coefficients for the eta field table")
+            self._coef = prefiltered
 
     # -- construction --------------------------------------------------------------------------------------------
     @classmethod
@@ -455,6 +491,17 @@ class EtaFilterTable:
                          self.contravariant(q, metric))
 
     def to_jax(self) -> "JaxEtaFilterTable":
+        from ..build_mesh import current_mesh
+
+        mesh = current_mesh()
+        if mesh is not None:
+            from jax.sharding import NamedSharding, PartitionSpec
+            if getattr(self, "_build_table_mesh", None) != mesh:
+                coefficients = jax.device_put(self._coef, NamedSharding(mesh, PartitionSpec()))
+                self._build_table = JaxEtaFilterTable(coefficients, self.spec.max_harmonic_per_period,
+                                                      self.spec.nfp, self.nu, self.ntheta, self.u_max)
+                self._build_table_mesh = mesh
+            return self._build_table
         return JaxEtaFilterTable(self._coef, self.spec.max_harmonic_per_period, self.spec.nfp, self.nu, self.ntheta,
                                  self.u_max)
 

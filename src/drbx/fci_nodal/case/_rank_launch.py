@@ -1,4 +1,5 @@
 """One-CPU-device-per-rank owner MMS launch and publication."""
+from contextlib import contextmanager
 import json
 import math
 import os
@@ -7,10 +8,11 @@ import pickle
 import socket
 import subprocess
 import sys
-from threading import Thread
+from threading import Event, Thread
 import time
 
 from .._hashing import sha256_file as digest
+from ...runtime._mms_resources import PREFIX
 from ._receipts import file_receipts, peak_rss, worker_code_files, write_json
 
 
@@ -79,7 +81,8 @@ def _rank_environment(settings):
            if not key.lower().endswith('_proxy')}
     for key in ('DRBX_HOST_DEVICE_COUNT','JAX_NUM_CPU_DEVICES','JAX_CPU_COLLECTIVES_IMPLEMENTATION'):
         env.pop(key,None)
-    env.update(XLA_FLAGS='--xla_force_host_platform_device_count=1 --xla_cpu_multi_thread_eigen=false',
+    flags = env.get("XLA_FLAGS", "")
+    env.update(XLA_FLAGS=f'{flags} --xla_force_host_platform_device_count=1 --xla_cpu_multi_thread_eigen=false'.lstrip(),
                GLOO_SOCKET_IFNAME='lo0' if sys.platform=='darwin' else 'lo',
                JAX_PLATFORMS='cpu',CUDA_VISIBLE_DEVICES='')
     return env
@@ -95,6 +98,46 @@ def _stop(children):
         except subprocess.TimeoutExpired:
             child.kill()
             child.wait()
+
+
+RESOURCE_PREFIX = PREFIX.encode()
+
+
+@contextmanager
+def _rank_progress(directory):
+    done = Event()
+
+    path = directory / "rank0000.log"
+    offset = 0
+
+    def relay():
+        nonlocal offset
+        try:
+            with path.open("rb") as log:
+                log.seek(offset)
+                for line in log:
+                    if not line.endswith(b"\n"):
+                        break
+                    offset += len(line)
+                    if line.startswith(b"MMS "):
+                        # The resource line goes to stderr, as in a local run; progress goes to stdout.
+                        stream = sys.stderr if line.startswith(RESOURCE_PREFIX) else sys.stdout
+                        print(line.decode(errors="replace").rstrip(), file=stream, flush=True)
+        except FileNotFoundError:
+            pass
+
+    def follow():
+        while not done.wait(.2):
+            relay()
+        relay()
+
+    reporter = Thread(target=follow)
+    reporter.start()
+    try:
+        yield
+    finally:
+        done.set()
+        reporter.join()
 
 
 def _team(directory, payloads, env, timeout):
@@ -230,12 +273,9 @@ def _verify_replies(out, parts, edges, width, capture, rank_rss_limit):
     return summaries[0], max(peaks), sources[0], reports
 
 
-def launch_rank_run(options, out, inputs, settings, *, checksums):
-    """Run only the prepared owner MMS stage and return its verified products."""
-    from ..operator_build.perp.sbp_setup import _layout
-    from ..drb.owner_route_store import publish_routes
-    from ._owner_inputs import OwnerParallelInputs, validate_inputs
-
+def launch_rank_run(options, out, inputs, settings):
+    """Run the manufactured solver with one addressable case owner per worker."""
+    from .storage import CaseReader
     scheduler = scheduler_options(options,owners=True)
     env = _rank_environment(settings)
     if scheduler is not None:
@@ -249,61 +289,27 @@ def launch_rank_run(options, out, inputs, settings, *, checksums):
         env[RANK_RSS_ENV] = str(rank_rss_limit)
 
     parts = options['runtime'].owner_count
-    p,meta,construction,indexed = validate_inputs(inputs,parts=parts)
-    wall = inputs['wall_data']
-    q = OwnerParallelInputs(inputs['owner_parallel_construction'],meta,construction,p)
-    routes = wall/'routes'
-    supplemental = not routes.is_dir()
-    if supplemental:
-        # Historical prepared products are read-only. Add their derived routes
-        # to this attempt before spawning any rank.
-        layout = _layout(dict(p.manifest,n=p.manifest['N']))
-        boundary = layout.walls[0]
-        publish_routes(out/'routes',wall,inputs['owner_parallel'],q,
-                       wall_per_plane=layout.blocks[boundary.block_idx].sides[boundary.side].N)
-        routes = out/'routes'
-    catalog_paths = [p.root/'manifest.json',p.root/'identity.json',
-        inputs['owner_parallel']/'metadata.json',inputs['owner_parallel_construction']/'manifest.json',
-        wall/'manifest.json',wall/'constants.npz',inputs['prepared']/'manifest.json',
-        routes/'manifest.json']
-    catalogs = {}
-    for file in catalog_paths:
-        path = str(file.resolve())
-        expected = checksums.get(path)
-        # The legacy P catalog has no internal identity, and the supplemental
-        # route catalog was produced in this attempt.
-        if file==p.root/'identity.json' and 'source_identity' not in p.manifest:
-            continue
-        if file.is_relative_to(out):
-            expected = digest(file)
-        if expected is None:
-            raise ValueError(f'Missing verified catalog: {file}')
-        catalogs[path] = expected
-
-    directory = out/'launch'
+    with CaseReader(inputs["case"]) as reader:
+        if parts != reader.metadata["owners"] or inputs.get("case_id",reader.case_id)!=reader.case_id:
+            raise ValueError("Rank launch differs from the selected case")
+        case_id,edges,width = reader.case_id,reader.metadata["owner_plane_offsets"],reader.metadata["nodes_per_plane"]
+    from tempfile import mkdtemp
+    out = Path(mkdtemp(prefix="rank-run-",dir=out))
+    directory = out/"launch"
     directory.mkdir()
-    (out/'ranks').mkdir()
-    payloads = []
-    for owner in range(parts):
-        directory_q = q.root.parent/construction['owners'][owner]['directory']
-        mass = {}
-        for plane in q.planes(owner):
-            for name in ('wall_credited_parallel_mass.npy','MB_V.npy'):
-                path = str((directory_q/f'plane_{plane:05d}'/name).resolve())
-                if path not in checksums:
-                    raise ValueError(f'Missing verified mass leaf: {path}')
-                mass[path] = checksums[path]
-        context = dict(owner=owner,owner_count=parts,edges=p.edges[owner:owner+2], indexed=indexed,
-                       catalogs=catalogs,mass=mass,routes=routes)
-        payloads.append((options,out,inputs,context))
-    if scheduler is None:
-        seconds = _team(directory,payloads,env,timeout)
-    else:
-        seconds = _scheduler_team(directory,payloads,env,timeout,command,index_env)
+    (out/"ranks").mkdir()
+    payloads = [(options,out,inputs,dict(owner=p,owner_count=parts,edges=edges[p:p+2],case_id=case_id))
+                for p in range(parts)]
+    print(f"MMS launch {parts} owner rank(s) on CPU", flush=True)
+    with _rank_progress(directory):
+        if scheduler is None:
+            seconds = _team(directory,payloads,env,timeout)
+        else:
+            seconds = _scheduler_team(directory,payloads,env,timeout,command,index_env)
     from ..mms.error_report import merge_reports
 
     summary,rss,sources,reports = _verify_replies(
-        out,parts,p.edges,q.width,options.get('capture_static_rhs'),rank_rss_limit)
+        out,parts,edges,width,options.get('capture_static_rhs'),rank_rss_limit)
     write_json(out/'result.json',summary)
     errors = out/'mms_errors.json'
     write_json(errors,merge_reports(reports,dt=summary['dt'],steps=summary['steps']))
@@ -311,10 +317,8 @@ def launch_rank_run(options, out, inputs, settings, *, checksums):
                rank_rss_limit_bytes=rank_rss_limit,run_timeout_seconds=timeout))
     products = dict(owner_state=out/'owners',summary=out/'result.json',mms_errors=errors,
                     owner_rank_receipts=out/'ranks',launch_mode=out/'launch.json')
-    if supplemental:
-        products['owner_route_supplement'] = routes
     sources['case/_rank_launch.py'] = digest(Path(__file__))
-    return products,0,rss,sources
+    return products,0
 
 
 def _guard():

@@ -1,15 +1,22 @@
-"""Exercise the deck entry points with receipt-only case stages."""
+"""Exercise the deck entry points with a small case file."""
 
-from dataclasses import asdict
 
+from netCDF4 import Dataset
 import pytest
 
 from drbx.cli import main
 from drbx.deck import load_deck
 from drbx.fci_nodal import case
 from drbx.fci_nodal import deck as nodal_deck
-from drbx.fci_nodal.case._receipts import PREDECESSORS, code_files, stage
+from drbx.fci_nodal.case.storage import CaseWriter
+from drbx.fci_nodal.case.pipeline import settings
 from drbx.fci_nodal.case.case import _settings
+
+
+def write_grid(path, nfp=4, nextcur=1):
+    with Dataset(path, "w") as grid:
+        grid.createVariable("nfp", "i4")[...] = nfp
+        grid.createVariable("nextcur", "i4")[...] = nextcur
 
 
 def write_deck(tmp_path, owner_setting="", tables=""):
@@ -38,16 +45,72 @@ table_grid = [257, 256, 1.02]
         + tables,
         encoding="utf-8",
     )
-    (tmp_path / "grid.nc").touch()
+    write_grid(tmp_path / "grid.nc")
     (tmp_path / "vessel.txt").touch()
     return deck
+
+
+def test_polygon_trace_substeps_are_independent_and_bind_the_case(tmp_path):
+    deck = write_deck(tmp_path)
+    _, config = load_deck(deck)
+    default = nodal_deck.resolve_case_options(config)
+    assert default.polygon.trace_substeps == 16
+    assert default.polygon.trace_batch_size is None
+    assert default.geometry.trace_substeps == 64
+
+    deck.write_text(deck.read_text().replace("[geometry]", "[geometry]\npolygon_trace_substeps = 8"))
+    _, config = load_deck(deck)
+    selected = nodal_deck.resolve_case_options(config)
+    assert selected.polygon.trace_substeps == 8
+    assert selected.geometry == default.geometry
+    assert settings(selected)["polygon"]["trace_substeps"] == 8
+
+    directory = config["fci_nodal"].case_dir
+    directory.mkdir()
+    with CaseWriter(directory / "case.nc", {"scientific_settings": settings(selected)}) as writer:
+        writer.write("grid/nfp", selected.geometry.field_periods)
+    assert main(["build", str(deck), "--verify-only"]) == 0
+    batch_override = {"geometry": {"polygon_trace_batch_size": 256}}
+    _, custom_config = load_deck(deck, overrides=batch_override)
+    custom = nodal_deck.resolve_case_options(custom_config)
+    assert custom.polygon.trace_batch_size == 256
+    assert custom.polygon.numerical_options() == selected.polygon.numerical_options()
+    assert settings(custom) == settings(selected)
+    assert main(["build", str(deck), "--verify-only", "--set", "geometry.polygon_trace_batch_size=256"]) == 0
+    with pytest.raises(SystemExit, match="scientific settings differ"):
+        main(["build", str(deck), "--verify-only", "--set", "geometry.polygon_trace_substeps=16"])
+
+
+@pytest.mark.parametrize("value", ["0", "-1", "1.5", "true"])
+@pytest.mark.parametrize("key", ["polygon_trace_substeps", "polygon_trace_batch_size"])
+def test_polygon_trace_controls_must_be_positive_integers(tmp_path, key, value):
+    deck = write_deck(tmp_path)
+    deck.write_text(deck.read_text().replace("[geometry]", f"[geometry]\n{key} = {value}"))
+    with pytest.raises(SystemExit, match=key):
+        main(["inspect", str(deck)])
+
+
+@pytest.mark.parametrize("cells", [8, 10, 13])
+def test_spline_fit_rejects_cell_counts_the_coarse_fit_cannot_take(tmp_path, cells):
+    deck = write_deck(tmp_path)
+    deck.write_text(deck.read_text().replace("[geometry]", f"[geometry]\nspline_fit = [0.02, {cells}]"))
+    _, config = load_deck(deck)
+    with pytest.raises(ValueError, match=f"toroidal cell count must be an even integer of at least 12, got {cells}"):
+        nodal_deck.resolve_case_options(config)
+
+
+def test_spline_fit_accepts_twelve_cells(tmp_path):
+    deck = write_deck(tmp_path)
+    deck.write_text(deck.read_text().replace("[geometry]", "[geometry]\nspline_fit = [0.02, 12]"))
+    _, config = load_deck(deck)
+    assert nodal_deck.resolve_case_options(config).metric.spline_fit == (0.02, 12)
 
 
 @pytest.mark.parametrize(
     "owner_setting, tables, parts, launch, rss, timeout",
     [
         ("", "", 1, "local", None, None),
-        ("", "[parallel]\nworkers = 2", 1, "local", None, None),
+        ("build_devices = 2", "", 1, "local", None, None),
         ("threads = 4", "", 1, "local", None, None),
         ("owners = 1", "", 1, "local", None, None),
         ("owners = 2", "", 2, "local", None, None),
@@ -64,7 +127,7 @@ table_grid = [257, 256, 1.02]
             2, "scheduler", 1073741824, 120.5,
         ),
     ],
-    ids=("default-owner", "q-workers-are-independent", "different-build-and-run-threads", "one-owner",
+    ids=("default-owner", "build-devices-are-independent", "different-build-and-run-threads", "one-owner",
          "two-local-owners", "one-process-per-owner", "scheduler"),
 )
 def test_owner_count_reaches_case_driver(tmp_path, monkeypatch, owner_setting, tables, parts,
@@ -75,31 +138,12 @@ def test_owner_count_reaches_case_driver(tmp_path, monkeypatch, owner_setting, t
     def build_case(options, directory):
         calls["build"] = options
         assert directory == tmp_path / "case"
-        stage_threads = options.stage_threads
-        receipts = {}
-        stage_options = {
-            name: asdict(getattr(options, attr))
-            for name, attr in (("metric", "metric"), ("polygon", "polygon"), ("geometry", "geometry"),
-                               ("parallel_operators", "parallel"))
-        }
+        path = directory / "case.nc"
+        with CaseWriter(path, {"scientific_settings": settings(options)}) as writer:
+            writer.write("grid/nfp", options.geometry.field_periods)
+        return path
 
-        def record(name, options, products=None):
-            products = {} if products is None else products
-            receipts[name] = stage(
-                directory, name, settings=_settings(name, stage_threads=stage_threads),
-                options=options, inputs=(), expected=products,
-                dependencies=[receipts[item] for item in PREDECESSORS[name]],
-                action=lambda out: (products, 0, 0, code_files(name)),
-            )
-
-        for name in PREDECESSORS:
-            record(name, stage_options.get(name, {}))
-            if name == "perpendicular_operators":
-                record("owner_inputs", {"owner_count": parts, "layout": [16, 16, "nfp", 4],
-                                        "build_receipts": [stamp for _, stamp in receipts.values()]})
-                return directory / "owner_inputs/receipt.json"
-
-    def run_mms(directory, options, *, stage_threads):
+    def run_mms(directory, options, *, stage_threads, build_options):
         calls["run"] = options
         calls["run_threads"] = stage_threads
         assert directory == tmp_path / "case"
@@ -108,7 +152,7 @@ def test_owner_count_reaches_case_driver(tmp_path, monkeypatch, owner_setting, t
     monkeypatch.setattr(case, "build_case", build_case)
     monkeypatch.setattr(case, "run_mms", run_mms)
     assert main(["build", str(deck)]) == 0
-    publication = tmp_path / "case/owner_inputs/receipt.json"
+    publication = tmp_path / "case/case.nc"
     built_receipt = publication.read_bytes()
     build_threads = 4 if owner_setting == "threads = 4" else 2
     if build_threads == 4:
@@ -118,6 +162,7 @@ def test_owner_count_reaches_case_driver(tmp_path, monkeypatch, owner_setting, t
     assert publication.read_bytes() == built_receipt
 
     options = calls["build"]
+    assert options.build_devices == (2 if owner_setting == "build_devices = 2" else 1)
     assert options.stage_threads == build_threads
     assert calls["run_threads"] == (8 if build_threads == 4 else 2)
     assert options.owners == options.owner_parts == parts
@@ -147,8 +192,8 @@ def test_owner_count_reaches_case_driver(tmp_path, monkeypatch, owner_setting, t
         ("threads = true", "", "threads"),
         ("threads = 1.5", "", "threads"),
         ("owners = 5", "", "at least four eta planes per owner"),
-        ("owners = 2", "[parallel]\nowners = 1", "owners"),
-        ("owners = 2", "[parallel]\nexport_owner_q = true", "export_owner_q"),
+        ("build_devices = 0", "", "build_devices"),
+        ("build_devices = true", "", "build_devices"),
         ("owners = 2", "[mms]\npartitions = 3", "partitions"),
         ("owners = 2", "[mms]\nhost_cpu_devices = 3", "host_cpu_devices"),
         ("", "[mms]\nface_record_chunk = 0", "face_record_chunk"),
@@ -159,7 +204,8 @@ def test_owner_count_reaches_case_driver(tmp_path, monkeypatch, owner_setting, t
         ("", "[mms]\ndevice = true", "device"),
         ("", '[mms]\ndevice = "gpu"\nlaunch_mode = "per_owner"', "GPU runs require local"),
         ("", '[mms]\ndevice = "gpu"\nlaunch_mode = "scheduler"', "GPU runs require local"),
-        ("owners = 2", '[mms]\ndevice = "gpu"', "GPU runs require exactly one owner"),
+        ("", '[mms]\nampere_preconditioner = "lu"', "ampere_preconditioner"),
+        ("", "[mms]\nampere_rtol = 0.0", "ampere_rtol"),
         ("", "[mms]\nrank_rss_limit_bytes = 1024", "require launch_mode"),
         ("", "[mms]\nrun_timeout_seconds = 120", "require launch_mode"),
         ("owners = 2", '[mms]\nlaunch_mode = "scheduler"', "rank_command must"),
@@ -174,22 +220,29 @@ def test_owner_deck_rejects_conflicting_settings(tmp_path, owner_setting, tables
         main(["inspect", str(deck)])
 
 
-@pytest.mark.parametrize("settings, expected", [
-    ("", {}),
-    ("face_record_chunk = 65536", {"face_record_chunk": 65536}),
-    ('device = "cpu"', {}),
-    ('device = "gpu"', {"device": "gpu"}),
+@pytest.mark.parametrize("owner_setting, settings, visible, expected, selection", [
+    ("", "", False, {"face_record_chunk": 131072}, "auto, no visible JAX GPU"),
+    ("", "face_record_chunk = 65536", False, {"face_record_chunk": 65536}, "auto, no visible JAX GPU"),
+    ("", 'device = "cpu"', True, {"face_record_chunk": 131072}, "override"),
+    ("", 'device = "gpu"', False, {"face_record_chunk": 131072, "device": "gpu"}, "override"),
+    ("owners = 2", 'device = "gpu"', False, {"face_record_chunk": 131072, "device": "gpu"}, "override"),
+    ("", "", True, {"face_record_chunk": 131072, "device": "gpu"}, "auto, visible JAX GPU"),
+    ("owners = 2", "", True, {"face_record_chunk": 131072}, "auto, multiple owners"),
+    ("", 'launch_mode = "per_owner"', True, {"face_record_chunk": 131072}, "auto, ranked launch"),
 ])
-def test_deck_forwards_only_configured_run_settings(tmp_path, monkeypatch, settings, expected):
-    deck = write_deck(tmp_path, tables=f"[mms]\n{settings}")
+def test_deck_forwards_run_settings_and_device_selection(tmp_path, monkeypatch, owner_setting, settings,
+                                                        visible, expected, selection):
+    deck = write_deck(tmp_path, owner_setting, tables=f"[mms]\n{settings}")
     _, config = load_deck(deck)
-    publication = tmp_path / "case/owner_inputs/receipt.json"
+    publication = tmp_path / "case/case.nc"
     publication.parent.mkdir(parents=True)
     publication.touch()
     monkeypatch.setattr(nodal_deck, "_check_publication", lambda *_: None)
+    monkeypatch.setattr(nodal_deck, "gpu_visible", lambda: visible)
 
-    def run_mms(directory, options, *, stage_threads):
+    def run_mms(directory, options, *, stage_threads, build_options):
         assert {key: options[key] for key in ("face_record_chunk", "device") if key in options} == expected
+        assert options["device_selection"] == selection
         return {"steps": 1, "time": .001}
 
     monkeypatch.setattr(case, "run_mms", run_mms)
@@ -210,3 +263,31 @@ def test_owner_deck_rejects_retired_geometry_key(tmp_path, key, value):
     expected = rf"unknown \[geometry\] key\(s\): \['{key}'\]"
     with pytest.raises(SystemExit, match=expected):
         main(["inspect", str(deck)])
+
+
+@pytest.mark.parametrize("periods, groups", [(1, 1), (4, 2)])
+def test_build_rejects_deck_that_disagrees_with_device(tmp_path, monkeypatch, periods, groups):
+    deck = write_deck(tmp_path)
+    deck.write_text(deck.read_text().replace("field_periods = 4", f"field_periods = {periods}"))
+    write_grid(tmp_path / "grid.nc", nextcur=groups)
+    monkeypatch.setattr(case, "build_case", lambda *_: pytest.fail("build started"))
+    with pytest.raises(SystemExit, match="MAKEGRID file has nfp = 4 and"):
+        main(["build", str(deck)])
+
+
+def test_verify_only_without_a_case(tmp_path):
+    with pytest.raises(SystemExit, match="No published case at .*Run drbx build"):
+        main(["build", str(write_deck(tmp_path)), "--verify-only"])
+
+
+def test_deck_forwards_ampere_solve_settings(tmp_path, monkeypatch):
+    deck = write_deck(tmp_path, tables='[mms]\nampere_preconditioner = "plane"\nampere_rtol = 1e-12')
+    _, config = load_deck(deck)
+    publication = tmp_path / "case/owner_inputs/receipt.json"
+    publication.parent.mkdir(parents=True)
+    publication.touch()
+    monkeypatch.setattr(nodal_deck, "_check_publication", lambda *_: None)
+    seen = {}
+    monkeypatch.setattr(case, "run_mms", lambda _, options, **__: seen.update(options) or {"steps": 1, "time": .001})
+    nodal_deck.run(config, lambda _: None)
+    assert (seen["ampere_preconditioner"], seen["ampere_rtol"]) == ("plane", 1e-12)

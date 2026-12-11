@@ -1,9 +1,10 @@
 """base polygon and wall classification/repaired polygon and merged wall rows bundle numerics bound to explicit local inputs.
 
 """
-from ._case import REACH_CLASSES, REACH_OUTPUT_STEMS
+from ._classes import REACH_CLASSES, REACH_OUTPUT_STEMS
 import numpy as np
-import json
+from itertools import groupby
+from operator import itemgetter
 from scipy.spatial import ConvexHull
 
 
@@ -29,7 +30,6 @@ def bind(context, remainder):
     BITS = context.BITS
     FIELDS = context.FIELDS
     RAY_LIMIT = context.supplemental_ray_budget
-    PRIOR_LEDGERS = context.prior_ledgers
 
     NAMES=REACH_CLASSES
 
@@ -41,14 +41,13 @@ def bind(context, remainder):
 
 
     def supplemental_charged():
-     ledgers=[book(),*PRIOR_LEDGERS]
-     return sum(c['rays'] for ledger in ledgers for c in ledger['calls'] if c['label'].startswith(RAY_PREFIX))
+     return sum(c['rays'] for c in book()['calls'] if c['label'].startswith(RAY_PREFIX))
 
 
     class SupplementalCache:
      def __init__(self):
-      self.cache=Lookup();receipt=OUT/f'supplemental_tiny_gaps_N{N}.json'
-      self.rays=json.loads(receipt.read_text()).get('rays',[]) if receipt.exists() else [];self.known={}
+      self.cache=Lookup()
+      self.rays=[];self.known={}
      def observation(self,ref,k,parent,it):
       q,z,tau=self.cache.observation(ref,k);z=list(z)
       for side,sg in enumerate([-1,1]):
@@ -62,8 +61,6 @@ def bind(context, remainder):
         z[side]=dict(hit=bool(result['hit'][0]),wall=result['wall'][0],wall_length=result['wall_length'][0]);self.known[ky]=z[side]
         calls=[c for c in book()['calls'] if c['label']==label];charged=sum(c['rays'] for c in calls)
         self.rays.append(dict(plane=k,parent=parent,iteration=it,side=sg,seed=q.tolist(),delta=sg*HOP,key=ky,label=label,new_rays=charged))
-        # Durable even if later geometry validation fails. No synthetic observations.
-        dump(OUT/f'supplemental_tiny_gaps_N{N}.json',dict(complete=False,N=N,new_rays=sum(r['new_rays'] for r in self.rays),rays=self.rays,ray_limit=RAY_LIMIT,ledger_count=book()['new_rays']))
       tau=[abs((a['wall'][2]-q[2]+np.pi)%TAU-np.pi)/HOP if a['hit'] else 1. for a in z]
       return q,z,tau
 
@@ -263,36 +260,35 @@ def bind(context, remainder):
 
 
     def main():
-     rows=[];audit=json.loads((OUT/f'tiling_N{N}.json').read_text());remaining=audit['remaining']
-     receipt=OUT/f'supplemental_tiny_gaps_N{N}.json'
-     if not remaining and receipt.exists() and json.loads(receipt.read_text()).get('complete'):
-      log(f'N{N} no remaining tiny gaps; retain completed supplemental parent/ray receipt for downstream geometry');return
+     rows=[];audit=context.report(OUT/f'tiling_N{N}');remaining=audit['remaining']
      cache=SupplementalCache()
      assert all(not r['changed'] and 0<r['gap_area']<1e-10 for r in remaining),('Unqualified residual topology',remaining)
      assert len({(r['plane'],r['parent']) for r in remaining})==len(remaining)
      plans=[];checks=[]
-     for r in remaining:
-      k,parent=r['plane'],r['parent'];p=load(ROOT/f'base_polygon/checkpoints/midpoint_trace_vertices_{k}.npz');pieces=[]
-      for name in NAMES:
-       z=load(OUT/f'arrays/{REACH_OUTPUT_STEMS[name][1]}_N{N}_{k}.npz');pieces.append({f:v[z['parent']==parent] for f,v in z.items()})
-      if legacy_eligible(p,parent,pieces):appended,row=legacy_corner(p,parent,pieces[0],k,cache)
-      else:appended,row=general_closure(p,parent,pieces,k)
-      row['new_rays']=sum(r['new_rays'] for r in cache.rays if r['plane']==k and r['parent']==parent)
-      checks.append(dict(plane=k,parent=parent,**validate_parent(p,parent,pieces,appended)));plans.append((k,parent,appended));rows.append(row)
+     for plane, parents in groupby(remaining, key=itemgetter('plane')):
+      with context.plane_archive('tiny_gaps',plane):
+       for r in parents:
+        k,parent=r['plane'],r['parent'];p=load(ROOT/f'base_polygon/plane_data/midpoint_trace_vertices_{k}');pieces=[]
+        for name in NAMES:
+         z=load(OUT/f'arrays/{REACH_OUTPUT_STEMS[name][1]}_N{N}_{k}');pieces.append({f:v[z['parent']==parent] for f,v in z.items()})
+        if legacy_eligible(p,parent,pieces):appended,row=legacy_corner(p,parent,pieces[0],k,cache)
+        else:appended,row=general_closure(p,parent,pieces,k)
+        row['new_rays']=sum(r['new_rays'] for r in cache.rays if r['plane']==k and r['parent']==parent)
+        checks.append(dict(plane=k,parent=parent,**validate_parent(p,parent,pieces,appended)));plans.append((k,parent,appended));rows.append(row)
      # Validate every plan before changing any class file. All both_planes_reached files stay exact.
      for k in dict.fromkeys(k for k,parent,appended in plans):
       for c in [1,2,3]:
        additions=[z for kk,parent,aa in plans if kk==k for cc,z in aa if cc==c]
        if not additions:continue
-       path=OUT/f'arrays/{REACH_OUTPUT_STEMS[NAMES[c]][1]}_N{N}_{k}.npz';old=load(path);z={f:np.concatenate([v,np.array([a[f] for a in additions])]) for f,v in old.items()}
+       path=OUT/f'arrays/{REACH_OUTPUT_STEMS[NAMES[c]][1]}_N{N}_{k}';old=load(path);z={f:np.concatenate([v,np.array([a[f] for a in additions])]) for f,v in old.items()}
        assert all(z[f].dtype==v.dtype and np.array_equal(z[f][:len(v)],v,equal_nan=True) for f,v in old.items())
        save(path,**z)
      new_rays=sum(r['new_rays'] for r in cache.rays)
      legacy=(N==32 and [(r['plane'],r['parent']) for r in rows]==[(1,2775),(5,2599)] and all('cls' in r for r in rows) and new_rays==0)
      result=dict(complete=True,N=N,parents=rows,new_rays=new_rays,reason=LEGACY_REASON if legacy else 'Qualified sub-1e-10 source remainders appended using frozen G/all-piece geometry and deterministic adjacent-class one-sided extension. Legacy one-F/B-corner brackets are cache-observed; missing observations use the charged ledger, at most2000 new rays per N.')
      if not legacy:result.update(tiling_checks=checks,rays=cache.rays,ray_limit=RAY_LIMIT,supplemental_ledger_charges=supplemental_charged(),N64_difference='None: same large-N paths and BISECT10; NP and HOP follow N.')
-     dump(OUT/f'supplemental_tiny_gaps_N{N}.json',result)
-     log(f'N{N} {len(rows)} qualified tiny gaps closed; every saved piece/G bitwise, supplemental new rays{new_rays}/{RAY_LIMIT}')
+     dump(OUT/f'supplemental_tiny_gaps_N{N}',result)
+     log(f'N{N} {len(rows)} qualified tiny gaps closed; existing class pieces preserved, supplemental new rays{new_rays}/{RAY_LIMIT}')
 
 
     return {'supplemental_charged': supplemental_charged, 'SupplementalCache': SupplementalCache, 'legacy_eligible': legacy_eligible, 'legacy_corner': legacy_corner, 'signed_area': signed_area, 'halfplane': halfplane, 'subtract': subtract, 'parent_local': parent_local, 'local_remainders': local_remainders, 'segment_distance': segment_distance, 'touches': touches, 'inpoly': inpoly, 'closest_bary': closest_bary, 'side_value': side_value, 'component_polygons': component_polygons, 'general_closure': general_closure, 'validate_parent': validate_parent, 'main': main}

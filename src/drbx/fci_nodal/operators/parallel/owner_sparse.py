@@ -12,16 +12,18 @@ from jax.experimental.sparse import BCSR
 from jax.scipy.linalg import lu_solve
 
 def _expand(x,send,delta,mesh):
+ # send is the (1,len(delta),width) shard block, sliced only per offset: with no halo it is
+ # zero-size, and on jax 0.11.2 a shard_map body that reduces a zero-size operand segfaults.
  chunks=[x]
  for k,d in enumerate(delta):
-  v=x[send[k]]
+  v=x[send[0,k]]
   chunks.append(jax.lax.ppermute(v,'records',[(p,(p+d)%mesh.size) for p in range(mesh.size)]))
  return jnp.concatenate(chunks,axis=0)
 
 @lru_cache(None)
 def csr_kernel(mesh,rows,cols,delta,width,transpose):
  def product(data,index,ptr,send,valid,order,inverse,x):
-  data,index,ptr,send,valid,order,inverse=data[0],index[0],ptr[0],send[0],valid[0],order[0],inverse[0]
+  data,index,ptr,order,inverse=data[0],index[0],ptr[0],order[0],inverse[0]
   if not transpose:
    xx=_expand(x,send,delta,mesh)[order]
    return BCSR((data,index,ptr),shape=(rows,cols+len(delta)*width),indices_sorted=True,unique_indices=True)@xx
@@ -31,7 +33,7 @@ def csr_kernel(mesh,rows,cols,delta,width,transpose):
   for k,d in enumerate(delta):
    ghost=ext[cols+k*width:cols+(k+1)*width]
    recv=jax.lax.ppermute(ghost,'records',[(p,(p-d)%mesh.size) for p in range(mesh.size)])
-   y=y.at[send[k]].add(recv*valid[k,:,None])
+   y=y.at[send[0,k]].add(recv*valid[0,k,:,None])
   return y
  return jax.jit(jax.shard_map(product,mesh=mesh,in_specs=(P('records'),)*8,out_specs=P('records'),check_vma=False))
 

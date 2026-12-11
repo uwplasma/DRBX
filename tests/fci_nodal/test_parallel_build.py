@@ -11,24 +11,14 @@ from drbx.fci_nodal.evaluators.exact_plane_metric import ExactPlaneMetricEvaluat
 from drbx.fci_nodal.evaluators.jax_metric_evaluator import JaxMetricEvaluator
 from drbx.fci_nodal.evaluators.spline_scalar_potential import SplineScalarPotentialEvaluator
 from drbx.fci_nodal.operator_build.parallel import ParallelBuildOptions
-from drbx.fci_nodal.operator_build.parallel.face_operators import csr_rows
-from drbx.fci_nodal.operator_build.parallel.build_by_owner import Evaluator
+from drbx.fci_nodal.evaluators.magnetic_field import Evaluator
 from drbx.fci_nodal.operators.parallel.geometry_io import Layout
-from drbx.fci_nodal.operator_build.parallel.indexed_partials import Indexed, Tree
-from drbx.fci_nodal.operator_build.parallel.pair_cubature import moments, reduce_pair
+from drbx.fci_nodal.operator_build.parallel.jump_records import select
 from drbx.fci_nodal.operator_build.parallel.weights import WallExpandedBlockFit
 from drbx.fci_nodal.operators.parallel.weights import FitTable
 
 
-def options_for(data, out):
-    return ParallelBuildOptions(
-        geometry=data/'geometry.npz',
-        metric_cache=data/'metric_cache.npz', field_table=data/'eta_table.npz',
-        out=out,
-    )
-
-
-def write_torus_cache(options):
+def torus_metric(options):
     u = np.linspace(0., 1., 4)
     theta = np.arange(8) * (2*np.pi/8)
     eta = np.arange(4) * (2*np.pi/(4*options.field_periods))
@@ -46,11 +36,11 @@ def write_torus_cache(options):
         np.zeros((9, 90, 9)), G=1., R_lo=.5, h_R=.5, Z_lo=-1., h_Z=.5, nfp=options.field_periods,
     )
     exact = ExactPlaneMetricEvaluator(metric, spline)
-    np.savez(options.metric_cache, **exact.to_cache_payload(prefix='metric_evaluator_'))
+    return exact
 
 
 def test_options_and_filter_table(tmp_path):
-    opts = options_for(tmp_path, tmp_path/'runtime')
+    opts = ParallelBuildOptions()
     assert (opts.resolution, opts.eta_planes, opts.symmetry, opts.field_periods) == (16, 16, 'nfp', 4)
     assert opts.symmetry_period_planes == 4
     assert replace(opts, symmetry='none').symmetry_period_planes == opts.eta_planes
@@ -63,17 +53,13 @@ def test_options_and_filter_table(tmp_path):
         with pytest.raises(ValueError, match=message):
             _ = replace(opts, **change).symmetry_period_planes
 
-    write_torus_cache(opts)
+    metric = torus_metric(opts)
     spec = EtaFilterSpec()
     u = np.linspace(0., 1., 5)
     flux = np.zeros((len(u), 8, spec.n_coefficients, 3))
     flux[..., 0, 2] = np.maximum(u, 1e-6)[:, None]
-    EtaFilterTable(flux, spec, u_max=1.).save(opts.field_table)
-    Evaluator(replace(opts, filter_spec=spec))
-    with pytest.raises(ValueError, match='Saved field table spec differs from options'):
-        Evaluator(replace(opts, filter_spec=replace(spec, max_harmonic_per_period=1)))
-    with pytest.raises(ValueError, match='Saved field table nfp differs'):
-        Evaluator(replace(opts, field_periods=2))
+    evaluator = Evaluator.from_objects(metric, EtaFilterTable(flux, spec, u_max=1.))
+    assert evaluator.filter_spec == spec
 
 
 def replicated_table(opts):
@@ -96,7 +82,7 @@ def replicated_table(opts):
 
 
 def test_owner_fit_reproduces_cubic(tmp_path):
-    opts = replace(options_for(tmp_path, tmp_path/'runtime'), resolution=8, eta_planes=4, field_periods=2)
+    opts = replace(ParallelBuildOptions(), resolution=8, eta_planes=4, field_periods=2)
     fits, xy = replicated_table(opts)
     owners = np.array([0, 14, 32, fits.P+5, 3*fits.P+25])
     feet = xy[owners % fits.P] + np.array([[.02, -.04], [-.03, .01], [-.05, .02],
@@ -111,13 +97,34 @@ def test_owner_fit_reproduces_cubic(tmp_path):
             np.testing.assert_allclose(rows@nodal, expected, rtol=0., atol=128*np.finfo(float).eps)
 
 
+def test_cubature_coordinates_preserve_reference_bits_before_elimination():
+    import jax
+    from drbx.fci_nodal.operator_build.parallel.jump_records import _cartesian_on_shards
+
+    # Sub-ulp angular changes at a core splice can change the null vector sign
+    # and the surviving physical sites, even with exact quadratic moments.
+    radius = np.array([.029516083995577747,.029361680626665054,.02772480084851307,
+                       .02803716073761333,.02533519654052632,.026017721011263])
+    angle = np.array([5.8867117998799205,5.886691951328835,5.942462950670148,
+                      6.005855022006715,6.020385953574299,6.0978134039209175])
+    rows = np.stack((radius,angle,np.arange(1.,7.)),axis=-1)
+    xy,w = _cartesian_on_shards(rows,None,jax.local_devices()[0])
+    np.testing.assert_array_equal(xy,np.column_stack((radius*np.cos(angle),radius*np.sin(angle))))
+    np.testing.assert_array_equal(w,rows[:,2])
+
+
 def test_pair_cubature_preserves_quadratic_moments():
     xy = np.array([(x, y) for x in (-.5, 0., .5) for y in (-.25, 0., .25)])
     weights = np.arange(1, len(xy)+1, dtype=float)/64
     x, y = xy.T
     expected_basis = np.vstack([np.ones(len(xy)), y, x, y*y, x*y, x*x])
-    np.testing.assert_array_equal(moments(xy, 2), expected_basis)
-    selected, reduced, _ = reduce_pair(xy, weights, 2)
+    faces = np.zeros((len(xy), 11))
+    faces[:, 2] = np.linalg.norm(xy, axis=1)
+    faces[:, 3] = np.arctan2(y, x)
+    faces[:, 10] = weights
+    selected, reduced, pairs = select(faces, np.zeros((len(xy), 4), np.int64),
+                                      np.arange(len(xy)), 2)
+    assert pairs == 1
     assert 0 < len(selected) <= len(expected_basis)
     assert len(np.unique(selected)) == len(selected)
     assert np.all((selected >= 0) & (selected < len(xy)))
@@ -126,49 +133,58 @@ def test_pair_cubature_preserves_quadratic_moments():
                                rtol=0., atol=64*np.finfo(float).eps)
 
 
-def test_carry_tree_matches_ordered_sum_across_windows():
-    leaves = [
-        Indexed([i % 4, i % 4 + 2], [i % 3, i % 3 + 3],
-                sparse.csr_matrix([[.1*(i+1), -.2], [0., .07*(i+1)]]))
-        if i != 3 else None
-        for i in range(7)
-    ]
-    size = 7
-    masses = [Indexed(leaf.rows, None, np.array([.15*(i+1), .06*(i+1)]))
-              if leaf is not None else None for i, leaf in enumerate(leaves)]
-    expected_matrix = np.zeros((size, size))
-    expected_mass = np.zeros(size)
-    for leaf, mass in zip(leaves, masses):
-        if leaf is not None:
-            expected_matrix[np.ix_(leaf.rows, leaf.cols)] += leaf.value.toarray()
-            expected_mass[mass.rows] += mass.value
+@pytest.mark.parametrize("face_period", [1, 3])
+def test_projected_face_rows_preserve_periodic_operators_and_mass(face_period):
+    from types import SimpleNamespace
 
-    def reduce_windows(window):
-        rows = []
-        mass = np.zeros(size)
-        for lo in range(0, size, window):
-            hi = min(lo+window, size)
-            tree = Tree()
-            mass_tree = Tree()
-            for leaf, sub_mass in zip(leaves, masses):
-                tree.push(leaf.subset(lo, hi) if leaf is not None else None)
-                mass_tree.push(sub_mass.subset(lo, hi) if sub_mass is not None else None)
-            rows.append(csr_rows(tree.total(), lo, hi, size))
-            result = mass_tree.total()
-            mass[result.rows] = result.value
-        return sparse.vstack(rows).toarray(), mass
+    from drbx.fci_nodal.build_mesh import build_mesh
+    from drbx.fci_nodal.case.budget import BuildBudget
+    from drbx.fci_nodal.operator_build.parallel.face_projection import face_matrices
 
-    full_matrix, full_mass = reduce_windows(size)
-    np.testing.assert_allclose(full_matrix, expected_matrix, rtol=0., atol=16*np.finfo(float).eps)
-    np.testing.assert_allclose(full_mass, expected_mass, rtol=0., atol=16*np.finfo(float).eps)
-    for window in (1, 2, 3):
-        matrix, mass = reduce_windows(window)
-        np.testing.assert_array_equal(matrix, full_matrix)
-        np.testing.assert_array_equal(mass, full_mass)
+    planes, width = 3, 4
+    layout = SimpleNamespace(P=width, N=2, period_nodes=width,
+                             eta_planes=planes, nodes=planes*width)
+    ids = np.arange(width)
+    table = SimpleNamespace(layout=layout, P=width, N=layout.N, width=2,
+                            ncol=np.full(width,2), center=np.zeros((width,2)),
+                            ids=np.column_stack((ids, (ids+1)%width)), index=ids,
+                            C=np.zeros((width,9,1)))
+    table.C[:,0,0] = .25
+    faces = []
+    for plane in range(planes):
+        part = np.zeros((width,11))
+        part[:,0] = plane*width+ids
+        part[:,1] = (plane+1)%planes*width+(ids+1)%width
+        part[:,5],part[:,7] = .1*ids, .15*(ids+1)
+        part[:,9],part[:,10] = 1.+ids, .4*ids+.1
+        faces.append(part)
+    faces = np.vstack(faces)
+    geom = SimpleNamespace(face_period_planes=face_period, take=lambda name, at: faces[at])
+    routes = [np.arange(p*width,(p+1)*width) for p in range(planes)]
+    with build_mesh(1):
+        owners, h = face_matrices(geom,layout,table,routes,[0,1,3],BuildBudget(32<<20),0)
+    interpolants = []
+    for side,pos in enumerate((5,7)):
+        keys = faces[:,side].astype(np.int64)
+        phi = table.C[keys%width,0,0] * faces[:,pos]*layout.N
+        cols = keys[:,None]//width*width + table.ids[keys%width]
+        rows = np.zeros((len(faces), layout.nodes))
+        np.put_along_axis(rows, cols,np.column_stack((1.-phi,phi)),axis=1)
+        interpolants.append(rows)
+    left,right = interpolants
+    average = (left+right)*.5
+    gradient = (right-left)/faces[:,9,None]
+    measure = faces[:,9]*faces[:,10]
+    for i, expected in enumerate((average.T @ (measure[:,None]*gradient),
+                                  gradient.T @ (measure[:,None]*gradient))):
+        matrix = sparse.vstack([m for owner in owners for _,_,m in owner[i].windows()])
+        assert matrix.has_sorted_indices
+        np.testing.assert_allclose(matrix.toarray(),expected,atol=2e-15)
+    np.testing.assert_allclose(np.concatenate(h.chunks),average.T@measure,atol=2e-15)
 
 
 def test_none_fit_bank_equals_unfolded_nfp(tmp_path):
-    opts = replace(options_for(tmp_path, tmp_path/'runtime'), resolution=8, eta_planes=6, field_periods=3)
+    opts = replace(ParallelBuildOptions(), resolution=8, eta_planes=6, field_periods=3)
     folded, _ = replicated_table(opts)
     full, _ = replicated_table(replace(opts, symmetry='none'))
     small, large = folded.bank(), full.bank()
@@ -193,3 +209,76 @@ def test_none_fit_bank_equals_unfolded_nfp(tmp_path):
         actual = getattr(full, name)[large['index'][index]]
         assert actual.dtype == expected.dtype and actual.shape == expected.shape, name
         assert actual.tobytes() == expected.tobytes(), name
+
+def test_q_router_budgets_the_full_canonical_index_before_allocating():
+    from types import SimpleNamespace
+    from drbx.fci_nodal.operator_build.parallel.memory import build_parallel
+
+    geometry = SimpleNamespace(shape=lambda _: (1_000_000, 11), wall=np.empty((0, 10)))
+    with pytest.raises(MemoryError, match="Face routing"):
+        build_parallel(ParallelBuildOptions(resolution=16, eta_planes=16),
+                       geometry, None, (0, 16), memory_budget_bytes=4 << 20)
+
+
+@pytest.mark.parametrize("fallback", [False, True])
+def test_wall_build_routes_saved_cubic_values_and_can_release_them(monkeypatch, fallback):
+    from types import SimpleNamespace
+    import jax
+    import jax.numpy as jnp
+    from drbx.fci_nodal.operator_build.parallel import memory
+
+    layout = SimpleNamespace(P=2, nodes=4)
+    rows = np.zeros((4, 10))
+    rows[:, 0] = [2, 0, 3, 1]
+    rows[:, 4] = [.12, .25, .34, .49]
+    rows[:, 6:9] = 1.
+    planes = rows[:, 0].astype(int) // layout.P
+    geometry = SimpleNamespace(take=lambda name, ids: jnp.asarray(rows[ids]))
+    table = SimpleNamespace(width=2)
+    device = jax.local_devices()[0]
+    seen = []
+    evaluations = []
+
+    def evaluate(table, owners, feet):
+        evaluations.append(np.asarray(feet))
+        coeff = jnp.column_stack((jnp.zeros(len(feet)), feet[:, 0]))
+        return coeff, np.tile([0, 1], (len(feet), 1)), np.ones((len(feet), 2), bool)
+
+    def factor(table, layout, plane, walls, area, h0, budget, retained, *, count, values):
+        seen.append((plane, values is not None))
+        if fallback and plane == 1 and values is not None:
+            raise MemoryError("fixture constrained the second solve")
+        if values is None:
+            values = evaluate(table, walls[:, 0], walls[:, 4:6])[0]
+        np.testing.assert_array_equal(values[:, 0], np.zeros(count))
+        np.testing.assert_array_equal(values[:, 1], rows[planes == plane, 4])
+        return jax.device_put(h0, device), None, None
+
+    monkeypatch.setattr(memory, "evaluate_rows", evaluate)
+    monkeypatch.setattr(memory, "wall_area", lambda ev, layout, rows: jnp.ones(len(rows)))
+    monkeypatch.setattr(memory, "wall_factor", factor)
+    budget = SimpleNamespace(limit=1 << 24, remaining=lambda stage: 1 << 24,
+                             require=lambda size, stage, retained: None)
+    result = memory._walls(geometry, table, layout, None, 0, 2, planes, jnp.ones(4), budget, 0)
+    np.testing.assert_array_equal(result["wall_ids"], np.arange(4))
+    assert seen == [(0, True), (1, True)] + ([(1, False)] if fallback else [])
+    assert len(evaluations) == (2 if fallback else 1)
+
+
+def test_quadrature_budget_keeps_interleaved_pairs_together():
+    from types import SimpleNamespace
+    from drbx.fci_nodal.operator_build.parallel.memory import _pair_batches
+
+    pairs = np.tile(np.arange(10), 5)
+    faces = np.zeros((len(pairs), 11))
+    faces[:, 0] = pairs
+    geometry = {"faces": faces, "face_splice_provenance": np.zeros(len(pairs), np.uint8)}
+    reader = SimpleNamespace(take=lambda name, ids: geometry[name][ids])
+    budget = SimpleNamespace(limit=8192, remaining=lambda stage:8192,
+                             require=lambda size, stage, retained: None)
+    batches = list(_pair_batches(reader, SimpleNamespace(N=16), np.arange(len(faces)), budget, 0))
+    assert len(batches) > 1
+    np.testing.assert_array_equal(np.sort(np.concatenate(batches)), np.arange(len(faces)))
+    for pair in np.unique(pairs):
+        group, = [batch for batch in batches if pair in pairs[batch]]
+        np.testing.assert_array_equal(group[pairs[group] == pair], np.flatnonzero(pairs == pair))

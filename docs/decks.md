@@ -27,7 +27,7 @@ print(out["results"], out["paths"])
 
 ## Example decks
 
-Most example decks run in under a minute. Reduced-model decks use `drbx run` and write to the deck's `[output] directory`. The test suite exercises those decks. The nodal example uses `drbx build` with separate device inputs before `drbx run`.
+Most example decks run in under a minute. Reduced-model decks use `drbx run` and write to the deck's `[output] directory`. The test suite exercises those decks. The nodal examples use `drbx build` with separate device inputs before `drbx run`.
 
 | Deck | Case | Time | What you get |
 | --- | --- | --- | --- |
@@ -41,8 +41,9 @@ Most example decks run in under a minute. Reduced-model decks use `drbx run` and
 | [`detachment_sd1d.toml`](../examples/inputs/detachment_sd1d.toml) | SD1D detachment, density scan | 30 s | target temperature 15.5 eV at 2e19 m^-3, 7.2 eV at 3e19 m^-3 |
 | [`fci_differentiable.toml`](../examples/inputs/fci_differentiable.toml) | Autodiff versus finite difference through an FCI rollout | 12 s | gradient and finite difference agree to about 1e-10 |
 | [`restartable_diffusion.toml`](../examples/inputs/restartable_diffusion.toml) | Restart (BOUT-style deck) | 5 s | summary, arrays and a restart file; `--restart-in` continues it |
-| [`fci_nodal_mms.toml`](../examples/inputs/fci_nodal_mms.toml) | N16 HSX manufactured solution | Separate case build | Receipts, final nodal state and optional static RHS |
-| [`fci_nodal_blob.toml`](../examples/inputs/fci_nodal_blob.toml) | N16 HSX seeded density filament | Separate case build | Receipts, final nodal state, particle content per step |
+| [`fci_nodal_mms.toml`](../examples/inputs/fci_nodal_mms.toml) | N16 HSX manufactured solution | Separate case build | `case.nc`, final nodal state and optional static RHS |
+| [`fci_nodal_blob.toml`](../examples/inputs/fci_nodal_blob.toml) | N16 HSX seeded density filament | Separate case build | Final nodal state, particle content per step |
+| [`fci_nodal_movie_case.toml`](../examples/inputs/fci_nodal_movie_case.toml) | N32 HSX density-blob movie | Separate case build and GPU rollout | Case and wall data for the movie data generator |
 
 The Hasegawa-Wakatani deck in full:
 
@@ -381,29 +382,33 @@ Two-field shifted-torus rollout: reverse-mode gradient in the initial amplitude 
 
 `[model] backend = "fci_nodal"`
 
-Build a receipt-bound case and run a manufactured solution or a seeded blob from the publication.
+Build one NetCDF case and run the selected manufactured solution or a seeded blob.
 The examples are `examples/inputs/fci_nodal_mms.toml` and `examples/inputs/fci_nodal_blob.toml`. See [FCI nodal manufactured solutions](fci_nodal.md).
 
 | Key | Type | Default | Meaning |
 | --- | --- | --- | --- |
-| `fci_nodal.case_dir` | `Path` | `required` | Build products, receipts and MMS artifacts. |
+| `fci_nodal.case_dir` | `Path` | `required` | Directory for case.nc, tracing checkpoints and MMS run outputs. |
 | `fci_nodal.resolution` | `int` | `required` | Nodal resolution and total number of eta planes. |
 | `fci_nodal.symmetry` | `str` | `required` | `nfp` replicates the source period. `none` builds the full turn. |
 | `fci_nodal.field_periods` | `int` | `required` | Number of physical field periods, shared by the filter and map. |
 | `fci_nodal.initial_state` | `Path | None` | `None` | A supplied path is refused with a missing physical-state loader and layout validation error. |
 | `fci_nodal.owners` | `int` | `1` | Number of owner slabs for the build and MMS. Each slab requires at least four eta planes. |
-| `fci_nodal.threads` | `int` | `2` | Positive library thread limit per process for build and MMS stages other than polygon and geometry, which use one thread. |
+| `fci_nodal.threads` | `int` | `2` | Positive numerical library thread limit per process. |
+| `fci_nodal.memory_budget_bytes` | `int | None` | `None` | Total build memory budget in bytes. With the default, the build uses 80% of the available host or job allocation. |
+| `fci_nodal.build_devices` | `int` | `1` | Number of local CPU devices in the build mesh. Independent of MMS owner count. |
 | `geometry.makegrid_path` | `Path` | `required` | MAKEGRID magnetic field archive. |
 | `geometry.vessel_path` | `Path` | `required` | Material vessel data. |
 | `geometry.makegrid_currents` | `tuple[float, ...]` | `required` | Currents in the archive's coil-group order. |
 | `geometry.rings` | `int` | `required` | Number of rings in the polygon band. |
-| `geometry.resolution` | `tuple[int, int, int]` | `required` | Dense metric output grid. |
-| `geometry.workers` | `int` | `1` | Local geometry build workers. |
+| `geometry.resolution` | `tuple[int, int, int]` | `required` | Cell-centre grid for the reference magnetic field normalization. |
+| `geometry.polygon_trace_substeps` | `int` | `16` | Positive number of RK4 substeps per full plane hop for dense polygon rays. |
+| `geometry.polygon_trace_batch_size` | `int | None` | `None` | Optional positive cap on rays per build device in a dense polygon trace batch. Omit for automatic sizing up to 64 rays per device. |
+| `geometry.base_fit` | `tuple[int, int, int, int]` | `[64, 17, 15, 15]` | Fourier-Zernike fitting grid points per axis, radial degree, poloidal modes and toroidal modes. |
+| `geometry.spline_fit` | `tuple[float, int]` | `[0.01, 90]` | Spline cell width in metres and cells per field period (an even count of at least 12). |
 | `field_filter.max_harmonic_per_period` | `int` | `required` | Retained field-table harmonic cutoff. |
 | `field_filter.samples_per_period` | `int` | `required` | Samples of each column per field period. |
 | `field_filter.table_grid` | `tuple[int, int, float]` | `required` | Radial samples, poloidal samples and maximum logical radius. |
 | `field_filter.filter_map` | `bool` | `False` | Also low-pass the solved map in eta for filtered verification geometry. |
-| `parallel.workers` | `int` | `1` | Local workers for indexed parallel construction. |
 | `mms.field_profile` | `str` | `'wall_flat_temperature'` | Manufactured field profile `wall_flat_temperature` or `prescribed_wall_heat_flux`. |
 | `mms.wall_law` | `str` | `'floating_wall'` | Wall law `conducting_wall` or `floating_wall`. |
 | `mms.max_steps` | `int | None` | `None` | Positive step cap. With the cap omitted, advance to the native final milestone. |
@@ -418,10 +423,12 @@ The examples are `examples/inputs/fci_nodal_mms.toml` and `examples/inputs/fci_n
 | `mms.segment_wall_seconds` | `float | None` | `None` | Wall-time budget for one local single-owner invocation, with time reserved for another step. |
 | `mms.segment_steps` | `int | None` | `None` | Accepted-step budget for one local single-owner invocation. |
 | `mms.checkpoint_interval_seconds` | `float | None` | `None` | Checkpoint interval for local single-owner runs. The effective default is 600 seconds. |
-| `mms.face_record_chunk` | `int | None` | `None` | Positive number of face records per scan step in the manufactured advance. When omitted, use the value stored in the built operators. |
-| `mms.device` | `str` | `'cpu'` | Advance on CPU or select `gpu` for the first visible GPU, with local launch and one owner. Supply a GPU-enabled JAX installation. |
-| `physics.tau` | `float` | `1.0` | Ion to electron temperature ratio. |
-| `physics.mu` | `float` | `1836.0` | Ion to electron mass ratio. |
+| `mms.face_record_chunk` | `int | None` | `131072` | Positive number of face records per scan step in the manufactured advance. On CPU at resolution 32 this RHS takes 35 % less time than with the value stored in the built operators (16384); GPU time does not change. |
+| `mms.device` | `str` | `'auto'` | `auto` advances on the first GPU that JAX finds with local launch and one owner, and on CPU otherwise. Set `cpu` or `gpu` to choose. Explicit `gpu` requires local launch, a GPU-enabled JAX installation and one visible GPU per owner. |
+| `mms.ampere_rtol` | `float` | `2e-13` | Relative residual of the Ampère solve. |
+| `mms.ampere_preconditioner` | `str` | `'shifted'` | `shifted` applies the plane factors of the shifted Ampère operator at unit density (built once per run; 9-10 iterations at resolutions 16-48); `plane` applies those of the Laplacian (33-37 iterations at beta_hat = 1 and 119-141 at the manufactured 19.29). |
+| `physics.tau` | `float` | `1.0` | Ion to electron temperature ratio. Recorded in the case at build time. |
+| `physics.mu` | `float` | `1836.0` | Ion to electron mass ratio. Recorded in the case at build time. |
 | `physics.rho_star` | `float` | `0.00045` | Normalized sound gyroradius. |
 | `physics.beta_hat` | `float` | `19.29` | Normalized plasma beta in Ampère's law. |
 | `physics.nu` | `float` | `0.0027` | Normalized parallel resistivity. |
@@ -452,4 +459,3 @@ environment must be available on every host. See the
 | `rhs`, `rhs_manufactured` | Optional static RHS arrays in `static_rhs.npz`. |
 
 `results` keys: `time`, `steps`, `dt`, `positivity_bound`, `field_profile` in `result.json`.
-A physical run writes `time`, `steps`, `dt`, `positivity_bound`, `step_seconds`, `particles` and `solves`.
