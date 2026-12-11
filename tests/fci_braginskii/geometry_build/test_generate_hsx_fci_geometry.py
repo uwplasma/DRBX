@@ -40,8 +40,7 @@ def test_producer_orchestration_and_resumable_status(monkeypatch, tmp_path: Path
     )
     evaluator = object()
     monkeypatch.setattr(producer, "_artifact_api", lambda: (object, object, lambda *_a, **_k: None, lambda *_a, **_k: None))
-    monkeypatch.setattr(producer, "_call_builder", lambda _config: (geometry, np.zeros(shape + (3,)), 4, None, evaluator, None))
-    monkeypatch.setattr(producer, "_continuous_field_callback", lambda *_a: object())
+    monkeypatch.setattr(producer, "_continuous_field_callback", lambda *_a, **_k: object())
     sentinel_atlas = object()
     sentinel_host = object()
     sentinel_boundary = object()
@@ -86,7 +85,7 @@ def test_producer_orchestration_and_resumable_status(monkeypatch, tmp_path: Path
         include_curvature_edge_one_form=True,
         output=output,
     )
-    monkeypatch.setattr(producer, "_call_builder", lambda _config: (geometry, np.zeros(shape + (3,)), 4, None, evaluator, None))
+    monkeypatch.setattr(producer, "_call_builder", lambda _config, **_kwargs: (geometry, np.zeros(shape + (3,)), 4, None, evaluator, None))
     # Use the real canonical construction shape while replacing expensive work.
     result = producer.build_hsx_simulation_geometry(config)
     assert isinstance(result, FakeArtifact)
