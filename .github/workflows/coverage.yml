@@ -120,7 +120,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: uwplasma/ESSOS
-          ref: 083f7cacc513810c312d56a220468cb05231a106
+          ref: v0.25.0
           path: external/ESSOS
           sparse-checkout: |
             examples/input_files/wout_LandremanPaul2021_QA_reactorScale_lowres.nc
@@ -129,7 +129,7 @@ jobs:
           persist-credentials: false
       - name: Importer tests with ESSOS and VMEX installed
         # essos_import.py and vmex_import.py need the optional packages and the
-        # 3 MB Landreman-Paul QA wout.  Installing them after the runs above keeps
+        # 0.5 MB Landreman-Paul QA wout.  Installing them after the runs above keeps
         # every other test on the package-free path; --cov-append adds these to
         # the same report.
         env:
