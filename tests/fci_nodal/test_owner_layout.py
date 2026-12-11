@@ -90,6 +90,44 @@ def test_owner_perpendicular_setup_matches_full_layout():
         assert (sbp.tau,sbp.tau_w,sbp.rings_per_block)==(full.tau,full.tau_w,2)
 
 
+def test_owner_ampere_factors_use_the_owned_laplacian_mass(monkeypatch):
+    from drbx.fci_nodal.operators.nodal.nodal_plan import NodalMetric
+    from drbx.fci_nodal.operators.perp import sbp_owner as sbp
+
+    layout = build_zernike_core_ring_layout(16)
+    slabs = SlabLayout(layout.n_eta, 3)
+    owner = 2
+    count = slabs.counts[owner]
+    width = layout.P
+    window = slabs.plane_ids(owner, sbp.PLAN_HALO)
+    jac = np.broadcast_to(1. + window[:, None] / 16, (len(window), width))
+    owned = jac[sbp.PLAN_HALO:sbp.PLAN_HALO + count]
+    zeros = np.zeros((count, width, 3))
+    nodal = NodalMetric(zeros, 2. * owned, np.ones_like(owned), zeros)
+    laplacian = LaplacianMetric(np.eye(3) * jac[..., None, None], jac)
+    data = sbp.OwnerSBPSlice(nodal, laplacian, np.ones_like(jac), 1., 1., np.zeros_like(owned), 2)
+
+    def blocks(*args, **kwargs):
+        for k in range(count):
+            yield k, k + 1, sparse.eye(width, format="csr") * 2.
+
+    monkeypatch.setattr(sbp, "iter_inplane_blocks", blocks)
+    baseline = sbp.build_owner_plan(layout, slabs, owner, data)
+    shift = 1836.
+    shifted = sbp.build_owner_plan(layout, slabs, owner, data, shift=shift)
+    assert baseline.shifted is None
+    assert shifted.shifted.meta.E == slabs.capacity
+    for a, b in zip(jax.tree.leaves(baseline.factors), jax.tree.leaves(shifted.factors), strict=True):
+        np.testing.assert_array_equal(a, b)
+
+    with enable_x64():
+        rhs = jnp.ones(slabs.capacity * width)
+        solved = sbp.apply_core_schur_preconditioner(shifted.shifted, rhs)
+    mass = shifted.laplacian.Hp[sbp.PLAN_HALO:sbp.PLAN_HALO + count] * layout.deta
+    np.testing.assert_allclose(np.asarray(solved).reshape(-1, width)[:count],
+                               1. / (2. + shift * mass), rtol=3e-14, atol=0.)
+
+
 def test_cross_owner_limiter_correction():
     mesh = cpu_mesh(2)
     ids = {0:np.array([0,1],np.int32),1:np.array([2,3],np.int32)}
@@ -185,3 +223,34 @@ def test_sharded_wall_energy_matches_the_periodic_neumann_action():
         result = sparse.vstack([block for _, _, block in rows.windows()])
     v = rng.standard_normal(e * p)
     np.testing.assert_allclose(result @ v, reference @ v, rtol=2e-13, atol=2e-11)
+
+
+def test_shift_blocks_streams_one_plane_blocks_and_refuses_wider_ones():
+    import scipy.sparse as sp
+
+    from drbx.fci_nodal.operators.perp.sbp_owner import shift_blocks
+
+    taken = []
+
+    def blocks():
+        for k in range(3):
+            taken.append(k)
+            yield k, k + 1, sp.identity(2, format="csr")
+
+    shifted = shift_blocks(blocks(), np.arange(6.0).reshape(3, 2))
+    k0, k1, block = next(shifted)
+    assert (k0, k1, taken) == (0, 1, [0])
+    np.testing.assert_array_equal(block.diagonal(), [1.0, 2.0])
+    with pytest.raises(ValueError, match="one plane"):
+        next(shift_blocks(iter([(0, 2, sp.identity(4, format="csr"))]), np.ones((2, 2))))
+
+
+def test_shifted_selection_needs_a_resolution_with_shifted_factors():
+    from types import SimpleNamespace
+
+    from drbx.fci_nodal.drb.owner_operator import owner_actions
+
+    switches = SimpleNamespace(require_implemented=lambda: None, flutter="off")
+    resolution = SimpleNamespace(plan=SimpleNamespace(ctx=SimpleNamespace(shifted=None)), q=None, slabs=None)
+    with pytest.raises(ValueError, match='ampere_preconditioner="shifted"'):
+        owner_actions(resolution, switches=switches, ampere_preconditioner="shifted")

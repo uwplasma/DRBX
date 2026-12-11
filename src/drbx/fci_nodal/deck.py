@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 from .options import (
-    DEFAULT_POLYGON_TRACE_SUBSTEPS, FIELD_PROFILE_NAMES, WALL_LAW_NAMES,
+    DEFAULT_AMPERE_PRECONDITIONER, DEFAULT_POLYGON_TRACE_SUBSTEPS, FIELD_PROFILE_NAMES, WALL_LAW_NAMES,
     validate_face_record_chunk, validate_mms_device,
 )
 from dataclasses import asdict, dataclass
@@ -70,8 +70,10 @@ class MmsConfig:
     segment_wall_seconds: float | None = None
     segment_steps: int | None = None
     checkpoint_interval_seconds: float | None = None
-    face_record_chunk: int | None = None
+    face_record_chunk: int | None = 131072
     device: str = "auto"
+    ampere_rtol: float = 2e-13
+    ampere_preconditioner: str = DEFAULT_AMPERE_PRECONDITIONER
 
     def __post_init__(self):
         from .mms.restart import segment_controls
@@ -82,6 +84,8 @@ class MmsConfig:
             validate_mms_device(self.device, self.launch_mode)
         if self.field_profile not in FIELD_PROFILE_NAMES or self.wall_law not in WALL_LAW_NAMES:
             raise ValueError("[mms] requires wall_flat_temperature or prescribed_wall_heat_flux and wall_law conducting_wall or floating_wall")
+        if not 0 < self.ampere_rtol < 1 or self.ampere_preconditioner not in ("shifted", "plane"):
+            raise ValueError("[mms] ampere_rtol must lie in (0, 1) and ampere_preconditioner be 'shifted' or 'plane'")
         if self.max_steps is not None and self.max_steps < 1:
             raise ValueError("[mms] max_steps must be positive")
         if self.launch_mode not in ("local", "per_owner", "scheduler"):
@@ -207,7 +211,8 @@ def run(config, say):
     mms = config["mms"]
     run_options = dict(runtime=options.runtime, field_profile=mms.field_profile, wall_law=mms.wall_law,
                        max_steps=mms.max_steps, stop_after_first=mms.stop_after_first,
-                       capture_static_rhs=mms.capture_static_rhs)
+                       capture_static_rhs=mms.capture_static_rhs, ampere_rtol=mms.ampere_rtol,
+                       ampere_preconditioner=mms.ampere_preconditioner)
     run_options.update(launch_mode=mms.launch_mode,
                        rank_rss_limit_bytes=mms.rank_rss_limit_bytes,
                        run_timeout_seconds=mms.run_timeout_seconds)

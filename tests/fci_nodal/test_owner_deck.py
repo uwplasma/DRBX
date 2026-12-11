@@ -188,6 +188,8 @@ def test_owner_count_reaches_case_driver(tmp_path, monkeypatch, owner_setting, t
         ("", "[mms]\ndevice = true", "device"),
         ("", '[mms]\ndevice = "gpu"\nlaunch_mode = "per_owner"', "GPU runs require local"),
         ("", '[mms]\ndevice = "gpu"\nlaunch_mode = "scheduler"', "GPU runs require local"),
+        ("", '[mms]\nampere_preconditioner = "lu"', "ampere_preconditioner"),
+        ("", "[mms]\nampere_rtol = 0.0", "ampere_rtol"),
         ("", "[mms]\nrank_rss_limit_bytes = 1024", "require launch_mode"),
         ("", "[mms]\nrun_timeout_seconds = 120", "require launch_mode"),
         ("owners = 2", '[mms]\nlaunch_mode = "scheduler"', "rank_command must"),
@@ -203,14 +205,14 @@ def test_owner_deck_rejects_conflicting_settings(tmp_path, owner_setting, tables
 
 
 @pytest.mark.parametrize("owner_setting, settings, visible, expected", [
-    ("", "", False, {}),
+    ("", "", False, {"face_record_chunk": 131072}),
     ("", "face_record_chunk = 65536", False, {"face_record_chunk": 65536}),
-    ("", 'device = "cpu"', True, {}),
-    ("", 'device = "gpu"', False, {"device": "gpu"}),
-    ("owners = 2", 'device = "gpu"', False, {"device": "gpu"}),
-    ("", "", True, {"device": "gpu"}),
-    ("owners = 2", "", True, {}),
-    ("", 'launch_mode = "per_owner"', True, {}),
+    ("", 'device = "cpu"', True, {"face_record_chunk": 131072}),
+    ("", 'device = "gpu"', False, {"face_record_chunk": 131072, "device": "gpu"}),
+    ("owners = 2", 'device = "gpu"', False, {"face_record_chunk": 131072, "device": "gpu"}),
+    ("", "", True, {"face_record_chunk": 131072, "device": "gpu"}),
+    ("owners = 2", "", True, {"face_record_chunk": 131072}),
+    ("", 'launch_mode = "per_owner"', True, {"face_record_chunk": 131072}),
 ])
 def test_deck_forwards_only_configured_run_settings(tmp_path, monkeypatch, owner_setting, settings, visible, expected):
     deck = write_deck(tmp_path, owner_setting, tables=f"[mms]\n{settings}")
@@ -258,3 +260,16 @@ def test_build_rejects_deck_that_disagrees_with_device(tmp_path, monkeypatch, pe
 def test_verify_only_without_a_case(tmp_path):
     with pytest.raises(SystemExit, match="No published case at .*Run drbx build"):
         main(["build", str(write_deck(tmp_path)), "--verify-only"])
+
+
+def test_deck_forwards_ampere_solve_settings(tmp_path, monkeypatch):
+    deck = write_deck(tmp_path, tables='[mms]\nampere_preconditioner = "plane"\nampere_rtol = 1e-12')
+    _, config = load_deck(deck)
+    publication = tmp_path / "case/owner_inputs/receipt.json"
+    publication.parent.mkdir(parents=True)
+    publication.touch()
+    monkeypatch.setattr(nodal_deck, "_check_publication", lambda *_: None)
+    seen = {}
+    monkeypatch.setattr(case, "run_mms", lambda _, options, **__: seen.update(options) or {"steps": 1, "time": .001})
+    nodal_deck.run(config, lambda _: None)
+    assert (seen["ampere_preconditioner"], seen["ampere_rtol"]) == ("plane", 1e-12)
