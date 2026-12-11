@@ -1,4 +1,5 @@
 """One-CPU-device-per-rank owner MMS launch and publication."""
+from contextlib import contextmanager
 import json
 import math
 import os
@@ -7,10 +8,11 @@ import pickle
 import socket
 import subprocess
 import sys
-from threading import Thread
+from threading import Event, Thread
 import time
 
 from .._hashing import sha256_file as digest
+from ...runtime._mms_resources import PREFIX
 from ._receipts import file_receipts, peak_rss, worker_code_files, write_json
 
 
@@ -96,6 +98,46 @@ def _stop(children):
         except subprocess.TimeoutExpired:
             child.kill()
             child.wait()
+
+
+RESOURCE_PREFIX = PREFIX.encode()
+
+
+@contextmanager
+def _rank_progress(directory):
+    done = Event()
+
+    path = directory / "rank0000.log"
+    offset = 0
+
+    def relay():
+        nonlocal offset
+        try:
+            with path.open("rb") as log:
+                log.seek(offset)
+                for line in log:
+                    if not line.endswith(b"\n"):
+                        break
+                    offset += len(line)
+                    if line.startswith(b"MMS "):
+                        # The resource line goes to stderr, as in a local run; progress goes to stdout.
+                        stream = sys.stderr if line.startswith(RESOURCE_PREFIX) else sys.stdout
+                        print(line.decode(errors="replace").rstrip(), file=stream, flush=True)
+        except FileNotFoundError:
+            pass
+
+    def follow():
+        while not done.wait(.2):
+            relay()
+        relay()
+
+    reporter = Thread(target=follow)
+    reporter.start()
+    try:
+        yield
+    finally:
+        done.set()
+        reporter.join()
 
 
 def _team(directory, payloads, env, timeout):
@@ -258,10 +300,12 @@ def launch_rank_run(options, out, inputs, settings):
     (out/"ranks").mkdir()
     payloads = [(options,out,inputs,dict(owner=p,owner_count=parts,edges=edges[p:p+2],case_id=case_id))
                 for p in range(parts)]
-    if scheduler is None:
-        seconds = _team(directory,payloads,env,timeout)
-    else:
-        seconds = _scheduler_team(directory,payloads,env,timeout,command,index_env)
+    print(f"MMS launch {parts} owner rank(s) on CPU", flush=True)
+    with _rank_progress(directory):
+        if scheduler is None:
+            seconds = _team(directory,payloads,env,timeout)
+        else:
+            seconds = _scheduler_team(directory,payloads,env,timeout,command,index_env)
     from ..mms.error_report import merge_reports
 
     summary,rss,sources,reports = _verify_replies(

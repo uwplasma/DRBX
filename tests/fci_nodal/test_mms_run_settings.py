@@ -16,7 +16,7 @@ from drbx.fci_nodal.options import RuntimeOptions
 @pytest.mark.parametrize("override, width", [(None, 4), (6, 6)])
 def test_face_record_chunk_reaches_scan(monkeypatch, override, width):
     q = SimpleNamespace(mesh=object(), params=(1., 1836.), rhs_chunk=4, arrays=lambda: ())
-    ctx = SimpleNamespace(nodal=SimpleNamespace(structure=SimpleNamespace(P=1)))
+    ctx = SimpleNamespace(nodal=SimpleNamespace(structure=SimpleNamespace(P=1)), shifted=object())
     resolution = SimpleNamespace(
         plan=SimpleNamespace(ctx=ctx, opts=None, wall_ops=None), q=q, slabs=SimpleNamespace(capacity=1),
         wall_grid=SimpleNamespace(wall_per_plane=1), node_active=None, hit_active=None,
@@ -108,3 +108,55 @@ def test_run_mms_refuses_unsupported_gpu_layout(tmp_path, monkeypatch, launch, m
         writer.write("grid/owner_plane_offsets",np.array([0,4,8]))
     with pytest.raises(ValueError, match=message):
         driver.run_mms(tmp_path, dict(runtime=RuntimeOptions(), device="gpu", launch_mode=launch))
+
+
+@pytest.mark.parametrize("settings, selected", [({}, "shifted"), ({"ampere_preconditioner": "plane"}, "plane")])
+def test_programmatic_mms_shares_ampere_selection_with_loader_and_actions(tmp_path, monkeypatch, settings, selected):
+    from drbx.fci_nodal.case.storage import CaseWriter
+    from drbx.fci_nodal.drb import owner_load
+    from drbx.fci_nodal.mms import evolved, prepare
+
+    with CaseWriter(tmp_path / "case.nc", dict(owners=1, resolution=16)) as writer:
+        writer.write("grid/owner_plane_offsets", np.array([0, 16]))
+
+    def load(reader, runtime, *, devices, mms, ampere_preconditioner):
+        assert mms
+        return SimpleNamespace(preconditioner=ampere_preconditioner)
+
+    calls = []
+
+    def actions(resolution, *, switches, face_record_chunk, optimistic_recovery=False,
+                ampere_rtol=None, ampere_preconditioner="shifted"):
+        assert resolution.preconditioner == ampere_preconditioner == selected
+        calls.append(optimistic_recovery)
+
+        def evaluate(*args):
+            return None, {"needs_root_recovery": optimistic_recovery,
+                          "records": [0],
+                          "ampere": {"converged": True}, "polarization": {"converged": True}}
+
+        return evaluate, evaluate, None
+
+    class StaticRhsEvaluated(Exception):
+        pass
+
+    def stop_after_static_rhs(out, resolution, arrays, *, name):
+        assert name == "rhs"
+        assert calls == [True, False]
+        raise StaticRhsEvaluated
+
+    def execute(stage, options, out, inputs, environment):
+        assert stage == "mms_run"
+        return _mms_stages.run(options, out, inputs)
+
+    monkeypatch.setattr(owner_load, "load_case_resolution", load)
+    monkeypatch.setattr(owner_operator, "owner_actions", actions)
+    monkeypatch.setattr(prepare, "prepare_case_rows", lambda *a, **kw: (None, None))
+    monkeypatch.setattr(evolved, "owner_stage",
+                        lambda *a, **kw: lambda t: SimpleNamespace(exact=None, wall=None))
+    monkeypatch.setattr(_mms_stages, "_write_rows", stop_after_static_rhs)
+    monkeypatch.setattr(driver, "_execute", execute)
+    with pytest.raises(StaticRhsEvaluated):
+        driver.run_mms(tmp_path, dict(runtime=RuntimeOptions(), wall_law="conducting_wall",
+                                     field_profile="wall_flat_temperature", capture_static_rhs=True, **settings),
+                       reference=object())

@@ -420,8 +420,10 @@ The example is `examples/inputs/fci_nodal_mms.toml`. See [FCI nodal manufactured
 | `mms.segment_wall_seconds` | `float | None` | `None` | Wall-time budget for one local single-owner invocation, with time reserved for another step. |
 | `mms.segment_steps` | `int | None` | `None` | Accepted-step budget for one local single-owner invocation. |
 | `mms.checkpoint_interval_seconds` | `float | None` | `None` | Checkpoint interval for local single-owner runs. The effective default is 600 seconds. |
-| `mms.face_record_chunk` | `int | None` | `None` | Positive number of face records per scan step in the manufactured advance. When omitted, use the value stored in the built operators. |
+| `mms.face_record_chunk` | `int | None` | `131072` | Positive number of face records per scan step in the manufactured advance. On CPU at resolution 32 this RHS takes 35 % less time than with the value stored in the built operators (16384); GPU time does not change. |
 | `mms.device` | `str` | `'auto'` | `auto` advances on the first GPU that JAX finds with local launch and one owner, and on CPU otherwise. Set `cpu` or `gpu` to choose. Explicit `gpu` requires local launch, a GPU-enabled JAX installation and one visible GPU per owner. |
+| `mms.ampere_rtol` | `float` | `2e-13` | Relative residual of the Ampère solve. |
+| `mms.ampere_preconditioner` | `str` | `'shifted'` | `shifted` applies the plane factors of the shifted Ampère operator at unit density (built once per run; 9-10 iterations at resolutions 16-48); `plane` applies those of the Laplacian (33-37 iterations at beta_hat = 1 and 119-141 at the manufactured 19.29). |
 
 With scheduler launch, run the driver outside a scheduler step on the host where
 task 0 will run. The command starts exactly one task per owner, forwards the

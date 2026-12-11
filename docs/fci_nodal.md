@@ -265,8 +265,9 @@ prepared manufactured_field_data rows on the owner layout. The conducting_wall a
 created from the residual and exterior state for each stage.
 
 Set `mms.face_record_chunk` to a positive integer to control the number of face
-records evaluated in each scan step of the advance. When omitted, the run uses
-the value stored in the built operators. The override is part of the run and
+records evaluated in each scan step of the advance. Deck runs default to
+131072 records per step. Programmatic runs with no override use the value
+stored in the built operators. The choice is part of the run and
 checkpoint identity. With local launch and one owner, the advance runs on
 the first GPU that JAX finds (`mms.device = "auto"`, the default) and on CPU
 otherwise. Set `mms.device = "gpu"` to advance with local launch on the first
@@ -275,11 +276,10 @@ wall data and preparation run on CPU. GPU results agree with CPU results to
 round-off, with last-bit differences expected. Supply a GPU-enabled JAX
 installation matching the installed JAX version. DRBX does not install it.
 
-On GPU, each right-hand-side evaluation starts with the analytic parallel
-characteristic roots, with the bracketed recovery branch omitted. If any
-face or wall record needs recovery, the worker repeats that evaluation with
-the full program and uses its result. Keep the face-record chunk at the
-stored value on GPU because the full program is slow with larger chunks.
+On every device, each right-hand-side evaluation starts with the analytic
+parallel characteristic roots, with the bracketed recovery branch omitted. If
+any face or wall record needs recovery, the worker repeats that evaluation
+with the full program and uses its result.
 
 With `mms.launch_mode = "local"` (default), a single process uses one JAX
 device per owner on the selected platform. With `"per_owner"`, the advance
