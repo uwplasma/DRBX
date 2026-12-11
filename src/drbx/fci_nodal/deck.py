@@ -138,7 +138,7 @@ def resolve_case_options(config):
     metric = MetricOptions(makegrid_path=geometry.makegrid_path, vessel_path=geometry.vessel_path,
                            makegrid_currents=geometry.makegrid_currents, resolution=geometry.resolution,
                            field_filter=spec, table_grid=field.table_grid, filter_map=field.filter_map,
-                            base_fit=geometry.base_fit, spline_fit=geometry.spline_fit)
+                           base_fit=geometry.base_fit, spline_fit=geometry.spline_fit)
     layout = dict(resolution=run.resolution, symmetry=run.symmetry, field_periods=run.field_periods)
     polygon = PolygonBuildOptions(**layout, rings=geometry.rings, field_filter=spec,
                                   trace_substeps=geometry.polygon_trace_substeps,

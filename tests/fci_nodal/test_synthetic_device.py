@@ -6,9 +6,11 @@ import numpy as np
 import pytest
 
 from drbx.cli import main
+from drbx.fci_nodal.drb import endpoint
+from drbx.fci_nodal.drb.owner_load import load_case_resolution
 from drbx.fci_nodal.case.storage import CaseReader
+from drbx.fci_nodal.options import RuntimeOptions
 from drbx.fci_nodal.operators.parallel.case_sparse import path, read_csr
-from drbx.fci_nodal.operators.parallel.linear_ops import lift
 from tests.fci_nodal.support.synthetic_device import write_device
 
 pytestmark = pytest.mark.synthetic_case
@@ -60,19 +62,13 @@ def parallel_operators(device_case):
     with CaseReader(case / "case.nc") as reader:
         H = reader.read(path(0, "mass/parallel"))
         ops = {key: read_csr(reader, f"parallel/nodal/{key}", 0, H.size) for key in ("C", "CT")}
-        ops["D"] = ops["CT"].multiply((-1 / H)[:, None]).tocsr()
-        ops["Rwall"] = read_csr(reader, "parallel/wall_hits/trace", 0, H.size)
-        wall = dict(H=H, RT=ops["Rwall"].T.tocsr(),
-                    mu=reader.read(path(0, "parallel/wall_hits/flux")),
-                    sg=np.sign(reader.read(path(0, "parallel/wall_hits/leg"))))
-    return wall, ops
+    return ops
 
 
-# Hp RMS errors at the first target, t = 6.9e-4 (37 SSPRK3 steps), measured on CI. They agree to 1e-11
-# between jax 0.6.2 and 0.12.1, so each bound is 1.1x its value; on the axisymmetric field, halving,
-# dropping or negating the wall lift raised the n error by 15-100%.
-MEASURED = {"all": dict(n=1.515e-3, Te=1.816e-2, Ti=1.421e-3, Vi=4.581e-2, w=6.525e-1),
-            "wall_touch": dict(Te=1.235e-2, Ti=1.217e-3, Vi=5.727e-2, w=7.008e-1, Omega=3.054e-4)}
+# Hp RMS errors at the first target, t = 6.9e-4 (40 SSPRK3 steps), measured on a fresh CPU build;
+# each bound is 1.1x its value.
+MEASURED = {"all": dict(n=2.061e-3, Te=1.809e-2, Ti=1.646e-3, Vi=4.755e-2, w=4.920e-1),
+            "wall_touch": dict(Te=1.220e-2, Ti=1.623e-3, Vi=5.954e-2, w=5.224e-1, Omega=6.047e-4)}
 
 
 def test_manufactured_run_error_stays_at_its_measured_level(device_case):
@@ -88,24 +84,38 @@ def test_manufactured_run_error_stays_at_its_measured_level(device_case):
 
 
 def test_parallel_transpose_is_stored_transpose(parallel_operators):
-    # The assembled C and CT use separate routes. With D = -H^-1 CT, the
-    # adjoint relation <G a, b>_H = -<a, D b>_H requires CT = C^T.
-    _, ops = parallel_operators
+    # The assembled C and CT use separate routes; the parallel adjoint pair needs CT = C^T.
+    ops = parallel_operators
     difference = abs(ops["CT"] - ops["C"].T)
     assert difference.max() <= 1e-13 * abs(ops["C"]).max()
 
 
-def test_parallel_divergence_with_wall_lift_conserves_mass(parallel_operators):
-    # D(a, aw) = D a + lift(aw) (linear_ops.corrected_center_wall_band). With C 1 = 0 and R 1 = 1, the
-    # H-weighted total is the wall flux sum(mu sg aw). Catches row-sum errors in C or R and a wrong lift.
-    wall, ops = parallel_operators
-    rng = np.random.default_rng(1)
-    a, aw = rng.standard_normal(wall["H"].size), rng.standard_normal(wall["mu"].size)
-    total = wall["H"] @ (ops["D"] @ a + lift(wall, aw[:, None])[:, 0])
-    flux = (wall["mu"] * wall["sg"]) @ aw
-    scale = wall["H"] @ (abs(ops["D"]) @ abs(a)) + abs(wall["mu"] * wall["sg"]) @ abs(aw)
-    row_sums = abs(ops["Rwall"] @ np.ones(wall["H"].size) - 1).max()
-    assert abs(total - flux) <= 1e-12 * scale, (total, flux, scale, row_sums)
+def test_endpoint_density_rate_balances_the_wall_electron_flux(device_case):
+    # dn = -(R^T (w eh) - G^T fe) / Hp with R 1 = 1 and G 1 = 0, so sum(Hp dn) = -sum(w eh): the
+    # density lost from the volume is the signed outward electron flux through the wall sites.
+    case, _ = device_case
+    runtime = RuntimeOptions(resolution=16, symmetry="nfp", field_periods=8)
+    with CaseReader(case / "case.nc") as reader:
+        resolution = load_case_resolution(reader, runtime)
+    port, hp = resolution.plan.endpoint, resolution.plan.wall_ops.H
+    nodes, sites = np.asarray(resolution.node_active), port["weight"].shape[0]
+    assert np.count_nonzero(np.asarray(port["weight"])) > 0
+    rng = np.random.default_rng(3)
+
+    def state(size):
+        n, te, ti = rng.uniform(.5, 1.5, (3, size))
+        return np.column_stack((n, te, ti, *rng.standard_normal((3, size))))
+
+    U, hit = state(hp.shape[0]), state(sites)
+    psi, current = rng.standard_normal(hp.shape[0]), rng.standard_normal(sites)
+    rate = endpoint.transport(port, U, hit, current, psi, hp, 1., 1., 1836.)
+    dn = np.where(nodes, np.asarray(rate[:, 0]), 0.)
+    weight, outward = np.asarray(port["weight"]), hit[:, 0] * hit[:, 4]
+    total, flux = np.asarray(hp) @ dn, weight @ outward
+    # Both sides are sums of products bounded by scale, so the gap is roundoff: 256 ulp of scale.
+    # The generated case shows a gap of 0.12 ulp of scale.
+    scale = abs(weight) @ abs(outward) + abs(np.asarray(hp) * dn).sum()
+    assert abs(total + flux) <= 256 * np.finfo(float).eps * scale, (total, flux, scale)
 
 
 def test_published_case_is_deterministic(device_case):

@@ -95,8 +95,12 @@ class MetricOptions:
         if any(type(x) is not int or x < 1 for x in self.base_fit) or mesh < max(degree + 1, 2 * max(poloidal, toroidal) + 1):
             raise ValueError("geometry.base_fit requires a grid large enough for its radial degree and mode counts")
         h, nphi = self.spline_fit
-        if not np.isfinite(h) or h <= 0 or type(nphi) is not int or nphi < 8 or nphi % 2:
-            raise ValueError("geometry.spline_fit requires a positive cell width and an even cell count of at least eight")
+        if not np.isfinite(h) or h <= 0:
+            raise ValueError(f"geometry.spline_fit cell width must be positive, got {h}")
+        # The coarse fit uses nphi // 2 cells and needs at least degree + 1 = 6 of them.
+        if type(nphi) is not int or nphi < 12 or nphi % 2:
+            raise ValueError(f"geometry.spline_fit toroidal cell count must be an even integer of at least 12, "
+                             f"got {nphi}")
         nu, nv, ne = self.resolution
         if nu < 3 or nv < 3 or ne < 4 or nv % 2:
             raise ValueError("Metric normalization needs at least (3, 4, 4) cells and even poloidal resolution")

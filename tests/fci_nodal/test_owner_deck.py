@@ -90,6 +90,22 @@ def test_polygon_trace_controls_must_be_positive_integers(tmp_path, key, value):
         main(["inspect", str(deck)])
 
 
+@pytest.mark.parametrize("cells", [8, 10, 13])
+def test_spline_fit_rejects_cell_counts_the_coarse_fit_cannot_take(tmp_path, cells):
+    deck = write_deck(tmp_path)
+    deck.write_text(deck.read_text().replace("[geometry]", f"[geometry]\nspline_fit = [0.02, {cells}]"))
+    _, config = load_deck(deck)
+    with pytest.raises(ValueError, match=f"toroidal cell count must be an even integer of at least 12, got {cells}"):
+        nodal_deck.resolve_case_options(config)
+
+
+def test_spline_fit_accepts_twelve_cells(tmp_path):
+    deck = write_deck(tmp_path)
+    deck.write_text(deck.read_text().replace("[geometry]", "[geometry]\nspline_fit = [0.02, 12]"))
+    _, config = load_deck(deck)
+    assert nodal_deck.resolve_case_options(config).metric.spline_fit == (0.02, 12)
+
+
 @pytest.mark.parametrize(
     "owner_setting, tables, parts, launch, rss, timeout",
     [
