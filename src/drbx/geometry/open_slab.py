@@ -10,8 +10,8 @@ recycling closure (:mod:`drbx.native.fci_sheath_recycling`) consumes.
 
 The logical coordinates are ``(x, y, z)`` with ``x`` the radial SOL coordinate,
 ``y`` the periodic binormal, and ``z`` the parallel (connection-length)
-coordinate bounded by the two targets. The metric is Cartesian/identity — the
-point of this geometry is the *open* parallel topology, not curvature — so the
+coordinate bounded by the two targets. The metric is Cartesian/identity, the
+point of this geometry is the *open* parallel topology, not curvature, so the
 FCI parallel gradient reduces to ``d/dz`` and the target plates carry the Bohm
 sheath. It is the open-field-line counterpart to the closed flux tubes
 (rotating ellipse, shifted torus) elsewhere in the package.

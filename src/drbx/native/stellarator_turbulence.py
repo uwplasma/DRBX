@@ -298,6 +298,8 @@ def run_stellarator_turbulence(geometry: FciGeometry3D, *, steps: int, dt: float
     ``v_electron_parallel`` is then the canonical momentum); the default leaves the electrostatic run unchanged.
     """
 
+    mode = "electromagnetic" if physics.electromagnetic else "electrostatic"
+    print(f"Stellarator turbulence {geometry.shape} on {jax.default_backend()}: build {mode} operators", flush=True)
     parameters = Fci4FieldBlobParameters(rho_star=1.0, mi_over_me=physics.mi_over_me, phi_inversion_tol=5.0e-5,
                                          phi_inversion_maxiter=100, phi_inversion_restart=200)
     stencil_builder = LocalStencilBuilder(build_local_stencil_from_field.build_fn)
@@ -350,9 +352,18 @@ def run_stellarator_turbulence(geometry: FciGeometry3D, *, steps: int, dt: float
             apar_frames.append(np.asarray(apar, dtype=np.float32))
             energies.append([float(e) for e in em_energies(closure, current, phi, apar, jacobian)])
 
+    print("Stellarator turbulence: compute initial diagnostics", flush=True)
     record(0, state)
+    if steps:
+        print("Stellarator turbulence: compile the RK4 step", flush=True)
     for step_index in range(1, steps + 1):
+        if (step_index - 1) % frame_stride == 0:
+            end = min(step_index + frame_stride - 1, steps)
+            print(f"Stellarator turbulence: steps {step_index}-{end} of {steps}", flush=True)
         state, phi_guess = jitted_step(state, phi_guess)
+        if step_index == 1:
+            jax.block_until_ready(state)
+            print("Stellarator turbulence: first RK4 step ready", flush=True)
         if sheath_sink:
             state, _loss = apply_sheath_sink(state, geometry, dt)
         if step_index % frame_stride == 0 or step_index == steps:

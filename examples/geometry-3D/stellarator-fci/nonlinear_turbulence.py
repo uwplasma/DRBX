@@ -63,7 +63,7 @@ geometry = build_synthetic_stellarator_geometry(
     mirror_amplitude=MIRROR_AMPLITUDE,
 )
 print(f"reduced nonlinear SOL run: grid=({NX}, {NY}, {NZ}), {FRAMES} frames x {SUBSTEPS_PER_FRAME} substeps, "
-      f"dt={DT}, nfp={FIELD_PERIODS}, island amp={ISLAND_AMPLITUDE}, mirror={MIRROR_AMPLITUDE}")
+      f"dt={DT}, nfp={FIELD_PERIODS}, island amp={ISLAND_AMPLITUDE}, mirror={MIRROR_AMPLITUDE}", flush=True)
 start = clock.perf_counter()
 history, time = simulate_reduced_stellarator_sol_dynamics(
     geometry,
@@ -71,7 +71,7 @@ history, time = simulate_reduced_stellarator_sol_dynamics(
     substeps_per_frame=SUBSTEPS_PER_FRAME,
     dt=DT,
 )
-print(f"simulation done in {clock.perf_counter() - start:.1f} s")
+print(f"simulation done in {clock.perf_counter() - start:.1f} s", flush=True)
 report = build_stellarator_sol_showcase_report(geometry, history, time)
 
 arrays_path = OUTPUT_ROOT / f"{CASE_LABEL}.npz"
@@ -90,14 +90,14 @@ save_stellarator_sol_snapshot_panel(geometry, history, time, snapshot_path)
 save_stellarator_sol_diagnostics_panel(geometry, history, time, diagnostics_path)
 save_stellarator_sol_3d_frame(geometry, history[-1], float(time[-1]), poster_path)
 save_stellarator_sol_3d_movie(geometry, history, time, movie_path)
-print(f"plots and movie written; total {clock.perf_counter() - start:.1f} s")
+print(f"plots and movie written; total {clock.perf_counter() - start:.1f} s", flush=True)
 
-print(f"passed: {report['passed']}")
-print(f"final RMS fluctuation: {report['final_rms_fluctuation']:.4e}")
-print(f"radial flux proxy: {report['radial_flux_proxy']:.4e}")
-print(f"dominant modes (m,n): {report['dominant_poloidal_mode_index']}, {report['dominant_toroidal_mode_index']}")
-print(f"wrote arrays:      {arrays_path}")
-print(f"wrote snapshots:   {snapshot_path}")
-print(f"wrote diagnostics: {diagnostics_path}")
-print(f"wrote poster:      {poster_path}")
-print(f"wrote movie:       {movie_path}")
+print(f"passed: {report['passed']}", flush=True)
+print(f"final RMS fluctuation: {report['final_rms_fluctuation']:.4e}", flush=True)
+print(f"radial flux proxy: {report['radial_flux_proxy']:.4e}", flush=True)
+print(f"dominant modes (m,n): {report['dominant_poloidal_mode_index']}, {report['dominant_toroidal_mode_index']}", flush=True)
+print(f"wrote arrays:      {arrays_path}", flush=True)
+print(f"wrote snapshots:   {snapshot_path}", flush=True)
+print(f"wrote diagnostics: {diagnostics_path}", flush=True)
+print(f"wrote poster:      {poster_path}", flush=True)
+print(f"wrote movie:       {movie_path}", flush=True)

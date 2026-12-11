@@ -72,14 +72,14 @@ dx = float(1.0 / (geometry.shape[0] - 1))
 dz = float(2.0 * np.pi / geometry.shape[2])
 
 print(f"linear mode (m={POLOIDAL_MODE}, n={TOROIDAL_MODE}) on grid ({NX}, {NY}, {NZ}): {FRAMES} frames x "
-      f"{SUBSTEPS_PER_FRAME} steps, dt={DT}, chi_par={CHI_PARALLEL}, drive={LINEAR_DRIVE}, damping={LINEAR_DAMPING}")
+      f"{SUBSTEPS_PER_FRAME} steps, dt={DT}, chi_par={CHI_PARALLEL}, drive={LINEAR_DRIVE}, damping={LINEAR_DAMPING}", flush=True)
 history, times = [], []
 start = time.perf_counter()
 for frame in range(FRAMES):
     history.append(np.asarray(state, dtype=np.float64))
     times.append(frame * SUBSTEPS_PER_FRAME * DT)
     print(f"  frame {frame + 1:2d}/{FRAMES}: t={times[-1]:.3f}, energy={np.mean(history[-1] ** 2):.4e} "
-          f"({time.perf_counter() - start:.1f} s)")
+          f"({time.perf_counter() - start:.1f} s)", flush=True)
     for _ in range(SUBSTEPS_PER_FRAME):
         state = state + DT * linear_rhs(state)
 
@@ -100,8 +100,8 @@ np.savez_compressed(
 save_stellarator_sol_snapshot_panel(geometry, history_array, time_array, snapshot_path)
 save_stellarator_sol_diagnostics_panel(geometry, history_array, time_array, diagnostics_path)
 
-print(f"linear mode growth rate: {growth_rate:.4e}")
-print(f"energy initial/final: {energy[0]:.4e} -> {energy[-1]:.4e}")
-print(f"wrote arrays:      {arrays_path}")
-print(f"wrote snapshots:   {snapshot_path}")
-print(f"wrote diagnostics: {diagnostics_path}")
+print(f"linear mode growth rate: {growth_rate:.4e}", flush=True)
+print(f"energy initial/final: {energy[0]:.4e} -> {energy[-1]:.4e}", flush=True)
+print(f"wrote arrays:      {arrays_path}", flush=True)
+print(f"wrote snapshots:   {snapshot_path}", flush=True)
+print(f"wrote diagnostics: {diagnostics_path}", flush=True)

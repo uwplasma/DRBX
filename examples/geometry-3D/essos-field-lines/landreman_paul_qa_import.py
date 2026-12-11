@@ -43,8 +43,9 @@ configure_jax_runtime(precision="float64")
 coil_json = resolve_essos_landreman_qa_json()
 field = EssosCoilField.from_json(coil_json)
 b_axis = np.asarray(field.B(jnp.array([[R_MIN, 0.0, 0.0]])))[0]
-print(f"coils: {coil_json.name}, nfp={field.nfp}, |B|(R={R_MIN} m) = {np.linalg.norm(b_axis):.4f} T")
+print(f"coils: {coil_json.name}, nfp={field.nfp}, |B|(R={R_MIN} m) = {np.linalg.norm(b_axis):.4f} T", flush=True)
 
+print("Trace the Landreman-Paul field lines", flush=True)
 bundle = trace_essos_coil_field_lines(
     r_min=R_MIN,
     r_max=R_MAX,
@@ -52,14 +53,14 @@ bundle = trace_essos_coil_field_lines(
     maxtime=MAXTIME,
     times_to_trace=TIMES_TO_TRACE,
 )
-print(f"traced {bundle.n_field_lines} lines x {bundle.n_times} samples, {bundle.poincare_point_count} Poincare points")
+print(f"traced {bundle.n_field_lines} lines x {bundle.n_times} samples, {bundle.poincare_point_count} Poincare points", flush=True)
 
 # The FCI grid is laid on scaled VMEC surfaces, so this step needs the QA
 # wout (not bundled; set DRBX_ESSOS_ROOT to an ESSOS checkout).
 try:
     resolve_essos_landreman_qa_wout()
 except FileNotFoundError as error:
-    print(f"skipping the FCI map build: {error}")
+    print(f"skipping the FCI map build: {error}", flush=True)
 else:
     geometry = build_essos_imported_fci_geometry(
         map_source="coil",
@@ -74,7 +75,7 @@ else:
     forward_open = float(np.mean(np.asarray(geometry.maps.forward_boundary, dtype=bool)))
     print(
         f"FCI geometry {geometry.shape}: |B| in [{float(jnp.min(geometry.magnetic_field_magnitude)):.3f}, "
-        f"{float(jnp.max(geometry.magnetic_field_magnitude)):.3f}] T, open forward endpoints {forward_open:.2f}"
+        f"{float(jnp.max(geometry.magnetic_field_magnitude)):.3f}] T, open forward endpoints {forward_open:.2f}", flush=True
     )
 
 fig, axis = plt.subplots(figsize=(4.5, 4.5))
@@ -85,4 +86,4 @@ axis.set_aspect("equal")
 axis.set_title("Landreman-Paul QA coil field lines (ESSOS)")
 fig.tight_layout()
 fig.savefig(OUTPUT, dpi=150)
-print(f"wrote {OUTPUT}")
+print(f"wrote {OUTPUT}", flush=True)

@@ -1,7 +1,7 @@
 """Metric tensors from an analytic embedding, by automatic differentiation.
 
 Given a map from logical coordinates ``u = (x, theta, zeta)`` to Cartesian
-space, the covariant metric is ``g_ij = d_i X . d_j X`` — computed here exactly
+space, the covariant metric is ``g_ij = d_i X . d_j X``, computed here exactly
 with ``jax.jacfwd`` instead of by hand. Every analytic geometry in the package
 (rotating ellipse, island divertor) builds its :class:`MetricGeometry` through
 this one function, so a new geometry only has to supply its embedding.

@@ -77,11 +77,11 @@ The v2.0.0 release of the research-grade program tracked in the project
 planning notes. This is the first stable release under the **DRBX** name
 (the project was previously developed as `jax_drb`).
 
-Headline capabilities in 2.0.0:
+Capabilities in 2.0.0:
 
 - end-to-end differentiable drift-reduced Braginskii turbulence on closed and
   open field lines, in tokamak and stellarator (FCI) geometry;
-- Hasegawa-Wakatani drift-wave flagship with gradient-based optimization
+- Hasegawa-Wakatani drift-wave model with gradient-based optimization
   through saturated turbulence; linear dispersion solver (drift-wave,
   shear-Alfven, interchange) verified to machine precision;
 - rotating-ellipse and island-divertor stellarators, plus imported ESSOS coil

@@ -33,7 +33,7 @@ def save(fig, name):
     fig.savefig(p, facecolor="white")
     im = Image.open(p).convert("RGB").quantize(colors=256, method=Image.Quantize.MEDIANCUT, dither=Image.Dither.NONE)
     im.save(p, optimize=True)
-    print(name, p.stat().st_size // 1024, "KB", Image.open(p).size)
+    print(name, p.stat().st_size // 1024, "KB", Image.open(p).size, flush=True)
 
 import json
 import json, numpy as np
@@ -69,8 +69,8 @@ panels = [(n_, np.ma.masked_where(mask, f), c_, l_) for n_, f, c_, l_ in panels]
 bearing = nn >= NMIN
 r_, z_ = wrap(at_phi(R, PHI0)), wrap(at_phi(Z, PHI0))
 act = d["owner_active"].astype(float)
-Nv = (d["neutral_density"] * d["jacobian"]).sum((1, 2, 3)); print("inventory change over last tenth (t=%.3f..%.3f) %.2f%%" % (d["times"][-3], d["times"][-1], 100 * (Nv[-1] / Nv[-3] - 1)), "t_final", d["times"][-1])
-print("time", d["times"][last], "n_n max", nn.max(), "T_n range", Tn.min(), Tn.max(), "Kn min/max", kn.min(), kn.max(), "frac Kn<0.3 among n_n>=1e15", (kn[bearing] < 0.3).mean(), "frac Kn>=1", (kn[bearing] >= 1).mean(), "n_n>=1e15 cells", bearing.mean(), "Kn median there", np.median(kn[bearing]))
+Nv = (d["neutral_density"] * d["jacobian"]).sum((1, 2, 3)); print("inventory change over last tenth (t=%.3f..%.3f) %.2f%%" % (d["times"][-3], d["times"][-1], 100 * (Nv[-1] / Nv[-3] - 1)), "t_final", d["times"][-1], flush=True)
+print("time", d["times"][last], "n_n max", nn.max(), "T_n range", Tn.min(), Tn.max(), "Kn min/max", kn.min(), kn.max(), "frac Kn<0.3 among n_n>=1e15", (kn[bearing] < 0.3).mean(), "frac Kn>=1", (kn[bearing] >= 1).mean(), "n_n>=1e15 cells", bearing.mean(), "Kn median there", np.median(kn[bearing]), flush=True)
 
 fig, axs = plt.subplots(1, 3, figsize=(8.8, 5.2), constrained_layout=True)
 for ax, (name, f, cmap, label) in zip(axs, panels):

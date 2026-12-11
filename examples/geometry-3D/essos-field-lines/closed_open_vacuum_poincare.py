@@ -100,24 +100,24 @@ if not essos_runtime_available():
     )
 OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
 
-print("loading the Landreman-Paul coil set and locating the magnetic axis...")
+print("loading the Landreman-Paul coil set and locating the magnetic axis...", flush=True)
 axis_r, axis_z = load_essos_coil_field_axis()
-print(f"  magnetic axis: R = {axis_r:.4f} m, Z = {axis_z:.4f} m")
+print(f"  magnetic axis: R = {axis_r:.4f} m, Z = {axis_z:.4f} m", flush=True)
 
 closed_seeds, open_seeds = seed_points(axis_r, axis_z)
 print(f"seeding {N_CLOSED} lines inside the core (R - R_axis = "
       f"{closed_seeds[0, 0] - axis_r:.2f}..{closed_seeds[-1, 0] - axis_r:.2f} m) and "
-      f"{N_OPEN} outside ({open_seeds[0, 0] - axis_r:.2f}..{open_seeds[-1, 0] - axis_r:.2f} m)")
+      f"{N_OPEN} outside ({open_seeds[0, 0] - axis_r:.2f}..{open_seeds[-1, 0] - axis_r:.2f} m)", flush=True)
 
 print(f"tracing {N_CLOSED + N_OPEN} field lines (maxtime={MAXTIME:g}, "
-      f"{TIMES_TO_TRACE} samples each) through the Biot-Savart coil field...")
+      f"{TIMES_TO_TRACE} samples each) through the Biot-Savart coil field...", flush=True)
 start = time.perf_counter()
 trajectories = trace_essos_coil_initial_conditions(
     np.vstack([closed_seeds, open_seeds]), maxtime=MAXTIME, times_to_trace=TIMES_TO_TRACE
 )
-print(f"  traced array: {trajectories.shape} in {time.perf_counter() - start:.1f} s")
+print(f"  traced array: {trajectories.shape} in {time.perf_counter() - start:.1f} s", flush=True)
 
-print(f"classifying each line (open = escapes rho > {RHO_WALL} m from the axis):")
+print(f"classifying each line (open = escapes rho > {RHO_WALL} m from the axis):", flush=True)
 sections, labels = [], []
 for index, trajectory in enumerate(trajectories):
     is_open, max_rho = classify_line(trajectory, axis_r, axis_z)
@@ -126,10 +126,10 @@ for index, trajectory in enumerate(trajectories):
     labels.append(is_open)
     kind = "OPEN  " if is_open else "closed"
     print(f"  line {index:2d}: {kind}  max rho = {max_rho:6.3f} m, "
-          f"{len(crossings):4d} Poincare crossings")
+          f"{len(crossings):4d} Poincare crossings", flush=True)
 
 n_open = sum(labels)
-print(f"result: {len(labels) - n_open} closed lines, {n_open} open lines")
+print(f"result: {len(labels) - n_open} closed lines, {n_open} open lines", flush=True)
 assert not any(labels[:N_CLOSED]), "a core-seeded line escaped: move RHO_WALL or seeds"
 assert any(labels[N_CLOSED:]), "no edge-seeded line escaped: extend MAXTIME"
 
@@ -171,4 +171,4 @@ buffer = io.BytesIO()
 fig.savefig(buffer, format="png", dpi=100)
 plt.close(fig)
 Image.open(buffer).convert("RGB").quantize(256, dither=Image.Dither.NONE).save(OUTPUT_DIR / "closed_open_vacuum_poincare.png", optimize=True)
-print(f"wrote {OUTPUT_DIR / 'closed_open_vacuum_poincare.png'}")
+print(f"wrote {OUTPUT_DIR / 'closed_open_vacuum_poincare.png'}", flush=True)

@@ -201,4 +201,4 @@ def frame(it):
 
 
 FuncAnimation(fig, frame, frames=range(0, len(times), MOVIE_STRIDE)).save(out / "hsx_fci_blob.gif", writer=PillowWriter(fps=5))
-print(f"saved {out / 'hsx_fci_blob.gif'}; render {time.perf_counter() - start:.1f} s")
+print(f"saved {out / 'hsx_fci_blob.gif'}; render {time.perf_counter() - start:.1f} s", flush=True)

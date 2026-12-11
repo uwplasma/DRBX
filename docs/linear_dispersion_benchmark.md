@@ -19,7 +19,7 @@ and the oscillation frequency `|Omega|` of every eigenmode.
 
 Two entry points, one engine:
 
-- **Analytic dispersion operators** — for a single Fourier mode of a reduced
+- **Analytic dispersion operators**, for a single Fourier mode of a reduced
   model, `A` is a small complex matrix written down from the linearized
   equations (`resistive_drift_wave_operator`, `shear_alfven_operator`,
   `interchange_operator` in
@@ -27,7 +27,7 @@ Two entry points, one engine:
   operators are assembled from the model equations, diagonalizing them
   *reproduces* the analytic dispersion relations rather than having those
   relations wired in.
-- **The general engine** — `jacobian_operator(rhs, equilibrium)` builds `A`
+- **The general engine**, `jacobian_operator(rhs, equilibrium)` builds `A`
   from *any* right-hand side with `jax.jacfwd` (no hand derivation), and
   `eigenmodes(A)` returns growth rates, frequencies, and eigenvectors sorted
   by growth ([`linear/eigen.py`](../src/drbx/linear/eigen.py)). States must
@@ -63,7 +63,7 @@ curved and non-axisymmetric geometry elsewhere in the suite:
 - **The real nonlinear model.** The general engine linearizes the full
   pseudo-spectral Hasegawa-Wakatani model (realified spectral state) and
   recovers the analytic single-mode operator to ~1e-15
-  (`test_general_engine_linearizes_the_hasegawa_wakatani_model`) — the check
+  (`test_general_engine_linearizes_the_hasegawa_wakatani_model`), the check
   that `jacobian_operator` is trustworthy on production right-hand sides.
 - **Helical flux tube.** A single Fourier mode of the nonlinear
   Hasegawa-Wakatani model grows at the resistive drift-wave operator's

@@ -5,8 +5,8 @@ rotational transform is sheared, ``iota(x)`` rising from axis to edge, and
 resonant radial field perturbations ``B^x ~ eps sin(m theta - n zeta)`` open
 magnetic island chains at the rational surfaces ``iota = n/m``. With two
 overlapping chains the edge becomes stochastic: edge field lines wander
-radially and strike the wall — genuinely **open** field lines whose endpoint
-masks come from the field-line tracer, not from a hand-placed limiter — while
+radially and strike the wall, genuinely **open** field lines whose endpoint
+masks come from the field-line tracer, not from a hand-placed limiter, while
 the core below the resonances stays closed. This is the analytic island-divertor
 configuration of the B8 benchmark ladder rung.
 
@@ -17,7 +17,7 @@ The field components (contravariant, with ``J`` the metric Jacobian):
     B^x     = (c / J) * sum_k eps_k * sin(m_k theta - n_k zeta)
 
 so field lines obey ``dx/dzeta = sum_k eps_k sin(m_k theta - n_k zeta)`` and
-``dtheta/dzeta = iota(x)`` — the standard perturbed-twist-map form whose island
+``dtheta/dzeta = iota(x)``, the standard perturbed-twist-map form whose island
 half-width at a resonance is ``sqrt(eps m / iota')``. The helper
 :func:`island_divertor_field_line_rhs` exposes exactly that reduced system for
 Poincare / connection-length studies, and the full :class:`FciGeometry3D` uses
@@ -168,10 +168,10 @@ def build_island_divertor_geometry(
     With ``open_field_line_masks=True`` the endpoint masks come from
     multi-transit field-line tracing (:func:`island_divertor_connection_length`):
     a cell is an open endpoint if its field line leaves the radial domain within
-    ``mask_max_transits`` toroidal transits — the island-divertor scrape-off
+    ``mask_max_transits`` toroidal transits, the island-divertor scrape-off
     layer *emerges from the field itself* (stochastic-edge lines are open with
     finite connection length, core lines stay closed). ``construct_fci_maps``
-    additionally traces the one-cell FCI parallel maps for the operators.
+    also traces the one-cell FCI parallel maps for the operators.
     """
 
     nx, ny, nz = shape

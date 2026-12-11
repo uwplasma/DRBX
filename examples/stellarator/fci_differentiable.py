@@ -70,14 +70,14 @@ OUTPUT_DIR = Path(__file__).resolve().parents[2] / "output" / "fci_differentiabl
 
 # --------------- Geometry + fixed-wall FCI operator scaffold ----------------
 OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
-print("[setup] building shifted-torus geometry and FCI operator scaffold...")
+print("[setup] building shifted-torus geometry and FCI operator scaffold...", flush=True)
 ctx = build_context(
     SHAPE, sigma=SIGMA, rho_star=RHO_STAR, x_min=X_MIN, x_max=X_MAX,
     r0=R0, alpha_value=ALPHA_VALUE, iota=IOTA, c_phi=C_PHI,
 )
 
 # Sanity: a single RHS evaluation must be finite before we trust a rollout.
-print("[setup] evaluating one two-field FCI RHS on the seeded state...")
+print("[setup] evaluating one two-field FCI RHS on the seeded state...", flush=True)
 seed_state = seeded_initial_state(ctx, AMP0, m1=M1, n1=N1, m2=M2, n2=N2)
 rhs0 = single_rhs(ctx, seed_state)
 rhs_finite = bool(
@@ -86,29 +86,29 @@ rhs_finite = bool(
 )
 
 # --------------- Differentiable rollout + gradient checks -------------------
-print(f"[rollout] compiling and differentiating the {N_STEPS}-step RK4 rollout...")
+print(f"[rollout] compiling and differentiating the {N_STEPS}-step RK4 rollout...", flush=True)
 report = differentiability_report(ctx, amp0=AMP0, n_steps=N_STEPS, dt=DT, fd_step=FD_STEP)
-print("[rollout] single-RHS gradient witness...")
+print("[rollout] single-RHS gradient witness...", flush=True)
 single = single_rhs_grad_and_fd(ctx, amp0=AMP0, fd_step=FD_STEP)
 
-print("=" * 72)
-print("Differentiable drift-reduced FCI model on a non-axisymmetric flux tube")
-print("=" * 72)
-print(f"geometry shape         : {tuple(int(s) for s in ctx.geometry.shape)}  (sigma={SIGMA})")
-print(f"rollout                : {N_STEPS} RK4 steps, dt={DT:g}, rho_star={RHO_STAR:g}")
-print(f"single-RHS finite      : {rhs_finite}")
-print(f"rollout state finite   : {report['finite']}  (max|n|={report['density_max']:.4e}, max|v|={report['v_parallel_max']:.4e})")
-print("-" * 72)
-print("MULTI-STEP ROLLOUT  d(density variance)/d(amp):")
-print(f"  jax.grad             : {report['grad']:.10e}")
-print(f"  central FD (h={FD_STEP:g}) : {report['fd']:.10e}")
-print(f"  relative error       : {report['rel_error']:.3e}")
-print("-" * 72)
-print("SINGLE-RHS witness  d(density variance)/d(amp):")
-print(f"  jax.grad             : {single['grad']:.10e}")
-print(f"  central FD           : {single['fd']:.10e}")
-print(f"  relative error       : {single['rel_error']:.3e}")
-print("=" * 72)
+print("=" * 72, flush=True)
+print("Differentiable drift-reduced FCI model on a non-axisymmetric flux tube", flush=True)
+print("=" * 72, flush=True)
+print(f"geometry shape         : {tuple(int(s) for s in ctx.geometry.shape)}  (sigma={SIGMA})", flush=True)
+print(f"rollout                : {N_STEPS} RK4 steps, dt={DT:g}, rho_star={RHO_STAR:g}", flush=True)
+print(f"single-RHS finite      : {rhs_finite}", flush=True)
+print(f"rollout state finite   : {report['finite']}  (max|n|={report['density_max']:.4e}, max|v|={report['v_parallel_max']:.4e})", flush=True)
+print("-" * 72, flush=True)
+print("MULTI-STEP ROLLOUT  d(density variance)/d(amp):", flush=True)
+print(f"  jax.grad             : {report['grad']:.10e}", flush=True)
+print(f"  central FD (h={FD_STEP:g}) : {report['fd']:.10e}", flush=True)
+print(f"  relative error       : {report['rel_error']:.3e}", flush=True)
+print("-" * 72, flush=True)
+print("SINGLE-RHS witness  d(density variance)/d(amp):", flush=True)
+print(f"  jax.grad             : {single['grad']:.10e}", flush=True)
+print(f"  central FD           : {single['fd']:.10e}", flush=True)
+print(f"  relative error       : {single['rel_error']:.3e}", flush=True)
+print("=" * 72, flush=True)
 
 # ------------------------------- Summary ------------------------------------
 summary = {
@@ -133,12 +133,12 @@ summary = {
 }
 summary_path = OUTPUT_DIR / "fci_differentiable_summary.json"
 summary_path.write_text(json.dumps(summary, indent=2))
-print(f"[done] wrote {summary_path}")
+print(f"[done] wrote {summary_path}", flush=True)
 
 # ------------------------------- Figure -------------------------------------
 # Left: evolved density fluctuation in one poloidal plane. Right: the objective
 # J(amp) sampled around amp0 with the autodiff tangent overlaid.
-print("[figure] rendering density slice and grad-vs-FD panel...")
+print("[figure] rendering density slice and grad-vs-FD panel...", flush=True)
 final_state = report["final_state"]
 density = np.asarray(final_state.density, dtype=np.float64)
 
@@ -194,5 +194,5 @@ ax1.grid(True, linestyle=":", alpha=0.5)
 figure_path = OUTPUT_DIR / "fci_differentiable.png"
 fig.savefig(figure_path, dpi=200)
 plt.close(fig)
-print(f"[done] wrote {figure_path}")
-print(f"[time] total wall-clock {time.perf_counter() - _T0:.1f} s")
+print(f"[done] wrote {figure_path}", flush=True)
+print(f"[time] total wall-clock {time.perf_counter() - _T0:.1f} s", flush=True)

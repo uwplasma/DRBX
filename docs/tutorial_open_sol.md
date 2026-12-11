@@ -1,4 +1,4 @@
-# Tutorial: Building an Open SOL — Sheath, Neutrals, Detachment
+# Tutorial: Building an Open SOL, Sheath, Neutrals, Detachment
 
 This tutorial builds up the scrape-off-layer (SOL) physics ladder in three
 steps, each one a runnable example:
@@ -16,7 +16,7 @@ The equations for each stage are on
 [Open-Field-Line SOL](open_field_line_sol.md) and
 [Neutrals and Recycling](neutrals_recycling.md).
 
-## Step 1 — the open flux tube and the two-point steady state
+## Step 1, the open flux tube and the two-point steady state
 
 ![Open SOL flux tube](media/open_sol_flux_tube.png)
 
@@ -30,7 +30,7 @@ from drbx.geometry import build_open_slab_geometry
 geometry = build_open_slab_geometry(SHAPE, parallel_length=PARALLEL_LENGTH)
 ```
 
-with `SHAPE = (1, 1, 200)` — one flux tube, 200 parallel cells — and
+with `SHAPE = (1, 1, 200)`, one flux tube, 200 parallel cells, and
 `PARALLEL_LENGTH = 40.0` (the target-to-target connection length, normalized).
 The forward field-line map exits the domain at `z = L` and the backward map at
 `z = 0`, so the FCI endpoint masks mark exactly the two target planes. Every
@@ -74,14 +74,14 @@ sheath = compute_fci_sheath_recycling(
 
 With `TE = TI = 0.5` the sheath sound speed \(\sqrt{T_e + T_i} = 1\) matches
 the transport model's `c_s`, so the Bohm flux the closure reports equals the
-flux the flux tube actually drained — and the particle-recycling and
+flux the flux tube actually drained, and the particle-recycling and
 zero-current identities close to ~1e-16. Run it:
 
 ```bash
 PYTHONPATH=src python examples/sol/open_sol_flux_tube.py
 ```
 
-## Step 2 — neutrals, recycling, and the onset of detachment
+## Step 2, neutrals, recycling, and the onset of detachment
 
 ![Recycling SOL](media/recycling_sol.png)
 
@@ -93,7 +93,7 @@ half-domain (stagnation midplane at `z = 0`, one target at `z = L`):
 
 ```python
 params = SolRecyclingParameters(
-    parallel_length=30.0,      # metres — sets the *physical* atomic-rate scale
+    parallel_length=30.0,      # metres, sets the *physical* atomic-rate scale
     upstream_density=4.0,      # normalized; Dirichlet-pinned at z = 0
     recycling_fraction=0.95,   # R: fraction of target ion flux returned as neutrals
     neutral_diffusion=8.0,     # parallel diffusion enhancement (kinetic proxy)
@@ -112,7 +112,7 @@ Parameter reasoning:
   `TARGET_EV = 1.5`, quadratic in between via
   `linear_target_temperature_profile`): hot attached upstream, cold recycling
   region at the plate. Imposing \(T(z)\) sidesteps the stiff
-  conduction/radiation energy balance — that is exactly what Step 3 adds.
+  conduction/radiation energy balance, that is exactly what Step 3 adds.
 - **`recycling_fraction = 0.95`** is a typical divertor value (5% pumped);
   `1.0` gives a fully recycling target, `0.0` recovers Step 1.
 - **`neutral_diffusion = 8.0`** enhances the fluid neutral diffusivity as a
@@ -125,7 +125,7 @@ Parameter reasoning:
 The script relaxes a reference case, printing the target Mach number, target
 flux, and neutral cushion per chunk, then scans
 `UPSTREAM_SCAN = [1, 2, 4, 8, 12]`. The physics to watch: as upstream density
-rises, charge-exchange + recombination friction **chokes the flow** — the
+rises, charge-exchange + recombination friction **chokes the flow**, the
 target Mach number falls toward and below 1. That is the onset of detachment,
 with the temperature still held fixed.
 
@@ -133,7 +133,7 @@ with the temperature still held fixed.
 PYTHONPATH=src python examples/sol/recycling_sol.py
 ```
 
-## Step 3 — evolved temperature: the SD1D benchmark
+## Step 3, evolved temperature: the SD1D benchmark
 
 ![B6 SD1D 13.6 eV scan](media/b6_detachment.png)
 
@@ -164,7 +164,7 @@ excitation, which are not in this model.
 PYTHONPATH=src python examples/benchmarks/b6_detachment_sd1d.py
 ```
 
-## Coda — controlling the target temperature with a gradient
+## Coda, controlling the target temperature with a gradient
 
 The steady state is differentiable through the implicit-function theorem, so
 "find the upstream density that puts the target at 10 eV" is a Newton

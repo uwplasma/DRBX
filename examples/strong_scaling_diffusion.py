@@ -14,7 +14,7 @@ three modes:
 
 The XLA host device count must be fixed before JAX starts, so every measurement
 runs the short ``WORKER_CODE`` below in a fresh ``python -c`` subprocess. The
-default is a laptop-sized sweep, not the office-scale measurement quoted in the
+default is a laptop-sized sweep, not the larger measurement quoted in the
 docs (that used ``CPU_DEVICE_COUNTS = (1, 2, 4, 8)``).
 
 Run from the repository root:
@@ -46,7 +46,7 @@ from drbx.validation.autodiff_diffusion import StrongScalingPoint, compute_stron
 
 # ---- PARAMETERS ----
 OUTPUT_ROOT = Path("docs/data/strong_scaling_diffusion_artifacts")  # artifact root (cwd-relative)
-CPU_DEVICE_COUNTS = (1, 2, 4)   # laptop-sized sweep; office-scale runs use (1, 2, 4, 8)
+CPU_DEVICE_COUNTS = (1, 2, 4)   # laptop-sized sweep; larger runs use (1, 2, 4, 8)
 TOTAL_BATCH = 16                # fixed global workload; must divide by every device count
 NX, NY = 256, 32                # grid points per sample
 TIMESTEP = 3.0                  # rollout output interval
@@ -54,7 +54,7 @@ STEPS = 8                       # rollout steps each gradient flows through
 REPEATS = 3                     # timed repetitions per point (best time is kept)
 RUN_REMOTE_GPU = False          # set True to add remote-GPU points over SSH
 GPU_DEVICE_COUNTS = (1, 2)      # GPU counts measured when RUN_REMOTE_GPU is True
-REMOTE_HOST = "office"          # SSH host with CUDA GPUs and a python3 + jax install
+REMOTE_HOST = ""                # Set the SSH host name to run the optional GPU sweep
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 WORKER_CODE = """
@@ -64,6 +64,7 @@ from jax import jit, pmap, value_and_grad, vmap
 from drbx.validation.autodiff_diffusion import build_diffusion_autodiff_setup, objective_for_physical_parameters
 r = json.loads(REQUEST); n = r["device_count"]; total = r["total_batch"]
 assert jax.local_device_count() == n, f"expected {n} devices, found {jax.local_device_count()}"
+print(f"{r['backend']} worker {n} device(s): build the diffusion objective", file=sys.stderr, flush=True)
 setup = build_diffusion_autodiff_setup(nx=r["nx"], ny=r["ny"], timestep=r["timestep"], steps=r["steps"])
 batch = jnp.stack([jnp.linspace(a, b, total, dtype=jnp.float64) for a, b in
                    ((0.22, 0.52), (0.08, 0.24), (0.30, 0.70), (0.08, 0.18))], axis=1)
@@ -72,13 +73,15 @@ def local(p):
     return jnp.sum(v), g
 fn = jit(local) if n == 1 else pmap(local)
 if n > 1: batch = batch.reshape(n, total // n, 4)
+print(f"{r['backend']} worker {n} device(s): compile the objective and gradient", file=sys.stderr, flush=True)
 jax.block_until_ready(fn(batch))
 t = []
-for _ in range(r["repeats"]):
+for repeat in range(1, r["repeats"] + 1):
+    print(f"{r['backend']} worker {n} device(s): timed repeat {repeat}/{r['repeats']}", file=sys.stderr, flush=True)
     s = time.perf_counter(); jax.block_until_ready(fn(batch)); t.append(time.perf_counter() - s)
 print(json.dumps({"backend": r["backend"], "device_count": n, "total_batch": total, "local_batch": total // n,
                   "parallel_kind": "single_device" if n == 1 else "pmap", "timings": t,
-                  "best_seconds": min(t), "mean_seconds": float(np.mean(t))}, sort_keys=True))
+                  "best_seconds": min(t), "mean_seconds": float(np.mean(t))}, sort_keys=True), flush=True)
 """
 THREAD_ENV = {k: "1" for k in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS",
                                "VECLIB_MAXIMUM_THREADS", "NUMEXPR_NUM_THREADS")}
@@ -110,15 +113,16 @@ def report(label, result):
 
 wall_start = time.perf_counter()
 print(f"strong scaling: batch {TOTAL_BATCH}, grid {NX}x{NY}, {STEPS} steps, {REPEATS} repeats, "
-      f"CPU device counts {CPU_DEVICE_COUNTS}")
+      f"CPU device counts {CPU_DEVICE_COUNTS}", flush=True)
 
 # --- CPU process group: n single-device workers, each with TOTAL_BATCH / n samples ---
-print("CPU process-group sweep...")
+print("CPU process-group sweep...", flush=True)
 cpu_results = []
 for n in CPU_DEVICE_COUNTS:
+    print(f"Launch {n} CPU worker(s)", flush=True)
     procs = [subprocess.Popen([sys.executable, "-c", worker_source("cpu", 1, TOTAL_BATCH // n)],
                               cwd=REPO_ROOT, env=child_env(SINGLE_THREAD_XLA), text=True,
-                              stdout=subprocess.PIPE, stderr=subprocess.PIPE) for _ in range(n)]
+                              stdout=subprocess.PIPE) for _ in range(n)]
     workers = [last_json(*p.communicate(timeout=300), p.returncode, f"cpu worker ({n})") for p in procs]
     cpu_results.append({"backend": "cpu", "device_count": n, "parallel_kind": "process_group",
                         "total_batch": TOTAL_BATCH, "local_batch": TOTAL_BATCH // n,
@@ -127,12 +131,13 @@ for n in CPU_DEVICE_COUNTS:
     report(f"{n} process(es)", cpu_results[-1])
 
 # --- CPU host pmap: one process with n forced host devices ---------------------------
-print("CPU host-pmap sweep...")
+print("CPU host-pmap sweep...", flush=True)
 pmap_results = []
 for n in CPU_DEVICE_COUNTS:
+    print(f"Launch host pmap with {n} device(s)", flush=True)
     env = child_env(f"--xla_force_host_platform_device_count={n} {SINGLE_THREAD_XLA}")
     done = subprocess.run([sys.executable, "-c", worker_source("cpu", n, TOTAL_BATCH)], cwd=REPO_ROOT,
-                          env={**env, "DRBX_HOST_DEVICE_COUNT": str(n)}, capture_output=True, text=True, timeout=300)
+                          env={**env, "DRBX_HOST_DEVICE_COUNT": str(n)}, stdout=subprocess.PIPE, text=True, timeout=300)
     pmap_results.append({**last_json(done.stdout, done.stderr, done.returncode, f"host pmap ({n})"),
                          "parallel_kind": "host_pmap"})
     report(f"{n} host device(s)", pmap_results[-1])
@@ -140,24 +145,27 @@ for n in CPU_DEVICE_COUNTS:
 # --- optional remote GPU sweep -------------------------------------------------------
 gpu_results = []
 if RUN_REMOTE_GPU:
+    if not REMOTE_HOST:
+        raise ValueError("Set REMOTE_HOST for the GPU sweep")
     remote = f"/tmp/drbx_strong_scaling_{int(time.time())}"
-    print(f"staging src to {REMOTE_HOST}:{remote} for the GPU sweep...")
+    print(f"staging src to {REMOTE_HOST}:{remote} for the GPU sweep...", flush=True)
     try:
         stage = subprocess.run(["bash", "-c", f"tar czf - src | ssh -o BatchMode=yes {shlex.quote(REMOTE_HOST)} "
                                 f"{shlex.quote(f'mkdir -p {remote} && tar xzf - -C {remote}')}"],
                                cwd=REPO_ROOT, capture_output=True, text=True, timeout=300)
         last_json("{}", stage.stderr, stage.returncode, "remote staging")
         for n in GPU_DEVICE_COUNTS:
-            cmd = (f"cd {remote} && CUDA_VISIBLE_DEVICES={','.join(map(str, range(n)))} PYTHONPATH={remote}/src "
+            print(f"Launch GPU worker with {n} device(s)", flush=True)
+            cmd = (f"cd {remote} && CUDA_VISIBLE_DEVICES={','.join(map(str, range(n)))} XLA_PYTHON_CLIENT_PREALLOCATE=false PYTHONPATH={remote}/src "
                    f"python3 -c {shlex.quote(worker_source('gpu', n, TOTAL_BATCH))}")
             done = subprocess.run(["ssh", "-o", "BatchMode=yes", REMOTE_HOST, cmd],
-                                  capture_output=True, text=True, timeout=300)
+                                  stdout=subprocess.PIPE, text=True, timeout=300)
             gpu_results.append(last_json(done.stdout, done.stderr, done.returncode, f"gpu worker ({n})"))
             report(f"{n} GPU(s)", gpu_results[-1])
     finally:
         subprocess.run(["ssh", "-o", "BatchMode=yes", REMOTE_HOST, f"rm -rf {remote}"], capture_output=True, timeout=120)
 else:
-    print("remote GPU sweep skipped (set RUN_REMOTE_GPU = True to enable it)")
+    print("remote GPU sweep skipped (set RUN_REMOTE_GPU = True to enable it)", flush=True)
 
 
 def points(results, backend):
@@ -172,7 +180,7 @@ if not gpu_results and analysis_path.exists():  # keep previously measured GPU p
     gpu_points = [StrongScalingPoint(**e) for e in old.get("gpu", [])]
     gpu_results = list(old.get("raw_results", {}).get("gpu", []))
     if gpu_points:
-        print(f"kept {len(gpu_points)} previously measured GPU point(s) from {analysis_path}")
+        print(f"kept {len(gpu_points)} previously measured GPU point(s) from {analysis_path}", flush=True)
 
 # --- write the analysis JSON and the plot --------------------------------------------
 analysis_path.parent.mkdir(parents=True, exist_ok=True)
@@ -184,7 +192,7 @@ analysis_path.write_text(json.dumps({
     "gpu": [p.__dict__ for p in gpu_points],
     "raw_results": {"cpu": cpu_results, "cpu_host_pmap": pmap_results, "gpu": gpu_results},
 }, indent=2, sort_keys=True), encoding="utf-8")
-print(f"wrote analysis JSON: {analysis_path}")
+print(f"wrote analysis JSON: {analysis_path}", flush=True)
 
 figure, axes = plt.subplots(1, 2, figsize=(12.8, 4.8), constrained_layout=True)
 for label, pts, color in (("CPU (local process group)", cpu_points, "#1d3557"),
@@ -209,5 +217,5 @@ plot_path = OUTPUT_ROOT / "images" / "strong_scaling_diffusion.png"
 plot_path.parent.mkdir(parents=True, exist_ok=True)
 figure.savefig(plot_path, dpi=220)
 plt.close(figure)
-print(f"wrote scaling plot: {plot_path}")
-print(f"total wall time: {time.perf_counter() - wall_start:.1f} s")
+print(f"wrote scaling plot: {plot_path}", flush=True)
+print(f"total wall time: {time.perf_counter() - wall_start:.1f} s", flush=True)
