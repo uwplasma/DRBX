@@ -63,9 +63,11 @@ def test_scalar_limiter_uses_the_stiffness_of_each_field():
     mass = nodes.put({0: np.array([1., 2., 3., 4.])}, mesh)
     state = nodes.put({0: np.tile([0., 1., 2., 3.], (3, 1)).T}, mesh)
     rhs, stats = afc.scalar_diffusion(native, heat, state, chi, mass)
+    q = dict(dirichlet_row_abs_sum=jnp.ones(4), dirichlet_mass=jnp.ones(4))
     bounds, dt = owner_timestep(SimpleNamespace(plan=SimpleNamespace(
-        afc=native, electron_afc=heat, chi=chi, wall_ops=SimpleNamespace(H=mass))))
+        afc=native, electron_afc=heat, chi=jnp.r_[chi, 1., 1., 1.], wall_ops=SimpleNamespace(H=mass), q=q)))
     np.testing.assert_allclose(bounds['bounds_n_Te_Ti'], [.5, .05, 1/6])
+    np.testing.assert_allclose(bounds['bounds_Vi_Ve'], [2., 2.])
     np.testing.assert_allclose(dt, .045)
     np.testing.assert_allclose(rhs[:, 1], 10*rhs[:, 0], atol=2e-6)
     np.testing.assert_allclose(rhs[:, 2], 3*rhs[:, 0], atol=2e-6)

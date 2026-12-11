@@ -125,7 +125,7 @@ def owner_actions(resolution, *, switches, face_record_chunk=None, optimistic_re
         heat_flux = plan.endpoint['weight']*jax.lax.stop_gradient(cl.residual.surface_heat)
         heat_load = plan.endpoint['heat_lift'].transpose_apply(heat_flux[:,None])[:,0]
         scalar = scalar.at[:,1].add(heat_load/hp)
-        velocity = (viscous_load-KD@physical[:,3:5])*plan.chi[3:5]/hp[:,None]
+        velocity = (viscous_load-KD@physical[:,3:5])*plan.chi[3:5]/data['dirichlet_mass'][:,None]
         vorticity = -(KN@physical[:,5:6])*plan.chi[5]/hp[:,None]
         parallel += jnp.column_stack((scalar,velocity,vorticity))
         aux['wall_flux'] = jnp.sum(plan.endpoint['weight']*hit[:,0]*hit[:,3])
@@ -161,14 +161,25 @@ def owner_actions(resolution, *, switches, face_record_chunk=None, optimistic_re
 
 
 def owner_timestep(resolution):
-    """Locked global AFC bound and step size."""
+    """Locked global step size from the n/Te/Ti positivity bounds and the Vi/Ve diffusion bound.
+
+    Vi/Ve parallel diffusion is m dV/dt = -chi K_D V + load with K_D symmetric positive semidefinite,
+    so m^-1 K_D is self-adjoint in the m-weighted norm, with eigenvalues in [0, r] where
+    r = max_i sum_j |K_D[i,j]| / m_i (Gershgorin). Forward Euler then contracts that norm for
+    dt * chi * r <= 2, and so does SSPRK3, a convex mix of forward Euler steps. Short wall legs
+    put a large mu/ell on the diagonal of a small cut-row mass and set this bound.
+    """
     p = resolution.plan
     bound = afc.owner_positivity_bound(p.afc,p.wall_ops.H,p.chi)
     heat = afc.owner_positivity_bound(p.electron_afc,p.wall_ops.H,p.chi)
     bounds = bound['bounds_n_Te_Ti'].at[1].set(heat['bounds_n_Te_Ti'][1])
-    bound = dict(bound,bounds_n_Te_Ti=bounds,minimum=jnp.min(bounds),
-                 electron_low_diagonal_over_Hp_max=heat['low_diagonal_over_Hp_max'])
-    return bound,.9*bound['minimum']
+    rate = jnp.max(p.q['dirichlet_row_abs_sum']/p.q['dirichlet_mass'])
+    velocity = 2/(rate*jnp.asarray(p.chi)[3:5])
+    minimum = jnp.minimum(jnp.min(bounds),jnp.min(velocity))
+    bound = dict(bound,bounds_n_Te_Ti=bounds,bounds_Vi_Ve=velocity,minimum=minimum,
+                 electron_low_diagonal_over_Hp_max=heat['low_diagonal_over_Hp_max'],
+                 dirichlet_row_sum_over_mass_max=rate)
+    return bound,.9*minimum
 
 
 def owner_step(rhs,U,t,h,*,prepare,project,observe,m0):
