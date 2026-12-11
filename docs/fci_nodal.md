@@ -115,7 +115,7 @@ Use a TOML deck with `[model] backend = "fci_nodal"`. The
 | `[fci_nodal]` | `case_dir` holds build and run products. `resolution` sets the nodal resolution and number of eta planes. `symmetry` and `field_periods` set the geometry layout. `owners` sets the number of owner slabs and defaults to one. `threads` is a positive integer and defaults to two. |
 | `[geometry]` | Device paths and currents, polygon `rings` and `polygon_trace_substeps`, dense metric `resolution`, fixed map and fit settings. |
 | `[field_filter]` | `max_harmonic_per_period`, `samples_per_period` and `table_grid` set the shared field table. |
-| `[mms]` | `wall_law` selects `conducting_wall` or `floating_wall`. `field_profile` selects `wall_flat_temperature` or `prescribed_wall_heat_flux`. `max_steps` caps the advance. `capture_static_rhs` records the initial RHS. Owner launch options configure CPU execution. |
+| `[mms]` | `wall_law` selects `conducting_wall` or `floating_wall`. `field_profile` selects `wall_flat_temperature` or `prescribed_wall_heat_flux`. `max_steps` caps the advance. `capture_static_rhs` records the initial RHS. The owner launch and device settings select how the advance runs. |
 
 Set the MAKEGRID and vessel paths in `examples/inputs/fci_nodal_mms.toml`.
 The example uses the shipped vessel and an external MAKEGRID archive.
@@ -249,8 +249,8 @@ hold at least four planes. For example, at resolution 16 with two owners, the sl
 have eight planes each.
 
 Omit `owners` for one slab, or set it in `[fci_nodal]` to split the full
-layout into several slabs. Use a separate case directory when changing the
-owner count.
+layout into several slabs, including at resolution 32 and above. Use a separate
+case directory when changing the owner count.
 
 Each rank reads its addressable operator sections and shared layout metadata.
 The run writes `node_ids.npy` and `nodal_state.npy` under its owner directories
@@ -269,8 +269,9 @@ records evaluated in each scan step of the advance. When omitted, the run uses
 the value stored in the built operators. The override is part of the run and
 checkpoint identity. With local launch and one owner, the advance runs on
 the first GPU that JAX finds (`mms.device = "auto"`, the default) and on CPU
-otherwise; set `mms.device = "cpu"` or `"gpu"` to choose. Build, wall data and
-preparation run on CPU. GPU results agree with CPU results to
+otherwise. Set `mms.device = "gpu"` to advance with local launch on the first
+visible GPUs, one per owner, or set `mms.device = "cpu"` to use CPU. Build,
+wall data and preparation run on CPU. GPU results agree with CPU results to
 round-off, with last-bit differences expected. Supply a GPU-enabled JAX
 installation matching the installed JAX version. DRBX does not install it.
 
@@ -280,9 +281,10 @@ face or wall record needs recovery, the worker repeats that evaluation with
 the full program and uses its result. Keep the face-record chunk at the
 stored value on GPU because the full program is slow with larger chunks.
 
-With `mms.launch_mode = "local"` (default), a single process uses one JAX CPU
-device per owner. With `"per_owner"`, the advance uses one process and one CPU
-device per owner, coordinated over loopback on one machine. With
+With `mms.launch_mode = "local"` (default), a single process uses one JAX
+device per owner on the selected platform. With `"per_owner"`, the advance
+uses one process and one CPU device per owner, coordinated over loopback on
+one machine. With
 `"scheduler"`, the driver appends a rank entry to `mms.rank_command`
 and invokes it once. Supply the command and its arguments as a TOML list.
 The command must start exactly one task per owner, pass the appended command
