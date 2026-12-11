@@ -13,7 +13,8 @@ def pytest_configure(config):
         config.addinivalue_line('markers', 'slow: excluded from the fast research gate')
     for rule in ('fast: data-free checks in seconds',
                  'pinned_case: opt-in identity checks on a current resolution 16 reference',
-                 'rebuild_case: opt-in cold device-to-step resolution 16 checks'):
+                 'rebuild_case: opt-in cold device-to-step resolution 16 checks',
+                 'synthetic_case: cold build and MMS steps on an analytic device, minutes'):
         config.addinivalue_line('markers', rule)
 
 
@@ -31,7 +32,7 @@ def pytest_collection_modifyitems(items):
     for item in items:
         if not item.path.is_relative_to(test_root):
             continue
-        if item.get_closest_marker('pinned_case') or item.get_closest_marker('rebuild_case'):
+        if any(item.get_closest_marker(name) for name in ('pinned_case', 'rebuild_case', 'synthetic_case')):
             item.add_marker(pytest.mark.slow)
         else:
             item.add_marker(pytest.mark.fast)

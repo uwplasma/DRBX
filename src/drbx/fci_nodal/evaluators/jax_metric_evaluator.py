@@ -321,51 +321,34 @@ class JaxMetricEvaluator:
             pm1, p = p, pn
         return jnp.stack(values, axis=-1)
 
-    def _basis_for_mode(self, u, mode: int, *, derivative: bool = False, theta_over_u: bool = False):
-        degree = self.radial_degree
-        a = abs(int(mode))
+    def _radial_basis(self, u, mode: int, *, derivative=False, theta_over_u=False):
+        """Evaluate only the Zernike orders |m|, |m|+2, ... of one mode."""
+        a = abs(mode)
+        count = (self.radial_degree - a) // 2
+        if count < 0:
+            return jnp.zeros((u.size, 0), dtype=u.dtype)
         x = 2.0 * u * u - 1.0
-        orders = tuple(range(a, degree + 1, 2))
-        sequence = self._jacobi_sequence(x, (degree - a) // 2, 0, a)
+        sequence = self._jacobi_sequence(x, count, 0, a)
         if theta_over_u:
+            # The m=0 angular derivative vanishes. The |m|=1 axis limit is finite.
             if a == 0:
-                return jnp.zeros((u.size, degree + 1), dtype=jnp.float64)
-            # The only nonzero axis limit is m=+/-1.  This expression is
-            # finite at u=0 and agrees with the analytic limit used by the
-            # NumPy evaluator.
-            if a == 1:
-                values = self._jacobi_sequence(x, (degree - 1) // 2, 0, 1)
-            else:
-                values = (u ** (a - 1))[..., None] * sequence
-            full = jnp.zeros((u.size, degree + 1), dtype=jnp.float64)
-            return full.at[:, jnp.asarray(orders)].set(values)
-
-        radial = (u ** a)[..., None] * sequence
-        full = jnp.zeros((u.size, degree + 1), dtype=jnp.float64)
-        full = full.at[:, jnp.asarray(orders)].set(radial)
+                return jnp.zeros_like(sequence)
+            return (u ** (a - 1))[:, None] * sequence
+        radial_power = (u ** a)[:, None]
         if not derivative:
-            return full
+            return radial_power * sequence
+        first = a * (u ** (a - 1))[:, None] * sequence if a else jnp.zeros_like(sequence)
+        if count == 0:
+            return first
+        derivative_sequence = self._jacobi_sequence(x, count - 1, 1, a + 1)
+        factors = (2.0 * u[:, None]) * (jnp.arange(1, count + 1) + a + 1.0)
+        second = radial_power * factors * derivative_sequence
+        return first + jnp.concatenate((jnp.zeros_like(first[:, :1]), second), axis=1)
 
-        derivative_values = []
-        derivative_sequence = (
-            self._jacobi_sequence(x, (degree - a) // 2 - 1, 1, a + 1)
-            if (degree - a) // 2 > 0
-            else None
-        )
-        for column, k in enumerate(range((degree - a) // 2 + 1)):
-            p = sequence[:, k]
-            if a:
-                first = float(a) * (u ** (a - 1)) * p
-            else:
-                first = jnp.zeros_like(u)
-            if k:
-                second = (u ** a) * (2.0 * u * (float(k) + a + 1.0)) * derivative_sequence[:, k - 1]
-            else:
-                second = jnp.zeros_like(u)
-            derivative_values.append(first + second)
-        derivative = jnp.stack(derivative_values, axis=-1)
-        derivative_full = jnp.zeros((u.size, degree + 1), dtype=jnp.float64)
-        return derivative_full.at[:, jnp.asarray(orders)].set(derivative)
+    def _basis_for_mode(self, u, mode: int, *, derivative=False, theta_over_u=False):
+        values = self._radial_basis(u, mode, derivative=derivative, theta_over_u=theta_over_u)
+        full = jnp.zeros((u.size, self.radial_degree + 1), dtype=jnp.float64)
+        return full.at[:, abs(mode)::2].set(values)
 
     def _channel_values(
         self,
@@ -408,33 +391,30 @@ class JaxMetricEvaluator:
         shape = q.shape[:-1]
         flat = q.reshape((-1, 3))
         u, theta, eta = flat[:, 0], flat[:, 1], flat[:, 2]
-        basis = jnp.stack(
-            [self._basis_for_mode(u, mode) for mode in self.theta_mode_values], axis=0
-        )
-        derivative_basis = jnp.stack(
-            [
-                self._basis_for_mode(u, mode, derivative=True)
-                for mode in self.theta_mode_values
-            ],
-            axis=0,
-        )
-        basis = jnp.moveaxis(basis, 0, 1)
-        derivative_basis = jnp.moveaxis(derivative_basis, 0, 1)
-        tm = jnp.asarray(self.theta_mode_values, dtype=jnp.float64)
+        # Both signed Fourier modes share one radial basis. Contract only
+        # admissible orders, keeping the serialized and PyTree coefficients dense.
+        modes = self.theta_mode_values
+        radial = {m: self._radial_basis(u, m) for m in sorted(set(map(abs, modes)))}
+        radial_du = {m: self._radial_basis(u, m, derivative=True) for m in radial}
+        basis = jnp.concatenate([radial[abs(m)] for m in modes], axis=1)
+        derivative_basis = jnp.concatenate([radial_du[abs(m)] for m in modes], axis=1)
+        terms = [(i, d) for i, m in enumerate(modes)
+                 for d in range(abs(m), self.radial_degree + 1, 2)]
+        mode_index = np.asarray([i for i, d in terms], dtype=np.int32)
+        orders = np.asarray([d for i, d in terms], dtype=np.int32)
+        coefficients = self.coefficients.transpose(1, 3, 0, 2)[mode_index, orders]
+
+        tm = jnp.asarray(modes, dtype=jnp.float64)
         en = jnp.asarray(self.eta_mode_values, dtype=jnp.float64)
         pt = jnp.exp(1j * (theta - self.theta0)[:, None] * tm[None, :])
         pe = jnp.exp(1j * (2.0 * jnp.pi / self.period) * (eta - self.eta0)[:, None] * en[None, :])
-        theta_value = jnp.einsum(
-            "qmd,cmnd,qm->qcn", basis, self.coefficients, pt
-        )
-        theta_du = jnp.einsum(
-            "qmd,cmnd,qm->qcn", derivative_basis, self.coefficients, pt
-        )
+        # Keep basis construction separate from the large spectral contractions.
+        basis, derivative_basis, pt, pe = jax.lax.optimization_barrier((basis, derivative_basis, pt, pe))
+        phase = pt[:, mode_index]
+        theta_value = jnp.einsum("qk,kcn->qcn", basis * phase, coefficients)
+        theta_du = jnp.einsum("qk,kcn->qcn", derivative_basis * phase, coefficients)
         theta_derivative = jnp.einsum(
-            "qmd,cmnd,qm->qcn",
-            basis,
-            self.coefficients,
-            pt * (1j * tm)[None, :],
+            "qk,kcn->qcn", basis * (phase * (1j * tm[mode_index])), coefficients
         )
         values = jnp.einsum("qcn,qn->qc", theta_value, pe).real
         du = jnp.einsum("qcn,qn->qc", theta_du, pe).real

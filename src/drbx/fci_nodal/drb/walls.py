@@ -20,12 +20,13 @@ class WallOps:
     T:object; TT:object; Tc:object; TcT:object; F:object; K:object
     H:object; Om:object; Js:object; curvature_flux:object
     hw:object; bn:object; trace_gram:object; mass_trace_gram:object
-    Y:object; Khit:object; Bdiv:object; Wm:object; A0plus:object; gi:object; wall_foot_to_hit_area_ratio:object
+    A0plus:object; gi:object; wall_foot_to_hit_area_ratio:object
 jax.tree_util.register_dataclass(WallOps,data_fields=list(WallOps.__dataclass_fields__),meta_fields=[])
 
 class Residual(NamedTuple):
-    q_flux:object; q_vi:object; q_current:object; q_law:object
+    q_flux:object; q_vi:object; q_current:object
     p_psi:object; p_omega:object; p_te:object; p_flux:object; p_velocity:object
+    surface_heat:object; surface_vi:object; surface_current:object; surface_law:object
 
 @dataclass(frozen=True)
 class Closure:
@@ -34,11 +35,14 @@ class Closure:
 jax.tree_util.register_dataclass(Closure,data_fields=['residual','z_ext'],meta_fields=['wall_law'])
 
 def make_wall_data(plan,base,*,wall_law,z_ext,residual=None):
-    if plan.wall_ops is None:raise ValueError('Call with_wall_plan first')
-    w=plan.wall_ops;nh=len(plan.q['sg']);nw=len(w.Js)
+    nh, nw = len(plan.q['sg']), len(plan.wall_ops.Js)
     if residual is None:
-        residual=Residual(jnp.zeros((nh,3)),jnp.zeros(nh),jnp.zeros(nh),jnp.zeros((nh,2)),
-            jnp.zeros(nw),jnp.zeros(nw),jnp.zeros(nw),jnp.zeros((nw,3)),jnp.zeros((nw,2)))
+        sites = len(plan.endpoint['weight'])
+        residual = Residual(
+            jnp.zeros((nh,3)), jnp.zeros(nh), jnp.zeros(nh),
+            jnp.zeros(nw), jnp.zeros(nw), jnp.zeros(nw), jnp.zeros((nw,3)), jnp.zeros((nw,2)),
+            jnp.zeros(sites), jnp.zeros(sites), jnp.zeros(sites), jnp.zeros((sites,2)),
+        )
     closure=Closure(residual,jnp.asarray(z_ext).reshape(nw,3),wall_law)
     return base._replace(closure=closure)
 
@@ -102,39 +106,21 @@ def perpendicular_wall_relations(U,plan,closure,*,owner_grid=None):
     return dict(trace=tw,psi=datum,phi=phi,flux=flux,An=An,An_plus=positive,
         sound=sound,ven=ven,inflow=inward,velocity=velocity,z_ext=zext)
 
-def parallel_wall_relations(U,psi,plan,closure,*,hit_active=None):
-    w=plan.wall_ops;p=plan.q;res=jax.tree.map(jax.lax.stop_gradient,closure.residual)
-    r=p['R']@U;arr=qo.trace(p,U);sg=p['sg'];ell=jnp.abs(p['leg'])
-    if hit_active is not None:
-        neutral=jnp.array([1.,1.,1.,0.,0.,0.],dtype=U.dtype)
-        r=jnp.where(hit_active[:,None],r,neutral)
-        arr=jnp.where(hit_active[:,None],arr,neutral)
-        ell=jnp.where(hit_active,ell,1.)
-    thermal=r[:,:3]+(sg*ell)[:,None]*res.q_flux/plan.chi[:3]
-    sound=jnp.sqrt(thermal[:,1]+w.gi*plan.params.tau*thermal[:,2])
-    fast=sg*arr[:,3]>sound
-    target=jnp.where(fast,sg*arr[:,3],sound)  # unsmoothed, derivative on selected side
-    if closure.wall_law==FLOATING_WALL:
-        vi=sg*(target+res.q_vi);ve=vi-res.q_current/thermal[:,0]
-        g=jnp.column_stack([thermal,vi,ve,arr[:,5]])
-    else:
-        dz=thermal-1.;pressure=dz@jnp.array([2.,1.,1.]);effort=dz@jnp.array([2.,1.71,1.])
-        psil=qo.trace(p,psi[:,None])[:,0]-1.
-        L=jnp.array([[1.,0.],[1.,-1.]])
-        physicalL=jnp.broadcast_to(L,(len(r),2,2)).at[:,1,1].set(-1/thermal[:,0])
-        wd=plan.chi[3:5]*jnp.array([1.,1/plan.qparams[1]])/ell[:,None]
-        wd=wd*read_wall_foot_to_hit_area_ratio(plan)[:,None]
-        stress=L.T[None]@(wd[:,:,None]*physicalL)
-        load=jnp.einsum('ij,hj->hi',L.T,wd*r[:,3:5])
-        force=sg[:,None]*jnp.stack([pressure,-effort+psil],1)+load
-        v=jnp.linalg.solve(jnp.eye(2)[None]+w.Y@stress,
-            (jnp.einsum('hij,hj->hi',w.Y,force)+res.q_law)[...,None])[...,0]
-        vi=v[:,0];ve=vi-v[:,1]/thermal[:,0]
-        g=jnp.column_stack([thermal,vi,ve,arr[:,5]])
-    return dict(g=g,foot=r,arriving=arr,sound=sound,fast=fast,target=target)
+def floating_viscous_load(U,plan,closure,hit_active):
+    """Velocity diffusion uses the native traced foot and Dirichlet stiffness."""
+    w,p = plan.wall_ops,plan.q
+    r = jax.tree.map(jax.lax.stop_gradient,closure.residual)
+    ell = jnp.where(hit_active,jnp.abs(p['leg']),1.)
+    neutral = jnp.array([1.,1.,1.,0.,0.,0.],dtype=U.dtype)
+    foot = jnp.where(hit_active[:,None],p['R']@U,neutral)
+    arrival = qo.trace(p,U[:,3:4])[:,0]
+    thermal = foot[:,:3]+(p['sg']*ell)[:,None]*r.q_flux/plan.chi[:3]
+    sound = jnp.sqrt(thermal[:,1]+w.gi*plan.params.tau*thermal[:,2])
+    signed = p['sg']*arrival
+    vi = p['sg']*(jnp.where(signed>sound,signed,sound)+r.q_vi)
+    velocity = jnp.column_stack((vi,vi-r.q_current/thermal[:,0]))
+    return p['RT']@((p['mu']*w.wall_foot_to_hit_area_ratio/ell)[:,None]*velocity)
 
-
-def read_wall_foot_to_hit_area_ratio(plan):return plan.wall_ops.wall_foot_to_hit_area_ratio
 
 def compatible_state(U,plan,wall):
     """Project initial strong-value rows to supplied constant residual data."""
@@ -175,9 +161,9 @@ def _owner_wall_derivatives(mesh,grid):
                                 out_specs=(P('records'),P('records')),check_vma=False))
 
 
-def owner_wall_rows(U,psi,plan,closure,p_wall,q_wall,bracket,curvature,B,*,hit_active):
-    """Strong P rows and native-mass Q loads; P supplies uncorrected bracket and curvature."""
-    w=plan.wall_ops;pd=p_wall;qd=q_wall
+def perpendicular_wall_rows(U,psi,plan,p_wall,bracket,curvature,B):
+    """Apply the strong perpendicular wall terms to the bracket and curvature."""
+    w=plan.wall_ops;pd=p_wall
     own=w.Tc@U
     velocity=jnp.where(pd['inflow'][:,None],pd['velocity'],own[:,3:5])
     penalty=jnp.maximum(-w.Js*pd['ven'],0.)*(w.bn!=0)
@@ -193,7 +179,4 @@ def owner_wall_rows(U,psi,plan,closure,p_wall,q_wall,bracket,curvature,B,*,hit_a
     curv=jnp.zeros_like(U).at[:,[0,1,2,5]].set(plan.params.rho_star*out)
     p=bracket+curv-(w.K@U)*plan.params.D/w.H[:,None]
     p=p.at[:,:3].add(w.Om*(w.TT@(w.Js[:,None]*pd['flux']))/w.H[:,None])
-    g=qd['g'];p0=plan.q;ell=jnp.where(hit_active,jnp.abs(p0['leg']),1.)
-    bd=(p0['RT']@((p0['mu']*read_wall_foot_to_hit_area_ratio(plan)/ell)[:,None]*g))/p0['H'][:,None]/plan.dirichlet_mass_correction[:,None]
-    bn=jnp.zeros_like(U).at[:,:3].set((p0['RT']@((p0['mu']*p0['sg'])[:,None]*jax.lax.stop_gradient(closure.residual.q_flux)/plan.chi[None,:3]))/p0['H'][:,None])
-    return p,bn,bd
+    return p

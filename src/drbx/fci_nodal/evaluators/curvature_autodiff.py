@@ -260,18 +260,26 @@ class AutodiffPerpendicularGeometry:
 
         lift = (lambda f: jax.jit(lambda q: jax.lax.map(f, q))) if mode == "sequential" else (lambda f: jax.jit(jax.vmap(f)))
         self._geometry = lift(geometry_one)
+        self._tensor = lift(tensor_one)
 
-    def __call__(self, points: Any) -> tuple[np.ndarray, np.ndarray]:
-        """``(tensor (Q, 3, 3), divergence (Q, 3))`` float64 at ``points (Q, 3)``."""
+    def _batched(self, fn, points, trailing):
         q = AutodiffCurvature._as_points(points)
         if len(q) == 0:
-            return np.zeros((0, 3, 3)), np.zeros((0, 3))
+            return np.empty((0, *trailing), dtype=np.float64)
         out = []
         for start in range(0, len(q), self.block):
             part = q[start:start + self.block]
             padded = np.concatenate([part, np.repeat(part[-1:], self.block - len(part), axis=0)])
-            out.append(np.asarray(self._geometry(jnp.asarray(padded)))[:len(part)])
-        flat = np.concatenate(out, axis=0)
+            out.append(np.asarray(fn(jnp.asarray(padded)))[:len(part)])
+        return np.concatenate(out, axis=0)
+
+    def tensor(self, points):
+        """Flux tensor at build nodes. Its divergence is only needed by MMS."""
+        return self._batched(self._tensor, points, (3, 3))
+
+    def __call__(self, points: Any) -> tuple[np.ndarray, np.ndarray]:
+        """Return the flux tensor and divergence at the requested points."""
+        flat = self._batched(self._geometry, points, (12,))
         return flat[:, :9].reshape(-1, 3, 3), flat[:, 9:]
 
 

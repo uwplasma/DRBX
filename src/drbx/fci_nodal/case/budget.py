@@ -1,0 +1,107 @@
+"""Memory available to the build on its coordinating host."""
+import os
+from pathlib import Path
+
+import psutil
+
+
+def _cgroup_headroom():
+    # Include enclosing job limits when the process runs in a nested step.
+    root = Path("/sys/fs/cgroup")
+    try:
+        lines = Path("/proc/self/cgroup").read_text().splitlines()
+    except FileNotFoundError:
+        return
+    for line in lines:
+        _, controllers, relative = line.split(":", 2)
+        if controllers and "memory" not in controllers.split(","):
+            continue
+        base = root / "memory" if controllers else root
+        group = base / relative.lstrip("/")
+        limit, usage = (("memory.limit_in_bytes", "memory.usage_in_bytes") if controllers else
+                        ("memory.max", "memory.current"))
+        for path in (group, *group.parents):
+            if not path.is_relative_to(base):
+                break
+            try:
+                yield max(0, int((path / limit).read_text()) - int((path / usage).read_text()))
+            except (OSError, ValueError):
+                continue
+
+
+def available_budget(requested=None):
+    if requested is not None and (type(requested) is not int or requested <= 0):
+        raise ValueError("memory_budget_bytes must be a positive integer")
+    limits = [psutil.virtual_memory().available, *_cgroup_headroom()]
+    mib = int(os.environ.get("SLURM_MEM_PER_NODE", 0)) or (
+        int(os.environ.get("SLURM_MEM_PER_CPU", 0)) * int(os.environ.get("SLURM_CPUS_ON_NODE", 1)))
+    if mib:
+        limits.append(max(0, (mib << 20) - psutil.Process().memory_info().rss))
+    limit = min(limits)
+    if requested is not None and requested > limit:
+        raise MemoryError(f"Requested {requested} build bytes, available {limit}")
+    return requested or (4 * limit // 5)
+
+
+class BuildBudget:
+    def __init__(self, limit):
+        self.process = psutil.Process()
+        self.initial = self.process.memory_info().rss
+        self.limit = limit
+
+    def remaining(self, stage):
+        used = max(0, self.process.memory_info().rss - self.initial)
+        left = self.limit - used
+        if left <= 0:
+            raise MemoryError(f"{stage} has no remaining memory in the {self.limit} byte build budget")
+        return left
+
+    def require(self, workspace, stage, *, retained=0):
+        """Reserve room for a numerical operation and the arrays that it keeps alive."""
+        available = min(self.remaining(stage), self.limit - retained)
+        if workspace > available:
+            raise MemoryError(f"{stage} requires approximately {workspace} additional bytes, available {available}")
+
+
+def field_workspace_bytes(options, *, checkpoint_bytes=None):
+    """Estimate the fresh fit or checkpoint restore before reading field arrays."""
+    import math
+    from netCDF4 import Dataset
+    import numpy as np
+    from .._metric_contract import SPLINE_FIT, SPLINE_KNOT_SNAP
+    from ..evaluators._wall import parse_kisslinger
+    from ..evaluators.magnetic_field_evaluator import _scalar_int
+
+    if options.field_filter is None:
+        raise ValueError("Nodal tracing requires a filtered field")
+    with Dataset(options.makegrid_path, "r") as source:
+        nr, nz, nphi = (_scalar_int(source, name) for name in ("ir", "jz", "kp"))
+    field_cells = nr * nz * nphi
+    padded_cells = (nr + 8) * (nz + 8) * nphi
+    # Summed B_R, B_phi, B_Z and all three padded cubic coefficient tables, including
+    # a prefiltering output while the other coefficient arrays are still live.
+    field = 8 * (3 * field_cells + 4 * padded_cells)
+    if checkpoint_bytes is not None:
+        # Keep the original NPZ, unpacked fit and device representation in scope.
+        return int(field + 3 * checkpoint_bytes)
+
+    wall = parse_kisslinger(options.vessel_path)["RZ"]
+    h, nphi = options.spline_fit
+    pad = SPLINE_FIT["pad"]
+    # The fit clips this radial box against the field table, which can only shrink it.
+    knots_r = math.ceil((np.ptp(wall[..., 0]) + 2 * pad) / h)
+    z_half = math.ceil((np.max(np.abs(wall[..., 1])) + pad) / SPLINE_KNOT_SNAP) * SPLINE_KNOT_SNAP
+    knots_z = math.ceil(2 * z_half / h)
+    knots = knots_r * knots_z * nphi
+    gauss = knots * SPLINE_FIT["gauss"] ** 3
+    # Four residual channels occupy the quadrature grid. Allow the RHS, LSMR
+    # state and matvec/rmatvec temporaries to coexist with masks and indices.
+    # Evaluation and transfer of a solver result can overlap its next input.
+    spline = 8 * (26 * gauss + 16 * knots)
+    base_map = 8 * 96 * options.base_fit[0] ** 3
+    nu, ntheta, _ = options.table_grid
+    filter_spec = options.field_filter
+    coefficients = 3 * filter_spec.n_coefficients * nu * ntheta
+    table = 8 * (5 * coefficients + 256 * filter_spec.samples_per_period * 96)
+    normalization = 8 * 8 * math.prod(options.resolution)
+    return int(max(field + 8 * 5 * gauss, spline, field + base_map + table + normalization))

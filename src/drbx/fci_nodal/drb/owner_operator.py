@@ -1,5 +1,5 @@
 """Device-resident strong-wall parallel and perpendicular evaluation and nonautonomous SSPRK3."""
-from ..options import CONDUCTING_WALL
+from ..options import CONDUCTING_WALL, DEFAULT_AMPERE_PRECONDITIONER
 import jax
 from jax.experimental.sparse import BCSR
 import jax.numpy as jnp
@@ -10,25 +10,32 @@ from ..operators.perp.sbp_boundary import SatBoundaryData
 from ..operators.perp.sbp_curvature import curvature_flux
 from ..operators.parallel.owner_runtime import coupled_action
 from ..operators.parallel.owner_sparse import _expand
-from . import afc, walls
+from . import afc, endpoint, walls
 from .owner_load import perpendicular_partition_specs
 from .stepper import ssprk3_step
 
 
 def _sparse_local(matrix, arrays, value):
     # Same owner sparse apply as operators.parallel.owner_sparse.csr_kernel, inside the PCG map.
-    data, index, ptr, send, _, order, _ = (x[0] for x in (*arrays[:3], *arrays[6:]))
-    expanded = _expand(value,send,matrix.delta,matrix.mesh)[order]
+    data, index, ptr, order = (x[0] for x in (*arrays[:3], arrays[8]))
+    expanded = _expand(value,arrays[6],matrix.delta,matrix.mesh)[order]
     shape = (matrix.rows, matrix.cols+len(matrix.delta)*matrix.width)
     return BCSR((data,index,ptr),shape=shape,indices_sorted=True,unique_indices=True) @ expanded
 
 
-def owner_actions(resolution, *, switches, face_record_chunk=None, optimistic_recovery=False):
-    """Compile raw/forced evaluation and stage projection on the shared owner mesh."""
+def owner_actions(resolution, *, switches, face_record_chunk=None, optimistic_recovery=False,
+                  ampere_rtol=None, ampere_preconditioner=DEFAULT_AMPERE_PRECONDITIONER):
+    """Compile raw/forced evaluation and stage projection on the shared owner mesh.
+
+    ``ampere_rtol`` replaces the perpendicular solve tolerance for the Ampère solve; ``ampere_preconditioner``
+    is ``"shifted"`` (plane factors of the shifted operator) or ``"plane"`` (those of the Laplacian).
+    """
     switches.require_implemented()
     if switches.flutter != 'off':
         raise NotImplementedError('The owner evaluator requires flutter off under the scheme lock')
     plan, q, slabs = resolution.plan, resolution.q, resolution.slabs
+    if ampere_preconditioner == "shifted" and plan.ctx.shifted is None:
+        raise ValueError('ampere_preconditioner="shifted" needs a resolution loaded with ampere_preconditioner="shifted"')
     mesh, grid, opts = q.mesh, resolution.wall_grid, plan.opts
     sh = P(sbp.AXIS)
     spec = perpendicular_partition_specs(plan.ctx)
@@ -45,9 +52,10 @@ def owner_actions(resolution, *, switches, face_record_chunk=None, optimistic_re
         ctx = unpack(ctx)
         u = U.reshape(*shape,6)
         return sbp.ampere_owner(
-            ctx.laplacian,ctx.factors,slabs,u[...,0],u[...,3],u[...,4],beta=beta,mu=mu,
-            rtol=opts.phi_rtol,c_kappa=opts.laplacian_c_kappa,
-            source=None if source is None else source.reshape(shape))
+            ctx.laplacian,ctx.shifted if ampere_preconditioner=="shifted" else ctx.factors,slabs,
+            u[...,0],u[...,3],u[...,4],beta=beta,mu=mu,
+            rtol=opts.phi_rtol if ampere_rtol is None else ampere_rtol,maxit=opts.phi_maxit,
+            c_kappa=opts.laplacian_c_kappa,source=None if source is None else source.reshape(shape))
 
     def ampere_flat(ctx,U,source,beta):
         A,j,ve,info = ampere(ctx,U,source,beta)
@@ -68,7 +76,7 @@ def owner_actions(resolution, *, switches, face_record_chunk=None, optimistic_re
             return _sparse_local(maps.K,K,x.reshape(-1,1)).reshape(shape)
         psi,info = sbp.strong_psi_owner(u[...,5],H.reshape(shape),datum,
             None if sigma is None else sigma.reshape(shape),ctx.factors,slabs,
-            rho_star=rho,rtol=opts.phi_rtol,positive=positive,project=project,lift=lift)
+            rho_star=rho,rtol=opts.phi_rtol,maxit=opts.phi_maxit,positive=positive,project=project,lift=lift)
         phi = psi-tau*u[...,0]*u[...,2]
         br = rho*sbp.sbp_bracket_owner(ctx.nodal,phi,u,SatBoundaryData((own.reshape(-1,N,6),)),
                                       1.,slabs,opts.bracket_c_kappa)
@@ -95,14 +103,33 @@ def owner_actions(resolution, *, switches, face_record_chunk=None, optimistic_re
         own = w.Tc @ physical
         psi,br,curv,B,pol = p_map(plan.ctx,physical,pd['psi'],w.trace_gram,w.H,
                 wall.polarization_source,own,w.T.arrays,w.TT.arrays,w.K.arrays,plan.params.rho_star)
-        qd = walls.parallel_wall_relations(physical,psi,plan,cl,hit_active=hit_active)
-        p,bn,bd = walls.owner_wall_rows(physical,psi,plan,cl,pd,qd,br,curv,B,hit_active=hit_active)
-        recovery_args = {"hit_active": hit_active} if optimistic_recovery else {}
-        q_result = q_action(*q_arrays,physical,psi,qd['g'],bn,bd,plan.chi,
-                            plan.mass_ratio,plan.dirichlet_mass_correction,**recovery_args)
-        parallel,status,_ = q_result[:3]
+        p = walls.perpendicular_wall_rows(physical,psi,plan,pd,br,curv,B)
+        data,Bmap,BT,KN,KD,L,R,meta = q_arrays
+        hp = w.H
+        hit,jwall = endpoint.wall_state(plan,physical,psi,cl)
+        parallel = endpoint.transport(plan.endpoint,physical,hit,jwall,psi,hp,data['B2'],tau,mu)
+        faces = q_action(data,Bmap,BT,L,R,meta,physical,plan.mass_ratio)
+        parallel += faces[0]
+        status = faces[1]
         if optimistic_recovery:
-            aux['needs_root_recovery'] = q_result[3]
+            aux['needs_root_recovery'] = faces[2]
+        if cl.wall_law == CONDUCTING_WALL:
+            viscous_load = plan.endpoint["traction"].transpose_apply(hit[:,3:5])
+        else:
+            viscous_load = walls.floating_viscous_load(physical,plan,cl,hit_active)
+        scalar, aux['limiter'] = afc.scalar_diffusion(plan.afc,plan.electron_afc,physical,plan.chi,hp)
+        other = jnp.array([0,2])
+        flux = jax.lax.stop_gradient(cl.residual.q_flux[:,other])
+        load = data['RT']@((data['mu']*data['sg'])[:,None]*flux)
+        scalar = scalar.at[:,other].add(load/hp[:,None])
+        heat_flux = plan.endpoint['weight']*jax.lax.stop_gradient(cl.residual.surface_heat)
+        heat_load = plan.endpoint['heat_lift'].transpose_apply(heat_flux[:,None])[:,0]
+        scalar = scalar.at[:,1].add(heat_load/hp)
+        velocity = (viscous_load-KD@physical[:,3:5])*plan.chi[3:5]/data['dirichlet_mass'][:,None]
+        vorticity = -(KN@physical[:,5:6])*plan.chi[5]/hp[:,None]
+        parallel += jnp.column_stack((scalar,velocity,vorticity))
+        aux['wall_flux'] = jnp.sum(plan.endpoint['weight']*hit[:,0]*hit[:,3])
+        aux['wall_current'] = jnp.sum(plan.endpoint['weight']*jwall)
         current = physical[:,0]*(physical[:,3]-physical[:,4])
         local = jnp.zeros_like(U).at[:,4].set(mu*plan.nu*current)
         local = local.at[:,1].set(2*plan.nu*current**2/(3*physical[:,0]))
@@ -110,10 +137,6 @@ def owner_actions(resolution, *, switches, face_record_chunk=None, optimistic_re
         if cl.wall_law == CONDUCTING_WALL:
             hard.append((1,(w.curvature_flux!=0).astype(U.dtype)))
         value = walls.project_mass(w,p+parallel+local,hard)
-        if switches.limiter == 'afc':
-            delta,stats = afc.owner_correction(plan.afc,physical,plan.chi,w.H,w,wall_law=cl.wall_law)
-            value = value+delta
-            aux['limiter'] = stats
         return jnp.where(node_active[:,None],value,0), dict(aux,psi=psi,polarization=pol,records=status)
 
     def forced(U,plan,q_arrays,stage,node_active,hit_active):
@@ -139,10 +162,25 @@ def owner_actions(resolution, *, switches, face_record_chunk=None, optimistic_re
 
 
 def owner_timestep(resolution):
-    """Locked global AFC bound and step size."""
+    """Locked global step size from the n/Te/Ti positivity bounds and the Vi/Ve diffusion bound.
+
+    Vi/Ve parallel diffusion is m dV/dt = -chi K_D V + load with K_D symmetric positive semidefinite,
+    so m^-1 K_D is self-adjoint in the m-weighted norm, with eigenvalues in [0, r] where
+    r = max_i sum_j |K_D[i,j]| / m_i (Gershgorin). Forward Euler then contracts that norm for
+    dt * chi * r <= 2, and so does SSPRK3, a convex mix of forward Euler steps. Short wall legs
+    put a large mu/ell on the diagonal of a small cut-row mass and set this bound.
+    """
     p = resolution.plan
     bound = afc.owner_positivity_bound(p.afc,p.wall_ops.H,p.chi)
-    return bound,.9*bound['minimum']
+    heat = afc.owner_positivity_bound(p.electron_afc,p.wall_ops.H,p.chi)
+    bounds = bound['bounds_n_Te_Ti'].at[1].set(heat['bounds_n_Te_Ti'][1])
+    rate = jnp.max(p.q['dirichlet_row_abs_sum']/p.q['dirichlet_mass'])
+    velocity = 2/(rate*jnp.asarray(p.chi)[3:5])
+    minimum = jnp.minimum(jnp.min(bounds),jnp.min(velocity))
+    bound = dict(bound,bounds_n_Te_Ti=bounds,bounds_Vi_Ve=velocity,minimum=minimum,
+                 electron_low_diagonal_over_Hp_max=heat['low_diagonal_over_Hp_max'],
+                 dirichlet_row_sum_over_mass_max=rate)
+    return bound,.9*minimum
 
 
 def owner_step(rhs,U,t,h,*,prepare,project,observe,m0):

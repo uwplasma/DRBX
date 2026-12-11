@@ -9,7 +9,6 @@ import pytest
 
 from drbx.fci_nodal.case import case as driver, _mms_stages
 from drbx.fci_nodal.drb import Switches, owner_operator
-from drbx.fci_nodal.drb.wall_plan import build_owner_wall_plan
 from drbx.fci_nodal.operators.parallel import owner_products, owner_runtime
 from drbx.fci_nodal.options import RuntimeOptions
 
@@ -17,7 +16,7 @@ from drbx.fci_nodal.options import RuntimeOptions
 @pytest.mark.parametrize("override, width", [(None, 4), (6, 6)])
 def test_face_record_chunk_reaches_scan(monkeypatch, override, width):
     q = SimpleNamespace(mesh=object(), params=(1., 1836.), rhs_chunk=4, arrays=lambda: ())
-    ctx = SimpleNamespace(nodal=SimpleNamespace(structure=SimpleNamespace(P=1)))
+    ctx = SimpleNamespace(nodal=SimpleNamespace(structure=SimpleNamespace(P=1)), shifted=object())
     resolution = SimpleNamespace(
         plan=SimpleNamespace(ctx=ctx, opts=None, wall_ops=None), q=q, slabs=SimpleNamespace(capacity=1),
         wall_grid=SimpleNamespace(wall_per_plane=1), node_active=None, hit_active=None,
@@ -55,16 +54,13 @@ class Device:
 
 @pytest.mark.parametrize("devices, message", [
     ([Device("gpu")], "mesh construction reached"),
-    ([Device("tpu")], "same CPU or GPU platform"),
-    ([Device("cpu"), Device("gpu")], "same CPU or GPU platform"),
-    ([Device("gpu"), Device("gpu")], "distinct device"),
+    ([Device("tpu")], "CPU or GPU device"),
+    ([Device("cpu"), Device("gpu")], "CPU or GPU device"),
+    ([Device("gpu"), Device("gpu")], "distinct CPU or GPU device"),
 ])
 def test_owner_products_platform_guard(tmp_path, monkeypatch, devices, message):
-    (tmp_path / "metadata.json").write_text(json.dumps(dict(
-        version=owner_products.VERSION, complete=True, owner_count=len(devices), N=16, symmetry="none",
-        field_periods=1, params=[1., 1836.],
-        face_quadrature_degree=owner_products.MOMENT_REDUCED_FACE_QUADRATURE_DEGREE,
-    )))
+    reader = SimpleNamespace(metadata=dict(owners=len(devices),resolution=16,symmetry="none",
+        nfp=1,tau=1.,mu=1836.))
 
     class MeshReached(Exception):
         pass
@@ -77,20 +73,7 @@ def test_owner_products_platform_guard(tmp_path, monkeypatch, devices, message):
     monkeypatch.setattr(owner_products, "Mesh", mesh)
     error = MeshReached if devices == [Device("gpu")] else ValueError
     with pytest.raises(error, match=message):
-        owner_products.load_owner_parallel(tmp_path, RuntimeOptions(owner_count=len(devices)), devices=devices)
-
-
-@pytest.mark.parametrize("devices, axes, message", [
-    ([Device("gpu")], ("records",), "At least four eta planes"),
-    ([Device("tpu")], ("records",), "requires the Q records mesh"),
-    ([Device("cpu"), Device("gpu")], ("records",), "requires the Q records mesh"),
-    ([Device("gpu")], ("wrong",), "requires the Q records mesh"),
-])
-def test_wall_mesh_platform_guard(devices, axes, message):
-    mesh = SimpleNamespace(size=len(devices), axis_names=axes, devices=np.asarray(devices))
-    with pytest.raises(ValueError, match=message):
-        build_owner_wall_plan(mesh, None, None, None, None, eta_planes=1, nodes_per_plane=1,
-                              wall_per_plane=1, deta=1., Om=None, Bdiv=None, Wm=None, gi=None)
+        owner_products.load_owner_parallel(reader, RuntimeOptions(owner_count=len(devices)), devices=devices)
 
 
 @pytest.mark.parametrize("missing_backend", [False, True])
@@ -102,23 +85,78 @@ def test_gpu_run_refuses_missing_device(monkeypatch, missing_backend):
         return []
 
     monkeypatch.setattr(jax, "devices", devices)
-    with pytest.raises(ValueError, match="No GPU is visible to JAX.*GPU build matching the installed JAX"):
-        _mms_stages.run({"device": "gpu"}, None, {})
+    with pytest.raises(ValueError, match="1 owner.*JAX sees 0.*GPU build matching the installed JAX"):
+        _mms_stages.run({"device": "gpu", "runtime": RuntimeOptions()}, None, {})
 
 
-def test_gpu_selection_uses_first_visible_device(monkeypatch):
-    devices = [Device("gpu", 3), Device("gpu", 1)]
+def test_gpu_selection_takes_one_visible_device_per_owner(monkeypatch):
+    devices = [Device("gpu", 3), Device("gpu", 1), Device("gpu", 2)]
     monkeypatch.setattr(jax, "devices", lambda _: devices)
-    assert _mms_stages._first_gpu(jax) is devices[0]
+    assert _mms_stages._gpus(jax, 1) == (devices[0],)
+    assert _mms_stages._gpus(jax, 2) == tuple(devices[:2])
+    with pytest.raises(ValueError, match="4 owner.*need 4 visible GPU.*JAX sees 3"):
+        _mms_stages._gpus(jax, 4)
 
 
 @pytest.mark.parametrize("launch, message", [
     ("per_owner", "require local launch mode"),
     ("scheduler", "require local launch mode"),
-    ("local", "require exactly one owner"),
 ])
 def test_run_mms_refuses_unsupported_gpu_layout(tmp_path, monkeypatch, launch, message):
-    initial = (dict(identity=dict(options=dict(owner_count=2))), {})
-    monkeypatch.setattr(driver, "verify_chain", lambda *_: {"owner_inputs": initial})
+    from drbx.fci_nodal.case.storage import CaseWriter
+    with CaseWriter(tmp_path/"case.nc",dict(owners=2)) as writer:
+        writer.write("grid/owner_plane_offsets",np.array([0,4,8]))
     with pytest.raises(ValueError, match=message):
         driver.run_mms(tmp_path, dict(runtime=RuntimeOptions(), device="gpu", launch_mode=launch))
+
+
+@pytest.mark.parametrize("settings, selected", [({}, "shifted"), ({"ampere_preconditioner": "plane"}, "plane")])
+def test_programmatic_mms_shares_ampere_selection_with_loader_and_actions(tmp_path, monkeypatch, settings, selected):
+    from drbx.fci_nodal.case.storage import CaseWriter
+    from drbx.fci_nodal.drb import owner_load
+    from drbx.fci_nodal.mms import evolved, prepare
+
+    with CaseWriter(tmp_path / "case.nc", dict(owners=1, resolution=16)) as writer:
+        writer.write("grid/owner_plane_offsets", np.array([0, 16]))
+
+    def load(reader, runtime, *, devices, mms, ampere_preconditioner):
+        assert mms
+        return SimpleNamespace(preconditioner=ampere_preconditioner)
+
+    calls = []
+
+    def actions(resolution, *, switches, face_record_chunk, optimistic_recovery=False,
+                ampere_rtol=None, ampere_preconditioner="shifted"):
+        assert resolution.preconditioner == ampere_preconditioner == selected
+        calls.append(optimistic_recovery)
+
+        def evaluate(*args):
+            return None, {"needs_root_recovery": optimistic_recovery,
+                          "records": [0],
+                          "ampere": {"converged": True}, "polarization": {"converged": True}}
+
+        return evaluate, evaluate, None
+
+    class StaticRhsEvaluated(Exception):
+        pass
+
+    def stop_after_static_rhs(out, resolution, arrays, *, name):
+        assert name == "rhs"
+        assert calls == [True, False]
+        raise StaticRhsEvaluated
+
+    def execute(stage, options, out, inputs, environment):
+        assert stage == "mms_run"
+        return _mms_stages.run(options, out, inputs)
+
+    monkeypatch.setattr(owner_load, "load_case_resolution", load)
+    monkeypatch.setattr(owner_operator, "owner_actions", actions)
+    monkeypatch.setattr(prepare, "prepare_case_rows", lambda *a, **kw: (None, None))
+    monkeypatch.setattr(evolved, "owner_stage",
+                        lambda *a, **kw: lambda t: SimpleNamespace(exact=None, wall=None))
+    monkeypatch.setattr(_mms_stages, "_write_rows", stop_after_static_rhs)
+    monkeypatch.setattr(driver, "_execute", execute)
+    with pytest.raises(StaticRhsEvaluated):
+        driver.run_mms(tmp_path, dict(runtime=RuntimeOptions(), wall_law="conducting_wall",
+                                     field_profile="wall_flat_temperature", capture_static_rhs=True, **settings),
+                       reference=object())

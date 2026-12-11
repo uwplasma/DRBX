@@ -1,14 +1,11 @@
-from dataclasses import asdict
 import json
+import os
 from pathlib import Path
 
 import numpy as np
 import pytest
 
-from drbx.fci_nodal.case import case as driver
-from drbx.fci_nodal.case._receipts import code_files, stage
-from drbx.fci_nodal.mms.restart import Checkpoint, Paused, SEGMENT_KEYS
-from drbx.fci_nodal.options import RuntimeOptions
+from drbx.fci_nodal.mms.restart import Checkpoint
 
 
 @pytest.fixture
@@ -64,65 +61,95 @@ def test_checkpoint_mismatch_and_corruption(tmp_path, snapshot, capsys):
         Checkpoint(tmp_path, dict(threads="3")).load()
 
 
-@pytest.mark.parametrize("settings", [{}, {"face_record_chunk": 65536}, {"device": "cpu"}, {"device": "gpu"}])
-def test_segment_controls_stay_out_of_stage_identity(tmp_path, monkeypatch, settings):
-    initial = (dict(identity=dict(options=dict(owner_count=1)), products={}, output_files={}),
-               dict(stage="owner_inputs", sha256="inputs"))
-    monkeypatch.setattr(driver, "verify_chain", lambda *_: {"owner_inputs": initial})
-    controls = dict(segment_steps=6, segment_wall_seconds=120., checkpoint_interval_seconds=30.)
-    runtime = asdict(RuntimeOptions())
-    expected = dict(runtime=runtime, field_profile="wall_flat_temperature")
-    run_options = dict(expected, **settings)
-    if run_options.get("device") == "cpu":
-        run_options.pop("device")
+def test_segment_controls_do_not_change_run_identity(tmp_path, monkeypatch):
+    from drbx.fci_nodal.case import case as driver
+    from drbx.fci_nodal.case.storage import CaseWriter
+    from drbx.fci_nodal.options import RuntimeOptions
 
-    def fake_stage(case, name, *, options, settings, action, **kwargs):
-        assert set(SEGMENT_KEYS).isdisjoint(options)
-        if name == "mms_run":
-            assert options == run_options
-            worker_settings = driver._settings(name)
-            if options.get("device") == "gpu":
-                worker_settings.update(JAX_PLATFORMS="cuda,cpu", XLA_PYTHON_CLIENT_PREALLOCATE="false")
-                worker_settings.pop("CUDA_VISIBLE_DEVICES")
-            assert settings == worker_settings
-            return action(case)
-        assert settings == driver._settings(name)
-        assert options == (expected if name == "mms_prepare" else dict(runtime=runtime))
-        return dict(products={}, output_files={}), dict(stage=name, sha256=name)
-
-    def execute(name, payload, *args):
-        assert name == "mms_run"
-        invocation = payload["checkpoint"]
-        assert invocation["controls"] == controls
-        assert invocation["options"] == run_options
-        assert [stamp["stage"] for stamp in invocation["input_receipts"]] == [
-            "owner_inputs", "wall_data", "mms_prepare"]
-        return Paused(.001, 6), None
-
-    monkeypatch.setattr(driver, "stage", fake_stage)
-    monkeypatch.setattr(driver, "_execute", execute)
-    options = dict(runtime=RuntimeOptions(), field_profile="wall_flat_temperature", **controls, **settings)
-    assert driver.run_mms(tmp_path, options) == dict(paused=True, steps=6, time=.001)
-    with pytest.raises(ValueError, match="require local launch mode"):
-        driver.run_mms(tmp_path, dict(options, launch_mode="per_owner"))
+    with CaseWriter(tmp_path/"case.nc", {"owners":1}):
+        pass
+    invocations = []
+    monkeypatch.setattr(driver, "_execute", lambda name, options, out, inputs, settings:
+                        invocations.append((options["checkpoint"],out)))
+    settings = dict(runtime=RuntimeOptions(), wall_law="floating_wall", field_profile="wall_flat_temperature")
+    for limit in (2, 4):
+        driver.run_mms(tmp_path, dict(settings,segment_steps=limit), reference=object())
+    assert invocations[0][0]["options"] == invocations[1][0]["options"]
+    assert invocations[0][0]["case_id"] == invocations[1][0]["case_id"]
+    assert invocations[0][1] == invocations[1][1]
 
 
-def test_pause_leaves_previous_completed_receipt(tmp_path):
-    settings = dict(NPROC="2")
-    options = dict(runtime=asdict(RuntimeOptions()), max_steps=8)
+def test_damaged_newest_slot_falls_back_to_older(tmp_path, snapshot, capsys):
+    state, progress = snapshot
+    checkpoint = Checkpoint(tmp_path, {})
+    checkpoint.save(state, progress)
+    checkpoint.save(state+1, dict(progress, steps=2))
+    (tmp_path/"slot-1/owner0000.npy").write_bytes(b"damaged")
+    resumed = Checkpoint(tmp_path, {})
+    saved, meta = resumed.load()
+    assert saved.tobytes() == state.tobytes() and meta["steps"] == 1
+    assert "file hash differs" in capsys.readouterr().out
+    # The next save overwrites the damaged slot.
+    resumed.save(state+2, dict(progress, steps=3))
+    assert Checkpoint(tmp_path, {}).load()[1]["steps"] == 3
 
-    def publish(attempt):
-        product = attempt/"result.json"
-        product.write_text("{}\n")
-        return {"summary": product}, 0, 0, code_files("mms_run")
 
-    stage(tmp_path, "mms_run", settings=settings, options=options,
-          inputs=(), expected=("summary",), action=publish)
-    receipt = tmp_path/"mms_run/receipt.json"
-    before = receipt.read_bytes()
+def test_checkpoint_files_reach_disk_before_publication(tmp_path, snapshot, monkeypatch):
+    events, fsync, replace = [], os.fsync, Path.replace
 
-    paused, stamp = stage(tmp_path, "mms_run", settings=settings,
-                          options=dict(options, max_steps=9), inputs=(), expected=("summary",),
-                          action=lambda _: (Paused(.005, 6), 0, 0, code_files("mms_run")))
-    assert paused == Paused(.005, 6) and stamp is None
-    assert receipt.read_bytes() == before
+    def synced(descriptor):
+        events.append("fsync")
+        fsync(descriptor)
+
+    def renamed(path, target):
+        events.append(path.name)
+        return replace(path, target)
+
+    monkeypatch.setattr(os, "fsync", synced)
+    monkeypatch.setattr(Path, "replace", renamed)
+    Checkpoint(tmp_path, {}).save(*snapshot)
+    assert events == ["fsync", "fsync", "fsync", "manifest.pending.json"]
+
+
+def test_worker_failure_is_one_error(tmp_path):
+    from drbx.fci_nodal.case import case as driver
+
+    with pytest.raises(ValueError, match="Stage missing failed with exit status 1"):
+        driver._execute("missing", {}, tmp_path, {}, {})
+
+
+@pytest.mark.parametrize("corrupted_slot", [0, 1])
+@pytest.mark.parametrize("contents", ['{"generation":', '{"generation": null, "schema": 1, "files": {}}'])
+def test_unreadable_manifest_preserves_other_slot(tmp_path, snapshot, capsys, corrupted_slot, contents):
+    state, progress = snapshot
+    checkpoint = Checkpoint(tmp_path, {})
+    checkpoint.save(state, progress)
+    checkpoint.save(state+1, dict(progress, steps=2))
+    (tmp_path/f"slot-{corrupted_slot}/manifest.json").write_text(contents)
+
+    resumed = Checkpoint(tmp_path, {})
+    saved, meta = resumed.load()
+    good_slot = 1 - corrupted_slot
+    np.testing.assert_array_equal(saved, state + good_slot)
+    assert meta["steps"] == 1 + good_slot
+    assert "manifest is unreadable" in capsys.readouterr().out
+    resumed.save(state+2, dict(progress, steps=3))
+    assert Checkpoint(tmp_path, {}).load()[1]["steps"] == 3
+
+
+def test_newest_valid_incompatible_checkpoint_takes_precedence(tmp_path, snapshot, capsys):
+    state, progress = snapshot
+    checkpoint = Checkpoint(tmp_path, dict(threads=2))
+    checkpoint.save(state, progress)
+    newer = Checkpoint(tmp_path, dict(threads=2))
+    newer.load()
+    newer.identity = {"threads": 3}
+    newer.save(state+1, dict(progress, steps=2))
+    assert Checkpoint(tmp_path, dict(threads=2)).load() is None
+    assert "identity differs: threads" in capsys.readouterr().out
+
+    path = tmp_path/"slot-1/manifest.json"
+    manifest = json.loads(path.read_text())
+    path.write_text(json.dumps(dict(manifest, schema=2)))
+    with pytest.raises(ValueError, match="Unsupported MMS checkpoint schema"):
+        Checkpoint(tmp_path, dict(threads=2)).load()

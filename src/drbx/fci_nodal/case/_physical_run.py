@@ -3,9 +3,10 @@
 from math import ceil
 from time import perf_counter
 
-from ._owner_inputs import OwnerParallelInputs, validate_inputs
-from ._mms_stages import _first_gpu, _local, _solver_scalars, _with_root_recovery, _write_rows
-from ._receipts import read_json, write_json
+from functools import cache
+
+from ._mms_stages import _gpus, _local, _solver_scalars, _with_root_recovery, _write_rows
+from ._receipts import write_json
 from ..options import CONDUCTING_WALL
 
 
@@ -25,52 +26,48 @@ def blob(coords, physical):
 
 
 def setup(options, inputs):
-    """Load the owner operator and return (resolution, force, raw, project, stage, initial state)."""
+    """Load the case and return (resolution, force, raw, project, stage, initial state)."""
     import jax
     import jax.numpy as jnp
     import numpy as np
 
-    from ..operator_build.perp.sbp_setup import _layout
+    from .storage import CaseReader
     from ..drb import Switches
     from ..drb.operator import WallData
-    from ..drb.owner_load import load_owner_resolution
+    from ..drb.owner_load import case_layout, load_case_resolution
     from ..drb.owner_operator import owner_actions
     from ..drb.walls import make_wall_data
     from ..mms.evolved import Stage
 
     runtime, physical = options["runtime"], options["physical"]
-    if physical["wall_law"] == CONDUCTING_WALL and ((runtime.tau, runtime.mu) != (1., 1836.)
-                                                   or tuple(physical["background"]) != (1., 1., 1.)):
+    law, background = physical["wall_law"], tuple(physical["background"])
+    if law == CONDUCTING_WALL and ((runtime.tau, runtime.mu) != (1., 1836.) or background != (1., 1., 1.)):
         # drb/wall_traction.py and walls.parallel_wall_relations linearize this law about that state.
         raise ValueError("conducting_wall needs tau = 1, mu = 1836 and background = [1, 1, 1]")
-    gpu = options.get("device") == "gpu"
-    p, meta, construction, indexed = validate_inputs(inputs, parts=runtime.owner_count)
-    layout = _layout(dict(p.manifest, n=p.manifest["N"]))
-    q = OwnerParallelInputs(inputs["owner_parallel_construction"], meta, construction, p)
-    wall = inputs["wall_data"]
-    if tuple(read_json(wall/"manifest.json")["edges"]) != p.edges:
-        raise ValueError("Wall and P owner edges differ")
-    with np.load(wall/"constants.npz", allow_pickle=False) as z:
-        constants = {name: z[name] for name in ("Om", "Bdiv", "Wm", "gi")}
-    resolution = load_owner_resolution(
-        layout=layout, owner_p=p, q_products=inputs["owner_parallel"], wall_cache=wall,
-        wall_constants=constants, perpendicular_identity_sha256=p.manifest["source_identity_sha256"],
-        indexed_geometry=indexed, read_parallel_mass=q.mass, read_parallel_face_stiffness=q.K,
-        options=runtime, devices=(_first_gpu(jax),) if gpu else None)
-    law = physical["wall_law"]
+    devices = _gpus(jax, runtime.owner_count) if options.get("device") == "gpu" else None
+    with CaseReader(inputs["case"]) as reader:
+        expected = inputs.get("case_id")
+        if expected is not None and expected != reader.case_id:
+            raise ValueError("The selected case changed before the physical run")
+        layout = case_layout(reader.metadata)
+        resolution = load_case_resolution(reader, runtime, devices=devices, ampere_preconditioner="shifted")
     switches = Switches(em="on", wall=law, limiter="afc")
-    raw, force, project = owner_actions(resolution, switches=switches, optimistic_recovery=gpu)
-    if gpu:
-        full = owner_actions(resolution, switches=switches)
-        raw, force = (_with_root_recovery(f, g) for f, g in zip((raw, force), full))
+    raw, force, project = owner_actions(resolution, switches=switches, optimistic_recovery=True)
+
+    @cache
+    def full_actions():
+        return owner_actions(resolution, switches=switches)
+
+    raw = _with_root_recovery(raw, lambda *args: full_actions()[0](*args))
+    force = _with_root_recovery(force, lambda *args: full_actions()[1](*args))
     plan, nodes = resolution.plan, resolution.q.nodes
     # No sources and constant wall data: the exterior state of the perpendicular wall flux is the background.
-    z_ext = jnp.broadcast_to(jnp.asarray(physical["background"]), (len(plan.wall_ops.Js), 3))
+    z_ext = jnp.broadcast_to(jnp.asarray(background), (len(plan.wall_ops.Js), 3))
     wall_data = make_wall_data(plan, WallData(None, None, None, None, None), wall_law=law, z_ext=z_ext)
     stage = Stage(None, 0., 0., wall_data)
     coords = nodes.put({owner: np.stack((layout.node_u[ids % layout.P], layout.node_theta[ids % layout.P]), -1)
                         for owner, ids in nodes.ids_by_owner.items()}, resolution.q.mesh)
-    neutral = jnp.asarray([*physical["background"], 0., 0., 0.])
+    neutral = jnp.asarray([*background, 0., 0., 0.])
     u = jax.jit(lambda c, active: jnp.where(active[:, None], blob(c, physical), neutral))(coords, resolution.node_active)
     return resolution, force, raw, project, stage, project(u, stage)
 
@@ -112,7 +109,7 @@ def run(options, out, inputs):
         t += h
         particles.append(float(_local(content(u))))
         solves.append(info)
-    (out/"owners").mkdir()
+    (out/"owners").mkdir(exist_ok=True)
     _write_rows(out/"owners", resolution, dict(U=u), name="state")
     summary = out/"result.json"
     write_json(summary, dict(time=t, steps=steps, dt=dt, step_seconds=seconds, particles=particles, solves=solves,

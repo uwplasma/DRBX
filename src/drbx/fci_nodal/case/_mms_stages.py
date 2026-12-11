@@ -1,35 +1,13 @@
-"""Case worker adapters for the existing owner MMS preparation and operator."""
+"""Load a built case, generate manufactured data and evolve the owner-local solution."""
 
 from functools import cache
 from time import perf_counter
 
-from ._owner_inputs import OwnerParallelInputs, field_manifest, validate_inputs
 from ._wall_data import CHI, D
-from .._hashing import sha256_file as digest
-from ._receipts import read_json, write_json
+from ._receipts import write_json
+from ..options import DEFAULT_AMPERE_PRECONDITIONER
 
 TARGET_TIMES = [6.905965144396657e-4, .005]
-
-
-def prepare(options, out, inputs):
-    import numpy as np
-
-    from ..mms.prepare import MmsPreparationOptions, prepare_owners
-
-    p, _, _, _ = validate_inputs(inputs, parts=options["runtime"].owner_count)
-    wall = inputs["wall_data"]
-    if tuple(read_json(wall/"manifest.json")["edges"]) != p.edges:
-        raise ValueError("Wall and P owner edges differ")
-
-    def read_q(owner):
-        folder = wall/f"owner{owner:04d}"
-        with np.load(folder/"mms_wall_hit_reference.npz", allow_pickle=False) as z:
-            return tuple(z[key] for key in ("ids", "hit_points"))
-
-    root = out/"prepared"
-    prepare_owners(root, p, read_q, field_manifest(inputs,p), flow=inputs["manufactured_ion_flow_fit"], chi=CHI, D=D,
-                   options=MmsPreparationOptions(field_profile=options["field_profile"]))
-    return {"prepared": root}, 0
 
 
 def _local(value):
@@ -79,16 +57,15 @@ def _write_rows(out, resolution, arrays, *, name):
             np.savez(root/"static_rhs.npz", **rows)
 
 
-def _first_gpu(jax):
-    message = ("No GPU is visible to JAX. Select a visible GPU and use a GPU build "
-               "matching the installed JAX version.")
+def _gpus(jax, owners):
     try:
         devices = jax.devices("gpu")
-    except RuntimeError as error:
-        raise ValueError(message) from error
-    if not devices:
-        raise ValueError(message)
-    return devices[0]
+    except RuntimeError:
+        devices = []
+    if len(devices) < owners:
+        raise ValueError(f"{owners} owner(s) need {owners} visible GPU(s); JAX sees {len(devices)}. "
+                         "Select visible GPUs and use a GPU build matching the installed JAX version.")
+    return tuple(devices[:owners])
 
 
 def run(options, out, inputs, *, rank=None):
@@ -101,95 +78,99 @@ def run(options, out, inputs, *, rank=None):
     import jax.numpy as jnp
     import numpy as np
 
-    devices = (_first_gpu(jax),) if options.get("device") == "gpu" else None
+    devices = _gpus(jax, options["runtime"].owner_count) if options.get("device") == "gpu" else None
 
-    from ..operator_build.perp.sbp_setup import _layout
+    from .storage import CaseReader
+    from ...runtime._mms_resources import emit_mms_resources
     from ..drb import Switches
-    from ..drb.owner_load import load_owner_resolution
+    from ..drb.owner_load import load_case_resolution
     from ..drb.owner_operator import owner_actions, owner_step, owner_timestep
-    from ..mms.cache import OwnerPrepared, load_owner_mms
+    from ..mms.prepare import prepare_case_rows
     from ..mms.error_report import merge_reports, owner_masks, owner_partials, owner_weights, target_partials
     from ..mms.evolved import owner_stage
     from ..mms.restart import CHECKPOINT_DIR, Checkpoint, Paused
 
     runtime = options["runtime"]
-    if rank is not None:
-        for name,expected in rank["catalogs"].items():
-            if digest(name)!=expected:
-                raise ValueError(f"Rank input catalog changed: {name}")
-    p, meta, construction, indexed = validate_inputs(inputs, parts=runtime.owner_count,
-        indexed_identity=None if rank is None else rank["indexed"])
-    layout = _layout(dict(p.manifest, n=p.manifest["N"]))
-    runtime.check_mms_owner_count(layout.n, p.parts)
-    first = options.get("stop_after_first", False)
-    if first:
-        runtime.check_first_milestone(layout.n)
+    log = print if rank is None or rank["owner"] == 0 else lambda *args, **kwargs: None
+    preconditioner = options.get("ampere_preconditioner", DEFAULT_AMPERE_PRECONDITIONER)
+    solve = dict(ampere_rtol=options.get("ampere_rtol"), ampere_preconditioner=preconditioner)
+    with CaseReader(inputs["case"]) as reader:
+        expected_id = rank["case_id"] if rank is not None else inputs.get("case_id")
+        if expected_id is not None and expected_id != reader.case_id:
+            raise ValueError("The selected case changed before the MMS run")
+        case_id = reader.case_id
+        n, parts = reader.metadata["resolution"], reader.metadata["owners"]
+        first = options.get("stop_after_first",False)
+        if first:
+            runtime.check_first_milestone(n)
+        if rank is not None:
+            devices = sorted(jax.devices("cpu"),key=lambda d:(d.process_index,d.id))
+            if ([d.process_index for d in devices]!=list(range(parts))
+                    or jax.process_index()!=rank["owner"] or jax.local_device_count()!=1):
+                raise ValueError("Expected one CPU device per owner in global rank order")
+        platform = devices[0].platform if devices else "cpu"
+        log(f"MMS N={n}, {parts} owner(s), {platform}, Ampère {preconditioner}: load operators", flush=True)
+        resolution = load_case_resolution(
+            reader, runtime, devices=devices, mms=True, ampere_preconditioner=preconditioner,
+        )
+    if (selection := inputs.get("device_selection")) is not None and (rank is None or rank["owner"] == 0):
+        emit_mms_resources(resolution.q.mesh, parts, selection, ranked=rank is not None)
+    log("MMS operators ready", flush=True)
     max_steps = options.get("max_steps")
-    if max_steps is not None and max_steps < 0:
+    if max_steps is not None and max_steps<0:
         raise ValueError("max_steps must be nonnegative")
-    q = OwnerParallelInputs(inputs["owner_parallel_construction"], meta, construction, p,
-                     checksums=None if rank is None else rank["mass"])
-    wall = inputs["wall_data"]
-    if tuple(read_json(wall/"manifest.json")["edges"]) != p.edges:
-        raise ValueError("Wall and P owner edges differ")
-    with np.load(wall/"constants.npz", allow_pickle=False) as z:
-        constants = {name:z[name] for name in ("Om","Bdiv","Wm","gi")}
-    routes = None
-    if rank is not None:
-        from ..drb.owner_route_store import RouteStore
-        routes = RouteStore.open(rank["routes"],wall)
-        devices = sorted(jax.devices("cpu"),key=lambda d:(d.process_index,d.id))
-        if ([d.process_index for d in devices]!=list(range(p.parts))
-                or jax.process_index()!=rank["owner"] or jax.local_device_count()!=1):
-            raise ValueError("Expected one CPU device per owner in global rank order")
-    resolution = load_owner_resolution(
-        layout=layout, owner_p=p, q_products=inputs["owner_parallel"], wall_cache=wall,
-        wall_constants=constants, perpendicular_identity_sha256=p.manifest["source_identity_sha256"],
-        indexed_geometry=indexed, read_parallel_mass=q.mass, read_parallel_face_stiffness=q.K, options=runtime,
-        devices=devices,routes=routes,
-    )
-    prepared = OwnerPrepared(inputs["prepared"])
-    if ((prepared.manifest["field_profile"], tuple(prepared.edges)) != (options["field_profile"], p.edges)
-            or prepared.manifest["source"]["owner_perpendicular_manifest_sha256"] != digest(p.root/"manifest.json")):
-        raise ValueError("Prepared owner MMS lineage differs")
     wall_law = options["wall_law"]
-    data = load_owner_mms(resolution, prepared, wall_law=wall_law)
+    log("MMS prepare manufactured data", flush=True)
+    data, launches = prepare_case_rows(resolution,inputs["mms_reference"],wall_law=wall_law,
+        field_profile=options["field_profile"],chi=CHI,diffusion=D)
     if rank is not None:
         from ..drb.rank_runtime import verify_replicas
         verify_replicas(resolution.q.mesh,(resolution.plan,resolution.q.arrays(),data),
                         metadata=(runtime,resolution.slabs,resolution.wall_grid,resolution.plan.opts))
     stage = owner_stage(resolution,data,wall_law=wall_law)
-    switches = Switches(em="on",wall=wall_law,limiter="afc")
+    switches = Switches(em="on",wall=wall_law)
     chunk = options.get("face_record_chunk")
-    optimistic = options.get("device") == "gpu"
+    # Optimistic roots on every device: 20 % of the CPU RHS at resolution 32, bracketed recovery when a root fails.
     raw,force,project = owner_actions(
-        resolution, switches=switches, face_record_chunk=chunk, optimistic_recovery=optimistic,
+        resolution, switches=switches, face_record_chunk=chunk, optimistic_recovery=True, **solve,
     )
     recoveries = 0
-    if optimistic:
-        @cache
-        def full_actions():
-            return owner_actions(resolution, switches=switches, face_record_chunk=chunk)
 
-        def recover(index, *args):
-            nonlocal recoveries
-            recoveries += 1
-            return full_actions()[index](*args)
+    @cache
+    def full_actions():
+        return owner_actions(resolution, switches=switches, face_record_chunk=chunk, **solve)
 
-        raw = _with_root_recovery(raw, lambda *args: recover(0, *args))
-        force = _with_root_recovery(force, lambda *args: recover(1, *args))
+    def recover(index, *args):
+        nonlocal recoveries
+        recoveries += 1
+        return full_actions()[index](*args)
+
+    raw = _with_root_recovery(raw, lambda *args: recover(0, *args))
+    force = _with_root_recovery(force, lambda *args: recover(1, *args))
     outputs = out/"owners"
-    outputs.mkdir(exist_ok=rank is not None)
+    outputs.mkdir(exist_ok=True)
     stats = {"stages":[]}
     if options.get("capture_static_rhs"):
+        log("MMS compile and evaluate static RHS", flush=True)
         manufactured = stage(TARGET_TIMES[0])
         r,r_aux = jax.block_until_ready(raw(manufactured.exact,manufactured.wall))
         f,f_aux = jax.block_until_ready(force(manufactured.exact,manufactured))
         stats.update(static=_solver_scalars(r_aux), static_forced=_solver_scalars(f_aux))
         _write_rows(outputs,resolution,dict(rhs=r,rhs_manufactured=f),name="rhs")
+        log("MMS static RHS ready", flush=True)
+
+    first_rhs = True
+    rhs_stage = 0
 
     def rhs(u,m):
+        nonlocal first_rhs, rhs_stage
+        rhs_stage += 1
+        action = "compile and evaluate" if first_rhs else "evaluate"
+        log(f"MMS step {steps + 1}, stage {rhs_stage}/3: {action} RHS", flush=True)
         result, aux = jax.block_until_ready(force(u,m))
+        if first_rhs:
+            log("MMS first stage RHS ready", flush=True)
+            first_rhs = False
         return result, _solver_scalars(aux)
 
     check = jax.jit(lambda u: jnp.all(jnp.isfinite(u)) & jnp.all(u[:,:3]>0))
@@ -197,21 +178,22 @@ def run(options, out, inputs, *, rank=None):
         if not bool(_local(check(u))):
             raise ArithmeticError("Nonfinite or nonpositive owner MMS state")
 
+    log("MMS compile timestep bound and prepare initial stage", flush=True)
     bound,dt = owner_timestep(resolution)
     dt = float(_local(dt))
     bound = {name:np.asarray(_local(value)).tolist() for name,value in bound.items()}
     targets = TARGET_TIMES[:1] if first else TARGET_TIMES
-    masks = owner_masks(resolution.q.nodes, wall, q, inputs["owner_parallel"], inputs["indexed_geometry"])
+    masks = owner_masks(resolution, launches)
     weights = owner_weights(resolution)
     report = dict(geometry=[owner_partials(h, *masks[owner]) for owner, h in weights.items()],
                   targets=[], seconds=[])
     checkpoint = restored = None
     controls = {}
-    if rank is None and p.parts == 1 and (invocation := options.get("checkpoint")) is not None:
+    if rank is None and parts == 1 and (invocation := options.get("checkpoint")) is not None:
         controls = invocation["controls"]
         started = invocation.get("started", started)
-        checkpoint = Checkpoint(out.parent/CHECKPOINT_DIR, dict(
-            options=invocation["options"], input_receipts=invocation["input_receipts"],
+        checkpoint = Checkpoint(out/CHECKPOINT_DIR, dict(
+            options=invocation["options"], case_id=case_id,
             precision="float64" if jax.config.x64_enabled else "float32",
             jax_version=jax.__version__, threads=os.environ.get("NPROC")))
         restored = checkpoint.load()
@@ -240,6 +222,8 @@ def run(options, out, inputs, *, rank=None):
     while t<targets[-1]-2e-15 and (max_steps is None or steps<max_steps):
         target = next(x for x in targets if x>t+2e-15)
         h = min(dt,target-t)
+        log(f"MMS step {steps + 1}: t={t:.6g}, dt={h:.6g}", flush=True)
+        rhs_stage = 0
         begin = perf_counter()
         u,info,m0 = owner_step(rhs,u,t,h,prepare=stage,project=project,observe=observe,m0=m0)
         report["seconds"].append(perf_counter()-begin)
@@ -247,8 +231,10 @@ def run(options, out, inputs, *, rank=None):
         cache_time = t
         steps += 1
         stats["stages"].append(info)
+        log(f"MMS step {steps} ready in {report['seconds'][-1]:.3f} s", flush=True)
         reached = abs(t-target)<2e-15
         if reached:
+            log(f"MMS evaluate milestone at t={target:.6g}", flush=True)
             milestone = m0 if t == target else stage(target)
             t = target
             _, aux = jax.block_until_ready(raw(u,milestone.wall))
@@ -265,14 +251,12 @@ def run(options, out, inputs, *, rank=None):
                                         stages=stats["stages"], targets=report["targets"], seconds=report["seconds"]))
                 next_checkpoint = perf_counter()+interval
             if pause:
-                if optimistic:
-                    print(f"MMS RHS evaluations using bracketed recovery: {recoveries}", flush=True)
+                log(f"MMS RHS evaluations using bracketed recovery: {recoveries}", flush=True)
                 return Paused(t, steps), 0
-    if optimistic:
-        print(f"MMS RHS evaluations using bracketed recovery: {recoveries}", flush=True)
+    log(f"MMS RHS evaluations using bracketed recovery: {recoveries}", flush=True)
     _write_rows(outputs,resolution,dict(U=u),name="state")
     info = dict(time=t,steps=steps,dt=dt,positivity_bound=bound,
-                field_profile=options["field_profile"],solves=stats,edges=p.edges)
+                field_profile=options["field_profile"],solves=stats,edges=resolution.slabs.edges)
     if rank is not None:
         return info, report
     summary = out/"result.json"

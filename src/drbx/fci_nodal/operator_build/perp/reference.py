@@ -3,18 +3,9 @@
 from __future__ import annotations
 
 from contextlib import contextmanager
-from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
-
-from ...evaluators.magnetic_field_evaluator import bfield_evaluator_from_makegrid
-from ...evaluators.metric_evaluator import MetricEvaluator
-
-from .curvature_reference import AutodiffCurvatureReference
-from .eta_filter import apply_eta_filter
-from .options import PerpendicularBuildOptions
-
 
 class ContinuumMmsReference:
     def __init__(self, metric_evaluator, bfield_evaluator, B0):
@@ -119,24 +110,3 @@ class ScriptsGeometryProvider:
         points = np.asarray(points, dtype=np.float64)
         prepared = curvature_geometry(self._reference, points)
         return np.asarray(prepared.J), np.asarray(prepared.B), np.asarray(prepared.K)
-
-
-def build_reference(options: PerpendicularBuildOptions, provenance: dict):
-    """Restore the continuous evaluator and select the Cartesian field."""
-    with np.load(Path(options.metric_cache), allow_pickle=False) as cached:
-        metric = MetricEvaluator.from_cache_payload(cached, prefix="metric_evaluator_")
-        B0 = float(np.asarray(cached["reference_magnetic_field"]).item())
-    provenance["reference_magnetic_field"] = B0
-    map_periods, _ = options.period_counts
-    if metric.nfp is not None and metric.nfp != map_periods:
-        raise ValueError(f"metric field periods {metric.nfp} differ from the requested map periods {map_periods}")
-    field = bfield_evaluator_from_makegrid(
-        options.makegrid, currents=np.asarray(options.makegrid_currents, dtype=np.float64),
-        method="cubic", toroidal_method=options.bfield_toroidal, extrapolate=False)
-    if options.eta_filter is not None:
-        filter_nfp = options.eta_filter.nfp
-        if map_periods % filter_nfp or field.nfp % filter_nfp:
-            raise ValueError("the filter span must contain whole metric and MAKEGRID periods")
-    reference = ContinuumMmsReference(metric, field, B0)
-    apply_eta_filter(reference, provenance, options)
-    return ScriptsGeometryProvider(AutodiffCurvatureReference(reference))

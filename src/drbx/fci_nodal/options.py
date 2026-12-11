@@ -4,12 +4,15 @@ from pathlib import Path
 
 import numpy as np
 
+from ._metric_contract import DEFAULT_BASE_FIT, DEFAULT_SPLINE_FIT
 from .evaluators.eta_filtered_field import DEFAULT_TABLE_GRID, EtaFilterSpec
 
 
 CONDUCTING_WALL = 'conducting_wall'
 FLOATING_WALL = 'floating_wall'
 WALL_LAW_NAMES = (CONDUCTING_WALL, FLOATING_WALL)
+DEFAULT_POLYGON_TRACE_SUBSTEPS = 16
+DEFAULT_AMPERE_PRECONDITIONER = "shifted"
 WALL_FLAT_TEMPERATURE = 'wall_flat_temperature'
 PRESCRIBED_WALL_HEAT_FLUX = 'prescribed_wall_heat_flux'
 FIELD_PROFILE_NAMES = (WALL_FLAT_TEMPERATURE, PRESCRIBED_WALL_HEAT_FLUX)
@@ -20,14 +23,11 @@ def validate_face_record_chunk(value):
         raise ValueError("[mms] face_record_chunk must be a positive integer")
 
 
-def validate_mms_device(device, launch_mode, *, owners=1):
+def validate_mms_device(device, launch_mode):
     if device not in ("cpu", "gpu"):
         raise ValueError("[mms] device must be 'cpu' or 'gpu'")
-    if device == "gpu":
-        if launch_mode != "local":
-            raise ValueError("[mms] GPU runs require local launch mode")
-        if owners != 1:
-            raise ValueError("[mms] GPU runs require exactly one owner")
+    if device == "gpu" and launch_mode != "local":
+        raise ValueError("[mms] GPU runs require local launch mode")
 
 
 # Coefficients of the manufactured case. Its prepared sources, its wall data and
@@ -50,7 +50,6 @@ class RuntimeOptions:
     symmetry: str | None = None
     field_periods: int | None = None
     cpu_device_count: int = 1
-    single_owner_from_resolution: int | None = 32
     first_milestone_resolution: int | None = 16
 
     def __post_init__(self):
@@ -70,10 +69,9 @@ class RuntimeOptions:
             raise ValueError('field_periods must be positive')
         if type(self.cpu_device_count) is not int or self.cpu_device_count < 1:
             raise ValueError('cpu_device_count must be a positive integer')
-        for name in ('single_owner_from_resolution', 'first_milestone_resolution'):
-            value = getattr(self, name)
-            if value is not None and (type(value) is not int or value < 1):
-                raise ValueError(f'{name} must be a positive integer or None')
+        value = self.first_milestone_resolution
+        if value is not None and (type(value) is not int or value < 1):
+            raise ValueError('first_milestone_resolution must be a positive integer or None')
 
     def check_manufactured(self):
         if (self.tau, self.mu, self.rho_star, self.beta_hat, self.nu, self.chi, self.D) != (
@@ -85,11 +83,6 @@ class RuntimeOptions:
             raise ValueError(f'owner_count={self.owner_count} needs that many CPU devices; '
                              f'set cpu_device_count={self.owner_count} for the case worker or '
                              f'XLA_FLAGS=--xla_force_host_platform_device_count={self.owner_count} before importing JAX')
-
-    def check_mms_owner_count(self, resolution, owners):
-        threshold = self.single_owner_from_resolution
-        if threshold is not None and resolution >= threshold and owners != 1:
-            raise ValueError(f'N{threshold} and higher use one owner only')
 
     def check_first_milestone(self, resolution):
         allowed = self.first_milestone_resolution
@@ -104,49 +97,38 @@ DEFAULT_HSX_QHS_MAKEGRID_CURRENTS = (
 )
 @dataclass(frozen=True, kw_only=True)
 class MetricOptions:
-    """Locked HSX inputs, with all file paths supplied by the caller.
-
-    For the table, supply a metric_cache_path and field_table_dir. A None
-    field_filter uses the raw field. makegrid_sha256 may be supplied from a
-    verified input manifest; otherwise the table builder hashes the file.
-    The metric uses the fixed spline fit and exact level-set planes.
-    """
+    """Scientific inputs to the shared map and filtered field."""
 
     makegrid_path: Path
     vessel_path: Path | None = None
-    metric_cache_dir: Path | None = None
     makegrid_currents: tuple[float, ...] | None = DEFAULT_HSX_QHS_MAKEGRID_CURRENTS
     resolution: tuple[int, int, int] = (16, 16, 16)
     reference_magnetic_field: float | None = None
-    rebuild_metric_cache: bool = False
-    metric_cache_path: Path | None = None
-    field_table_dir: Path | None = None
     field_filter: EtaFilterSpec | None = EtaFilterSpec()
     table_grid: tuple[int, int, float] = DEFAULT_TABLE_GRID
     bfield_toroidal: str = "compact_hermite_c3"
-    makegrid_sha256: str | None = None
     filter_map: bool = False
+    base_fit: tuple[int, int, int, int] = DEFAULT_BASE_FIT
+    spline_fit: tuple[float, int] = DEFAULT_SPLINE_FIT
 
     def __post_init__(self):
+        mesh, degree, poloidal, toroidal = self.base_fit
+        if any(type(x) is not int or x < 1 for x in self.base_fit) or mesh < max(degree + 1, 2 * max(poloidal, toroidal) + 1):
+            raise ValueError("geometry.base_fit requires a grid large enough for its radial degree and mode counts")
+        h, nphi = self.spline_fit
+        if not np.isfinite(h) or h <= 0:
+            raise ValueError(f"geometry.spline_fit cell width must be positive, got {h}")
+        # The coarse fit uses nphi // 2 cells and needs at least degree + 1 = 6 of them.
+        if type(nphi) is not int or nphi < 12 or nphi % 2:
+            raise ValueError(f"geometry.spline_fit toroidal cell count must be an even integer of at least 12, "
+                             f"got {nphi}")
+        nu, nv, ne = self.resolution
+        if nu < 3 or nv < 3 or ne < 4 or nv % 2:
+            raise ValueError("Metric normalization needs at least (3, 4, 4) cells and even poloidal resolution")
         if type(self.filter_map) is not bool:
             raise ValueError("filter_map must be a boolean")
         if self.filter_map and self.field_filter is None:
             raise ValueError("filter_map requires a field filter")
-
-    def numerical_options(self):
-        settings = asdict(self)
-        if not self.filter_map:
-            del settings["filter_map"]
-        return settings
-
-    def filtered_map_identity(self):
-        from ._metric_contract import FILTERED_MAP_CONSTRUCTION
-
-        if not self.filter_map:
-            return {}
-        return dict(plane_construction=FILTERED_MAP_CONSTRUCTION,
-                    metric_toroidal_modes=self.field_filter.max_harmonic_per_period,
-                    map_filter_nfp=self.field_filter.nfp)
 
 
 def boundary_bisection_count(resolution, override=None):
@@ -169,7 +151,8 @@ class PolygonBuildOptions:
     supplemental_ray_budget: int = 2000
     merge_fraction: float = .1
     trace_sizing_workers: int = 127
-    workers: int = 1
+    trace_substeps: int = DEFAULT_POLYGON_TRACE_SUBSTEPS
+    trace_batch_size: int | None = None
 
     def __post_init__(self):
         if self.symmetry not in ("nfp", "none") or self.field_periods < 1:
@@ -180,13 +163,15 @@ class PolygonBuildOptions:
             raise ValueError("Eta planes must divide into whole copies")
         if self.trace_sizing_workers < 1:
             raise ValueError("Trace sizing needs a positive worker count")
-        if type(self.workers) is not int or self.workers < 1:
-            raise ValueError("Polygon workers must be a positive integer")
+        if type(self.trace_substeps) is not int or self.trace_substeps < 1:
+            raise ValueError("[geometry] polygon_trace_substeps must be a positive integer")
+        if self.trace_batch_size is not None and (type(self.trace_batch_size) is not int or self.trace_batch_size < 1):
+            raise ValueError("[geometry] polygon_trace_batch_size must be a positive integer")
 
     def numerical_options(self):
-        settings = asdict(self)
-        settings.pop("workers")
-        return settings
+        options = asdict(self)
+        options.pop("trace_batch_size")
+        return options
 
     @property
     def copies(self):

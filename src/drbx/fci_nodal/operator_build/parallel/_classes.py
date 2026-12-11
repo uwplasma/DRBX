@@ -3,6 +3,17 @@ import numpy as np
 from ...geometry_build.clipping_primitives import cross
 from ._geometry import TAU
 
+REACH_CLASSES = ('both_planes_reached', 'forward_wall_hit', 'backward_wall_hit', 'neither_plane_reached')
+REACH_OUTPUT_STEMS = {
+    'both_planes_reached': ('class_both_planes_reached', 'joint_both_planes_reached'),
+    'forward_wall_hit': ('class_forward_wall_hit', 'joint_forward_wall_hit'),
+    'backward_wall_hit': ('class_backward_wall_hit', 'joint_backward_wall_hit'),
+    'neither_plane_reached': ('class_neither_plane_reached', 'joint_neither_plane_reached'),
+}
+MIDPOINT_WALL_CLASSES = {'forward_wall_hit': 'midpoint_forward_wall_hit', 'backward_wall_hit': 'midpoint_backward_wall_hit'}
+PLANE_WALL_STEM = 'plane_seeded_wall_rows'
+
+
 def point_in_segments(x,edges):
  a=edges[:,0];b=edges[:,1];take=(a[:,1]>x[1])!=(b[:,1]>x[1]);e=a[take];f=b[take]
  return bool(np.count_nonzero(x[0]<(f[:,0]-e[:,0])*(x[1]-e[:,1])/(f[:,1]-e[:,1])+e[:,0])%2)

@@ -1,4 +1,4 @@
-# Seeded density filament on the HSX case built by fci_nodal_mms.toml.
+# Seeded density filament on the HSX case that fci_nodal_mms.toml builds (same device settings, same case_dir).
 #   drbx build examples/inputs/fci_nodal_blob.toml
 #   drbx run examples/inputs/fci_nodal_blob.toml
 [model]

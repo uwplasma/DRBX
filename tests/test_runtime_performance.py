@@ -63,6 +63,76 @@ def test_runtime_parallel_summary_respects_host_device_count_in_fresh_process() 
     assert payload["explicit_host_device_parallelism_enabled"] is True
 
 
+@pytest.mark.parametrize("switch,value", [
+    ("DRBX_DISABLE_COMPILATION_CACHE", "1"),
+    ("JAX_ENABLE_COMPILATION_CACHE", "false"),
+])
+def test_explicit_cache_opt_out_disables_a_preconfigured_cache(tmp_path, switch, value):
+    repo_root = Path(__file__).resolve().parents[1]
+    jax_cache = tmp_path / "jax-cache"
+    drbx_cache = tmp_path / "drbx-cache"
+    env = {
+        **os.environ,
+        "PYTHONPATH": str(repo_root / "src"),
+        "JAX_PLATFORMS": "cpu",
+        "JAX_COMPILATION_CACHE_DIR": str(jax_cache),
+        "JAX_ENABLE_COMPILATION_CACHE": "true",
+        "JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS": "0",
+        "JAX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES": "0",
+        "DRBX_CACHE_DIR": str(drbx_cache),
+    }
+    env.pop("DRBX_DISABLE_COMPILATION_CACHE", None)
+    env.pop("DRBX_HOST_DEVICE_COUNT", None)
+    env[switch] = value
+    script = textwrap.dedent(
+        """
+        import jax
+        import jax.numpy as jnp
+        from drbx.runtime import configure_jax_runtime
+
+        assert configure_jax_runtime() is None
+        assert not jax.config.jax_enable_compilation_cache
+        jax.jit(lambda x: x * x + 2)(jnp.arange(64)).block_until_ready()
+        """
+    )
+    completed = subprocess.run(
+        [sys.executable, "-c", script],
+        cwd=repo_root,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert completed.returncode == 0, completed.stderr
+    assert not list(jax_cache.glob("*"))
+    assert not list(drbx_cache.glob("*"))
+
+
+@pytest.mark.parametrize(
+    "version, enabled",
+    [("0.4.38", True), ("0.5.3", False), ("0.6.0rc1", False),
+     ("0.6.0.dev20250101", False), ("0.6.1", True), ("0.12.0rc1", True)],
+)
+def test_cache_policy_accepts_jax_release_suffixes(tmp_path, monkeypatch, version, enabled):
+    import jax
+    from jax.experimental.compilation_cache import compilation_cache
+
+    from drbx.runtime import configure_jax_runtime
+
+    updates = {}
+    monkeypatch.setattr(jax, "__version__", version)
+    monkeypatch.setattr(jax.config, "update", updates.__setitem__)
+    monkeypatch.setattr(compilation_cache, "set_cache_dir", lambda _: None)
+    monkeypatch.delenv("DRBX_DISABLE_COMPILATION_CACHE", raising=False)
+    monkeypatch.delenv("JAX_ENABLE_COMPILATION_CACHE", raising=False)
+    monkeypatch.delenv("DRBX_HOST_DEVICE_COUNT", raising=False)
+    monkeypatch.setenv("DRBX_PRECISION", "float64")
+    monkeypatch.setenv("DRBX_CACHE_DIR", str(tmp_path / "cache"))
+
+    assert (configure_jax_runtime() is not None) == enabled
+    assert updates["jax_enable_compilation_cache"] == enabled
+
+
 def test_precision_is_resolved_from_argument_then_config_then_environment(monkeypatch: pytest.MonkeyPatch) -> None:
     import numpy as np
 

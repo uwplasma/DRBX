@@ -75,9 +75,9 @@ RHO_MIN = 0.2
 
 
 shard_map = jax.shard_map
-# ``jax.set_mesh`` is JAX >= 0.7; Python 3.10 resolves JAX 0.6.x, which has
-# ``jax.sharding.use_mesh`` with the same context-manager role.
-_set_mesh = getattr(jax, "set_mesh", None) or jax.sharding.use_mesh
+# ``jax.set_mesh`` is JAX >= 0.7; JAX 0.6.x has ``jax.sharding.use_mesh`` in the same
+# context-manager role, and older JAX uses the ``Mesh`` itself.
+_set_mesh = getattr(jax, "set_mesh", None) or getattr(jax.sharding, "use_mesh", lambda mesh: mesh)
 
 def make_mesh_for_shard_counts(
     shard_counts: tuple[int, int, int],

@@ -2,25 +2,26 @@
 
 from ...geometry_build.clipping_primitives import area_centroid, cross, inpoly, tiles as build_tiles
 from ...geometry_build.dual_cells import build as build_cells
+from ...geometry_build.indexed import RowBlocks
+from ...geometry_build.compiled_fieldline_tracer import TRACE_SCHEME_REVISION
 from functools import lru_cache, partial
-from pathlib import Path
-import json
-import pickle
-from types import ModuleType, SimpleNamespace
+import sys
+from pathlib import Path, PurePosixPath
+from types import SimpleNamespace
 
+import jax
+from ...build_mesh import current_mesh
+from .polygon_quadrature import PolygonQuadrature
+from .field_quadrature import FieldQuadrature
 import numpy as np
 from scipy.special import roots_legendre
 
-from ..._hashing import sha256_file, sha256_stream
 from . import assemble_joint, audit_tiling, build_joint_geometry, classify
 from . import close_tiny_gaps, diagnostics, diagnostics_joint
 from . import geometry_plane, joint, merge, mesh, partition_baseline, gap_centroid_trace_audit
 from . import footprint_repair, prepare_children, project, quadrature_plane, refine, trace_plane
-from ._io import dump, load, save
-from ._case import case_inputs, finish_case_record, open_case_record
-from ._plane_execution import log_plane_completion, plane_pool, run_plane_phase, run_serial_planes
+from ...evaluators.jax_metric_evaluator import JaxMetricEvaluator
 from ._rays import RayCache, key, sample
-from ...options import PolygonBuildOptions
 from . import _geometry, _polygon_kernels
 from ._classes import point_in_segments, segment_in_cell
 from ._repair import edges, seeds
@@ -31,15 +32,84 @@ BITS = np.array([[1, 1], [1, 0], [0, 1], [0, 0]], bool)
 FIELDS = ['maps', 'arcs', 'wallhit', 'hitell']
 
 
-def _context(root, ev, options, layout_builder, shared_polygon, rays, prior_ledgers, log):
-    shared = shared_polygon.bind(options, rays.trace_sides)
+class PolygonState(dict):
+    """Arrays and reports shared by the numerical stages of a single build.
+
+    Hierarchical keys identify the stage and plane. Array reads return references
+    so slicing a single member never copies the other columns.
+    """
+
+    def __init__(self, budget=None):
+        super().__init__()
+        self.budget = budget
+        self.retained_bytes = 0
+        self.sizes = {}
+
+    def __setitem__(self, key, value):
+        if self.budget is not None:
+            size = _product_bytes(value)
+            self.require(size - self.sizes.get(key, 0), str(key))
+            self.retained_bytes += size - self.sizes.get(key, 0)
+            self.sizes[key] = size
+        super().__setitem__(key, value)
+
+    def require(self, extra, work):
+        if self.budget is not None and self.retained_bytes + extra > self.budget:
+            raise MemoryError(f'Polygon {work} requires approximately {self.retained_bytes + extra} '
+                              f'bytes with retained products, available {self.budget} bytes')
+
+    def save(self, key, **columns):
+        self[key] = {name: value if isinstance(value, jax.Array) else np.asarray(value) for name, value in columns.items()}
+
+    def load(self, key, fields=None):
+        columns = self[key]
+        return columns if fields is None else {name: columns[name] for name in fields}
+
+    def discard(self, key):
+        self.pop(key, None)
+        self.retained_bytes -= self.sizes.pop(key, 0)
+
+
+def _product_bytes(value):
+    if isinstance(value, (np.ndarray, jax.Array)):
+        return value.nbytes
+    size = sys.getsizeof(value)
+    if isinstance(value, dict):
+        return size + sum(_product_bytes(key) + _product_bytes(item) for key, item in value.items())
+    if isinstance(value, (list, tuple)):
+        return size + sum(_product_bytes(item) for item in value)
+    if isinstance(value, (RowBlocks, assemble_joint.WallPiece)):
+        return size + _product_bytes(vars(value))
+    return size
+
+
+def _polygon_budget(options, metric_payload, table, available, devices):
+    if available is None:
+        return PolygonState()
+    # Reserve the replicated tables. Each trace call sizes its own dense workspace.
+    inputs = sum(array.nbytes for array in metric_payload.values()) + table.values.nbytes
+    tables = devices * 3 * inputs
+    # The largest regular seed family retains compact observations and index rows.
+    n = options.resolution
+    seeds = max((options.rings + 3) * options.disk_angles, 81 * n,
+                (options.rings + 3) * n * options.face_subdivision * 2)
+    minimum = tables + seeds * (1024 + 384)
+    if minimum > available:
+        raise MemoryError(f'Polygon tracing requires approximately {minimum} bytes, '
+                          f'available {available} bytes')
+    return PolygonState(available - tables)
+
+
+def _context(state, ev, options, rays, log):
+    root = PurePosixPath()
+    shared = _polygon_kernels.bind(options, rays.trace_sides)
     N = options.resolution
     TAU = _geometry.TAU
     HOP = TAU/N
 
     @lru_cache(maxsize=1)
     def build():
-        return build_cells(N, layout_builder)
+        return build_cells(N)
 
     @lru_cache(maxsize=2)
     def tiles(sub):
@@ -65,27 +135,30 @@ def _context(root, ev, options, layout_builder, shared_polygon, rays, prior_ledg
 
     x8,w8=roots_legendre(8);x8=(x8+1)/2;w8=w8/2;u8=x8[:,None];v8=x8[None,:];BQ8=np.stack([np.broadcast_to(1-u8,(8,8)),np.broadcast_to(u8*(1-v8),(8,8)),np.broadcast_to(u8*v8,(8,8))],-1).reshape(-1,3);WQ8=(w8[:,None]*w8[None,:]*u8).ravel()
 
-    triangles = None
-    if shared_polygon is _polygon_kernels and rays._pool is not None:
-        triangles = partial(_polygon_kernels.triangle_chunks, rays._pool,
-                            options, options.workers)
+    quadrature = PolygonQuadrature(shared, N, rays.trace_mesh)
+    field = FieldQuadrature(ev, shared, N, rays.trace_mesh)
+    shared.metric_chunks = field.metric
+    wall_block_size = 24 * (rays.trace_mesh.size if rays.trace_mesh is not None else 1)
 
     return SimpleNamespace(
-        **vars(shared), triangle_chunks=triangles, N=N, NP=options.source_planes, TAU=TAU, HOP=HOP,
+        **vars(shared), triangle_chunks=quadrature.triangle_chunks, triangle_moments=quadrature.triangle_moments,
+        mesh=rays.trace_mesh, field=field,
+        wall_block_size=wall_block_size, N=N, NP=options.source_planes, TAU=TAU, HOP=HOP,
         SUB=options.face_subdivision, RINGS=options.rings, copies=options.copies,
         period_angle=options.period_angle, disk_angles=options.disk_angles,
         BISECT=options.bisections, wall_bisections=options.wall_bisections,
-        root=root, history=root/'history', evaluator=ev, gu=gu,
-        Lookup=Lookup, book=rays.book, trace_cached=rays.trace_cached,
+        root=root, evaluator=ev, gu=gu, plane_archive=rays.plane_archive,
+        Lookup=Lookup, has_ray=rays.has_ray,
+        book=rays.book, trace_cached=rays.trace_cached,
         trace_sides=rays.trace_sides, plane_charged=rays.plane_charged,
         check_projection_budget=rays.check_projection_budget,
-        load=load, save=save, dump=dump, log=log, relative=relative,
+        load=state.load, save=state.save, dump=state.__setitem__, report=state.__getitem__,
+        has=state.__contains__, discard=state.discard, require=state.require, log=log, relative=relative,
         key=key, sample=sample, seeds=seeds, edges=edges,
         BITS=BITS, FIELDS=FIELDS, BQ8=BQ8, WQ8=WQ8, stats=stats,
         point_in_segments=point_in_segments, segment_in_cell=segment_in_cell,
         in_triangles=in_triangles, supplemental_ray_budget=options.supplemental_ray_budget,
-        prior_ledgers=prior_ledgers, merge_fraction=options.merge_fraction,
-        trace_sizing_workers=options.trace_sizing_workers,
+        merge_fraction=options.merge_fraction,
     )
 
 
@@ -103,13 +176,14 @@ def _bind_stages(context):
     post = lane('polygon_repair', footprint_repair)
     joint_stage = lane('polygon_repair', joint)
     diagnostic = lane('base_polygon', diagnostics)
-
+    base_geometry, update_wall_geometry = lane('base_polygon', geometry_plane)
 
     return SimpleNamespace(
         trace_plane=trace['main'],
-        geometry_plane=lane('base_polygon', geometry_plane),
+        geometry_plane=base_geometry,
+        update_wall_geometry=update_wall_geometry,
         quadrature_plane=lane('base_polygon', quadrature_plane, meshes['midpoint_mesh'])['main'],
-        diagnostics=diagnostic['main'],
+        select_refinement=diagnostic['select_refinement'], diagnostics=diagnostic['main'],
         refine=lane('base_polygon', refine, meshes['plane_mesh'], classification['clip_plane_seeded_wall']),
         partition_baseline=lane('partition_audit', partition_baseline)['main'], gap_centroid_trace_audit=lane('polygon_repair', gap_centroid_trace_audit),
         prepare_children=lane('polygon_repair', prepare_children, project_stage['remainder']),
@@ -125,116 +199,78 @@ def _bind_stages(context):
     )
 
 
-def _run_phase(stages, name, planes=None, do_planes=None, **kwargs):
-    stage = getattr(stages, name)
-    if planes is None:
-        stage(**kwargs)
-    elif do_planes is None:
-        for plane in planes:
-            stage(plane)
-            log_plane_completion(stages.log, stages.ray_ledger, name, plane)
-    else:
-        do_planes(name, planes, stage)
-
-
-def _can_spawn(layout_builder, shared_polygon, archive):
-    if archive is not None or not isinstance(shared_polygon, ModuleType):
-        return False
+def build_polygon(options, *, checkpoint_dir, metric_evaluator, field_table, input_identity, memory_budget_bytes=None,
+                  replay_only=False, log=print, make_fit=None):
+    """Build repaired face and merged physical wall rows on the coordinating process."""
+    root = PurePosixPath()
+    metric_payload = metric_evaluator.to_cache_payload()
+    mesh = current_mesh()
+    state = _polygon_budget(options, metric_payload, field_table, memory_budget_bytes, mesh.size if mesh is not None else 1)
+    ev = Evaluator.from_objects(JaxMetricEvaluator.from_cache_payload(metric_payload), field_table, options)
+    polygon = options.numerical_options()
+    steps = polygon.pop("trace_substeps")
+    identity = dict(input=input_identity, polygon=polygon,
+                    field_filter=field_table.spec.as_dict(), dense_steps=steps,
+                    trace_scheme_revision=TRACE_SCHEME_REVISION)
+    rays = RayCache(Path(checkpoint_dir), options, partial(_polygon_kernels.trace, checkpoint_wave=True), identity=identity, replay_only=replay_only,
+                    check_memory=state.require if memory_budget_bytes is not None else None, trace_mesh=mesh, make_fit=make_fit)
     try:
-        pickle.dumps(layout_builder)
-    except (AttributeError, TypeError, pickle.PicklingError):
-        return False
-    return True
+        stages = _bind_stages(_context(state, ev, options, rays, log))
 
+        def run_plane(name, plane):
+            with rays.plane_archive(name, plane):
+                getattr(stages, name)(plane)
+            log(f'{name} plane {plane} complete; ledger {rays.book()["new_rays"]}/{rays.book()["cap"]}')
 
-def open_route(root, *, metric_cache, field_table, layout_builder, shared_polygon,
-               options=PolygonBuildOptions(), archive=None, prior_ledgers=(), log=print,
-               field_table_path=None, rss_limit_bytes=None):
-    """Bind local stages to a saved metric and its loaded ETA table.
-
-    The layout builder is the package Zernike core-ring layout function. The shared
-    polygon module is the staged polywall numerical module. A supplied
-    archive must match the continuous inputs, exact key and dense kernel.
-    Prior ledgers carry the archived ray charges into the supplied budget.
-    Spawned workers load the field table from field_table_path.
-    """
-    root = Path(root)
-    table_sha256 = field_table.archive_sha256
-    if table_sha256 is None:
-        raise ValueError('repaired polygon and merged wall rows requires a field table loaded from a saved archive')
-    if options.workers > 1 and (field_table_path is None or sha256_file(field_table_path) != table_sha256):
-        raise ValueError('Polygon trace workers need the same saved field table as the route')
-    from ...evaluators.metric_evaluator import MetricEvaluator
-    from ...evaluators.jax_metric_evaluator import JaxMetricEvaluator
-
-    settings = options.numerical_options()
-    settings['field_filter'] = field_table.spec.as_dict()
-    with Path(metric_cache).open('rb') as stream:
-        inputs = case_inputs(settings, table_sha256, sha256_stream(stream))
-        receipt = open_case_record(root, inputs)
-        stream.seek(0)
-        with np.load(stream, allow_pickle=False) as payload:
-            metric = MetricEvaluator.from_cache_payload(payload, prefix='metric_evaluator_')
-    ev = Evaluator.from_objects(JaxMetricEvaluator.from_metric_evaluator(metric), field_table, options)
-    prior_ledgers = tuple(prior_ledgers)
-    rays = RayCache(root, options, shared_polygon.trace, archive, prior_ledgers)
-    context = _context(root, ev, options, layout_builder, shared_polygon, rays, prior_ledgers, log)
-    stages = _bind_stages(context)
-
-    def run_stages(do_planes=None):
-        """Run the ordered base polygon and wall classification/repaired polygon and merged wall rows stages."""
-        open_case_record(root, inputs)
-        for directory in (root/'base_polygon'/'checkpoints', root/'polygon_repair'/'checkpoints', context.history):
-            directory.mkdir(parents=True, exist_ok=True)
         planes = range(options.source_planes)
-        for phase in ('trace_plane', 'geometry_plane', 'quadrature_plane'):
-            _run_phase(stages, phase, planes, do_planes)
-        _run_phase(stages, 'diagnostics')
-        _run_phase(stages, 'refine', planes, do_planes)
-        reports = [json.loads((root/'base_polygon'/f'refinement_{k}.json').read_text()) for k in planes]
-        rebuilt = [k for report in reports for k in report['rebuild_planes']]
-        dump(root/'base_polygon'/'refinement.json', dict(
-            complete=True, criterion=reports[0]['criterion'],
-            units=[row for report in reports for row in report['units']],
-            rebuild_planes=rebuilt, ledger=stages.ray_ledger()['new_rays']))
-        if rebuilt:
-            _run_phase(stages, 'geometry_plane', rebuilt, do_planes)
-            _run_phase(stages, 'diagnostics')
-        _run_phase(stages, 'partition_baseline')
+        base = root / 'base_polygon'
+        for plane in planes:
+            run_plane('trace_plane', plane)
+            run_plane('quadrature_plane', plane)
+            state.discard(base / f'plane_data/wall_quad_{plane}')
+        for plane in planes:
+            run_plane('geometry_plane', plane)
+        stages.select_refinement()
+        for plane in planes:
+            run_plane('refine', plane)
+        for plane in planes:
+            stages.update_wall_geometry(plane)
+        stages.diagnostics()
+        # Keep only the source-plane inputs consumed by repair and final diagnostics.
+        for plane in planes:
+            for sign in (-1, 1):
+                state.discard(base / f'arrays/plane_seeded_wall_rows_{plane}_{sign}')
+            state.discard(base / f'arrays/phi_{plane}')
+        state.discard(base / 'wall_interpolation')
+        stages.partition_baseline()
         for phase in ('gap_centroid_trace_audit', 'prepare_children'):
-            _run_phase(stages, phase, planes, do_planes)
-        _run_phase(stages, 'joint_project')
+            for plane in planes:
+                run_plane(phase, plane)
+        stages.joint_project()
         for phase in ('joint_bisect', 'joint_partition'):
-            _run_phase(stages, phase, planes, do_planes)
-        _run_phase(stages, 'audit_tiling', discover=True)
-        _run_phase(stages, 'close_tiny_gaps')
-        _run_phase(stages, 'audit_tiling')
-        _run_phase(stages, 'build_joint_geometry', planes, do_planes)
-        for phase in ('assemble_joint', 'diagnostics_joint', 'merge', 'repaired_tiling_audit'):
-            _run_phase(stages, phase)
-        arrays = root/'polygon_repair'/'arrays'
-        products = dict(geometry=arrays/f'polygon_geometry_N{options.resolution}.npz',
-                        merged=arrays/f'merged_N{options.resolution}_c{options.merge_fraction:g}.npz',
-                        face_flux=arrays/f'face_flux_N{options.resolution}.npz',
-                        wall_rows=arrays/f'wall_rows_N{options.resolution}.npz')
-        return dict(products, case_record=finish_case_record(receipt, inputs, products))
-
-    def run_route():
-        if (options.workers > 1 and options.source_planes > 1
-                and _can_spawn(layout_builder, shared_polygon, archive)):
-            with plane_pool(options.workers, options.source_planes, metric_cache, field_table_path,
-                            options, layout_builder, shared_polygon, rss_limit_bytes) as pool:
-                return run_stages(partial(run_plane_phase, pool, root, rays, ev, log))
-        with rays.tracing(partial(Evaluator, metric_cache, field_table_path, options)):
-            return run_stages(partial(run_serial_planes, rays, log))
-
-    def run():
-        try:
-            return run_route()
-        finally:
-            rays.close()
-
-    stages.run = run
-    return stages
-
-
+            for plane in planes:
+                run_plane(phase, plane)
+        stages.audit_tiling(discover=True)
+        stages.close_tiny_gaps()
+        stages.audit_tiling()
+        for plane in planes:
+            run_plane('build_joint_geometry', plane)
+        stages.assemble_joint()
+        repaired = root / 'polygon_repair'
+        for plane in planes:
+            state.discard(base / f'arrays/geometry_{plane}')
+            state.discard(base / f'plane_data/interpolation_{plane}')
+            state.discard(base / f'plane_data/midpoint_trace_vertices_{plane}')
+            state.discard(repaired / f'arrays/geometry_N{options.resolution}_{plane}')
+            state.discard(repaired / f'arrays/joint_edges_N{options.resolution}_{plane}')
+            state.discard(repaired / f'arrays/midpoints_N{options.resolution}_{plane}')
+        stages.diagnostics_joint()
+        stages.merge()
+        stages.repaired_tiling_audit()
+        arrays = root / 'polygon_repair' / 'arrays'
+        faces = state[arrays / f'polygon_geometry_N{options.resolution}']['faces']
+        wall = state[arrays / f'merged_N{options.resolution}_c{options.merge_fraction:g}']['wall']
+        rays.check_replay_complete()
+        return faces, wall
+    finally:
+        rays.close()

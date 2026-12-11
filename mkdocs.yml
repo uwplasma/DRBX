@@ -65,6 +65,7 @@ nav:
       - Neutrals and Recycling: neutrals_recycling.md
       - Stellarator Turbulence: stellarator_turbulence.md
       - FCI Nodal Manufactured Solutions: fci_nodal.md
+      - Running FCI Nodal Cases: fci_nodal_running.md
       - VMEC Extender Edge Fields: vmec_extender_edge_fields.md
       - ESSOS Coil Fields: essos_fieldline_import.md
   - Validation:

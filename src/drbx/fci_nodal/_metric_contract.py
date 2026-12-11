@@ -22,8 +22,5 @@ BASE_PROJECTIONS = 3
 PHI_NEWTON_ITERATIONS = 8
 LEVEL_SET_TOLERANCE = 1.0e-9
 
-
-def spline_cache_settings():
-    """Explicit tags and fixed fit settings already used by the cold spline case."""
-    return dict(eta_representation="spline", plane_construction="exact",
-                spline_eta=dict(SPLINE_FIT, coarse=dict(SPLINE_COARSE_FIT)))
+DEFAULT_BASE_FIT = (BASE_MESH_SHAPE[0], BASE_RADIAL_DEGREE, BASE_POLOIDAL_MODES, BASE_TOROIDAL_MODES)
+DEFAULT_SPLINE_FIT = (SPLINE_FIT["h"], SPLINE_FIT["nphi"])

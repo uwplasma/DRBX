@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 import json
-from .options import (FIELD_PROFILE_NAMES, FLOATING_WALL, WALL_LAW_NAMES, RuntimeOptions,
-                      validate_face_record_chunk, validate_mms_device)
+from ._metric_contract import DEFAULT_BASE_FIT, DEFAULT_SPLINE_FIT
+from .options import (
+    DEFAULT_AMPERE_PRECONDITIONER, DEFAULT_POLYGON_TRACE_SUBSTEPS, FIELD_PROFILE_NAMES, FLOATING_WALL, WALL_LAW_NAMES,
+    RuntimeOptions, validate_face_record_chunk, validate_mms_device,
+)
 from dataclasses import asdict, dataclass, field, fields, make_dataclass
 from math import isfinite
 from pathlib import Path
@@ -18,6 +21,8 @@ class NodalConfig:
     initial_state: Path | None = None
     owners: int = 1
     threads: int = 2
+    memory_budget_bytes: int | None = None
+    build_devices: int = 1
 
     def __post_init__(self):
         if self.initial_state is not None:
@@ -38,7 +43,10 @@ class GeometryConfig:
     makegrid_currents: tuple[float, ...]
     rings: int
     resolution: tuple[int, int, int]
-    workers: int = 1
+    polygon_trace_substeps: int = DEFAULT_POLYGON_TRACE_SUBSTEPS
+    polygon_trace_batch_size: int | None = None
+    base_fit: tuple[int, int, int, int] = DEFAULT_BASE_FIT
+    spline_fit: tuple[float, int] = DEFAULT_SPLINE_FIT
 
 
 @dataclass(frozen=True)
@@ -47,11 +55,6 @@ class FieldFilterConfig:
     samples_per_period: int
     table_grid: tuple[int, int, float]
     filter_map: bool = False
-
-
-@dataclass(frozen=True)
-class ParallelConfig:
-    workers: int = 1
 
 
 @dataclass(frozen=True)
@@ -70,17 +73,22 @@ class MmsConfig:
     segment_wall_seconds: float | None = None
     segment_steps: int | None = None
     checkpoint_interval_seconds: float | None = None
-    face_record_chunk: int | None = None
-    device: str = "cpu"
+    face_record_chunk: int | None = 131072
+    device: str = "auto"
+    ampere_rtol: float = 2e-13
+    ampere_preconditioner: str = DEFAULT_AMPERE_PRECONDITIONER
 
     def __post_init__(self):
         from .mms.restart import segment_controls
 
         segment_controls(vars(self))
         validate_face_record_chunk(self.face_record_chunk)
-        validate_mms_device(self.device, self.launch_mode)
+        if self.device != "auto":
+            validate_mms_device(self.device, self.launch_mode)
         if self.field_profile not in FIELD_PROFILE_NAMES or self.wall_law not in WALL_LAW_NAMES:
             raise ValueError("[mms] requires wall_flat_temperature or prescribed_wall_heat_flux and wall_law conducting_wall or floating_wall")
+        if not 0 < self.ampere_rtol < 1 or self.ampere_preconditioner not in ("shifted", "plane"):
+            raise ValueError("[mms] ampere_rtol must lie in (0, 1) and ampere_preconditioner be 'shifted' or 'plane'")
         if self.max_steps is not None and self.max_steps < 1:
             raise ValueError("[mms] max_steps must be positive")
         if self.launch_mode not in ("local", "per_owner", "scheduler"):
@@ -90,6 +98,21 @@ class MmsConfig:
         timeout = self.run_timeout_seconds
         if timeout is not None and (timeout <= 0 or not isfinite(timeout)):
             raise ValueError("[mms] run_timeout_seconds must be positive and finite")
+
+
+def gpu_visible():
+    """Whether JAX finds a GPU, asked in a child process so that this one holds no GPU memory."""
+    import os
+    import subprocess
+    import sys
+    from importlib.util import find_spec
+
+    if os.environ.get("CUDA_VISIBLE_DEVICES") == "" or not any(
+            find_spec(f"jax_cuda{version}_plugin") for version in (12, 13)):
+        return False
+    env = dict(os.environ, JAX_PLATFORMS="cuda", XLA_PYTHON_CLIENT_PREALLOCATE="false")
+    return subprocess.run([sys.executable, "-c", "import jax; jax.devices('gpu')"], env=env,
+                          capture_output=True).returncode == 0
 
 
 PHYSICS = ("tau", "mu", "rho_star", "beta_hat", "nu", "chi", "D")
@@ -122,7 +145,7 @@ class PhysicalConfig:
 
 def tables():
     return {"fci_nodal": NodalConfig, "geometry": GeometryConfig, "field_filter": FieldFilterConfig,
-            "parallel": ParallelConfig, "mms": MmsConfig, "physics": PhysicsConfig, "physical": PhysicalConfig}
+            "mms": MmsConfig, "physics": PhysicsConfig, "physical": PhysicalConfig}
 
 
 def resolve_case_options(config):
@@ -135,8 +158,7 @@ def resolve_case_options(config):
     from .evaluators.eta_filtered_field import EtaFilterSpec
 
     run, geometry = config["fci_nodal"], config["geometry"]
-    field, q_config, mms = config["field_filter"], config["parallel"], config["mms"]
-    validate_mms_device(mms.device, mms.launch_mode, owners=run.owners)
+    field, mms = config["field_filter"], config["mms"]
     limits = mms.rank_rss_limit_bytes is not None or mms.run_timeout_seconds is not None
     if limits and mms.launch_mode == "local":
         raise ValueError("[mms] rank RSS and timeout options require launch_mode = 'per_owner'")
@@ -147,82 +169,49 @@ def resolve_case_options(config):
         raise ValueError("[geometry] makegrid_currents must list the device coil currents")
     metric = MetricOptions(makegrid_path=geometry.makegrid_path, vessel_path=geometry.vessel_path,
                            makegrid_currents=geometry.makegrid_currents, resolution=geometry.resolution,
-                           field_filter=spec, table_grid=field.table_grid, filter_map=field.filter_map)
+                           field_filter=spec, table_grid=field.table_grid, filter_map=field.filter_map,
+                           base_fit=geometry.base_fit, spline_fit=geometry.spline_fit)
     layout = dict(resolution=run.resolution, symmetry=run.symmetry, field_periods=run.field_periods)
     polygon = PolygonBuildOptions(**layout, rings=geometry.rings, field_filter=spec,
-                                  workers=geometry.workers)
-    case_dir = run.case_dir.resolve()
-    # The case driver replaces these output/input slots with receipt-bound products.
-    cache, table = case_dir / "metric", case_dir / "field_table"
-    partitioned = GeometryOptions.for_polygon(
-        polygon, output=case_dir / "geometry", metric_cache=cache, field_table=table,
-        polygon_geometry=case_dir / "polygon",
-        polygon_merged=case_dir / "polygon",
-        workers=geometry.workers,
-    )
-    q = ParallelBuildOptions(case_dir / "geometry", cache, table, case_dir / "parallel_operators",
-                      **layout, eta_planes=run.resolution, filter_spec=spec,
-                      workers=q_config.workers, owners=run.owners)
-    p = PerpendicularBuildOptions(cache, metric.makegrid_path, case_dir / "perpendicular_operators", **layout,
-                     n_eta=run.resolution, makegrid_currents=metric.makegrid_currents,
-                     bfield_toroidal=metric.bfield_toroidal, eta_filter=spec, table_grid=field.table_grid,
+                                  trace_substeps=geometry.polygon_trace_substeps,
+                                  trace_batch_size=geometry.polygon_trace_batch_size)
+    partitioned = GeometryOptions.for_polygon(polygon)
+    q = ParallelBuildOptions(**layout, eta_planes=run.resolution, filter_spec=spec,
+                             owners=run.owners)
+    p = PerpendicularBuildOptions(**layout, n_eta=run.resolution,
+                     makegrid_currents=metric.makegrid_currents, bfield_toroidal=metric.bfield_toroidal,
+                     eta_filter=spec, table_grid=field.table_grid,
                      map_periods=run.field_periods, covered_periods=run.field_periods)
     runtime = RuntimeOptions(**layout, owner_count=run.owners, cpu_device_count=run.owners,
                              **asdict(config["physics"]))
     options = CaseOptions(metric=metric, polygon=polygon, geometry=partitioned,
                           parallel=q, perpendicular=p, runtime=runtime, owners=run.owners,
-                          stage_threads=run.threads)
+                          stage_threads=run.threads, memory_budget_bytes=run.memory_budget_bytes,
+                          build_devices=run.build_devices)
     runtime.check_cpu_device_capacity(runtime.cpu_device_count)
-    runtime.check_mms_owner_count(run.resolution, runtime.owner_count)
     if mms.stop_after_first:
         runtime.check_first_milestone(run.resolution)
     return options
 
 
-def _check_case_options(case_dir, options, stages=None):
-    from .case._receipts import binding, stage_receipt
-
-    # The indexed geometry and Q receipts also bind their build settings.
-    for name, requested_options in (
-        ("metric", options.metric),
-        ("polygon", options.polygon),
-        ("geometry", options.geometry),
-        ("parallel_operators", options.parallel),
-    ):
-        receipt, _ = stage_receipt(case_dir, name) if stages is None else stages[name]
-        recorded = binding(receipt)["options"]
-        requested = (requested_options.numerical_options() if name in ("metric", "polygon")
-                     else asdict(requested_options))
-        requested = json.loads(json.dumps(requested, default=str))
-        differing = sorted(key for key in requested if requested[key] != recorded.get(key))
-        if differing:
-            raise ValueError(f"Built case {name} options differ from the deck: {', '.join(differing)}")
-
-
 def _check_publication(case_dir, options, *, verify_only=False):
-    from .case._receipts import PREDECESSORS, binding, stage_receipt, verify_chain
+    from .case.pipeline import settings
+    from .case.storage import CaseReader
 
-    if verify_only:
-        receipt, stamp = verify_chain(case_dir, "owner_inputs")["owner_inputs"]
-        stages = verify_chain(case_dir, "perpendicular_operators")
-    else:
-        # Read current receipt stamps here. The driver verifies the owner products before running.
-        receipt, stamp = stage_receipt(case_dir, "owner_inputs")
-        names = tuple(PREDECESSORS)
-        stages = {name: stage_receipt(case_dir, name) for name in names[:names.index("perpendicular_operators") + 1]}
-    _check_case_options(case_dir, options, stages)
-    recorded = binding(receipt)["options"]
-    geometry = options.geometry
-    layout = [geometry.resolution, geometry.planes, geometry.symmetry, geometry.field_periods]
-    if recorded.get("owner_count") != options.owner_parts or recorded.get("layout") != layout:
-        raise ValueError("Built owner input layout differs from the deck")
-    if recorded.get("build_receipts") != [current for _, current in stages.values()]:
-        raise ValueError("Owner input receipt differs from the current build receipts")
-    return Path(stamp["receipt"])
+    path = case_dir / "case.nc"
+    if not path.is_file():
+        raise ValueError(f"No published case at {case_dir}. Run drbx build with this deck first.")
+    with CaseReader(path) as reader:
+        if reader.metadata["scientific_settings"] != settings(options):
+            raise ValueError("Built case scientific settings differ from the deck")
+        if verify_only:
+            reader.verify_all()
+    return path
 
 
 def build(config, say, *, verify_only=False):
     from .case import build_case
+    from .evaluators.magnetic_field_evaluator import Dataset, _scalar_int
 
     case_dir = config["fci_nodal"].case_dir.resolve()
     options = resolve_case_options(config)
@@ -233,6 +222,12 @@ def build(config, say, *, verify_only=False):
     for path in (options.metric.makegrid_path, options.metric.vessel_path):
         if not path.is_file():
             raise ValueError(f"Missing device input: {path}")
+    # The metric worker and the perpendicular stage reject these only minutes into the build.
+    with Dataset(str(options.metric.makegrid_path)) as grid:
+        periods, groups = _scalar_int(grid, "nfp"), _scalar_int(grid, "nextcur")
+    if (periods, groups) != (config["fci_nodal"].field_periods, len(options.metric.makegrid_currents)):
+        raise ValueError(f"The MAKEGRID file has nfp = {periods} and {groups} coil groups; the deck needs "
+                         "[fci_nodal] field_periods and [geometry] makegrid_currents to match")
     manifest = build_case(options, case_dir)
     say(f"published {manifest}")
     return manifest
@@ -245,18 +240,19 @@ def run(config, say):
 
     case_dir = config["fci_nodal"].case_dir.resolve()
     options = resolve_case_options(config)
-    if not (case_dir / "owner_inputs" / "receipt.json").is_file():
-        raise ValueError(f"No published case at {case_dir}. Run drbx build with this deck first.")
     _check_publication(case_dir, options)
     if physical := config.get("physical"):
-        result = run_mms(case_dir, dict(runtime=options.runtime, physical=asdict(physical), device=physical.device),
-                         stage_threads=options.stage_threads)
+        from .case import run_physical
+
+        result = run_physical(case_dir, dict(runtime=options.runtime, physical=asdict(physical), device=physical.device),
+                              stage_threads=options.stage_threads)
         say(f"advanced {result['steps']} steps to t={result['time']:.6g} in {case_dir / 'physical_run'}")
         return
     mms = config["mms"]
     run_options = dict(runtime=options.runtime, field_profile=mms.field_profile, wall_law=mms.wall_law,
                        max_steps=mms.max_steps, stop_after_first=mms.stop_after_first,
-                       capture_static_rhs=mms.capture_static_rhs)
+                       capture_static_rhs=mms.capture_static_rhs, ampere_rtol=mms.ampere_rtol,
+                       ampere_preconditioner=mms.ampere_preconditioner)
     run_options.update(launch_mode=mms.launch_mode,
                        rank_rss_limit_bytes=mms.rank_rss_limit_bytes,
                        run_timeout_seconds=mms.run_timeout_seconds)
@@ -265,9 +261,21 @@ def run(config, say):
     run_options.update(segment_controls(vars(mms)))
     if mms.face_record_chunk is not None:
         run_options["face_record_chunk"] = mms.face_record_chunk
-    if mms.device == "gpu":
-        run_options["device"] = mms.device
-    result = run_mms(case_dir, run_options, stage_threads=options.stage_threads)
+    device = mms.device
+    selection = "override"
+    if device == "auto":
+        if mms.launch_mode != "local":
+            device, selection = "cpu", "auto, ranked launch"
+        elif options.owner_parts != 1:
+            device, selection = "cpu", "auto, multiple owners"
+        elif gpu_visible():
+            device, selection = "gpu", "auto, visible JAX GPU"
+        else:
+            device, selection = "cpu", "auto, no visible JAX GPU"
+    if device == "gpu":
+        run_options["device"] = device
+    run_options["device_selection"] = selection
+    result = run_mms(case_dir, run_options, stage_threads=options.stage_threads, build_options=options)
     if result.get("paused"):
         say(f"paused after {result['steps']} steps at t={result['time']:.6g}; run again to resume")
         raise SystemExit(3)

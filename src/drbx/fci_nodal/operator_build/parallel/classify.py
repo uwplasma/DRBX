@@ -1,7 +1,7 @@
 """base polygon and wall classification/repaired polygon and merged wall rows bundle numerics bound to explicit local inputs.
 
 """
-from ._case import PLANE_WALL_STEM
+from ._classes import PLANE_WALL_STEM
 import numpy as np
 
 
@@ -54,7 +54,7 @@ def bind(context):
 
     def clip_plane_seeded_wall(ev,mesh,k,sg,p):
      xy=mesh['plane_xy'];tri=mesh['plane_tri'];ow=mesh['plane_owner'];good=p['hit'];ee=edges(tri);ee=ee[good[ee[:,0]]!=good[ee[:,1]]];ii=np.where(good[ee[:,0]],ee[:,0],ee[:,1]);oo=np.where(good[ee[:,0]],ee[:,1],ee[:,0]);inside=xy[ii].copy();outside=xy[oo].copy();wh=p['wall'][ii].copy();ell=p['wall_length'][ii].copy()
-     budget=dict(plane=k,side=sg,boundary_edges=len(ee),maximum_additional_bisection_rays=WALL_BISECT*len(ee),cap=book()['cap']);dump(OUT/f'checkpoints/{PLANE_WALL_STEM}_projection_{k}_{sg}.json',budget)
+     budget=dict(plane=k,side=sg,boundary_edges=len(ee),maximum_additional_bisection_rays=WALL_BISECT*len(ee),cap=book()['cap']);dump(OUT/f'plane_data/{PLANE_WALL_STEM}_projection_{k}_{sg}',budget)
      check_projection_budget(budget['maximum_additional_bisection_rays'])
      for it in range(WALL_BISECT):
       if not len(ee):break

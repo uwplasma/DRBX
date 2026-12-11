@@ -2,20 +2,10 @@
 import jax
 import jax.numpy as jnp
 import numpy as np
-from ..evaluators.metric_evaluator import MetricEvaluator
-from ..evaluators.eta_filtered_field import EtaFilterTable
-from ..evaluators.jax_metric_evaluator import JaxMetricEvaluator
 
 
 class Evaluator:
     capacity = 512
-
-    def __init__(self, metric_cache, field_table, options):
-        with np.load(metric_cache, allow_pickle=False) as payload:
-            metric = MetricEvaluator.from_cache_payload(payload, prefix='metric_evaluator_')
-        self.metric = JaxMetricEvaluator.from_metric_evaluator(metric)
-        table = EtaFilterTable.load(field_table)
-        self._bind(self.metric, table, options)
 
     @classmethod
     def from_objects(cls, metric, table, options):
@@ -42,6 +32,18 @@ class Evaluator:
         self.beta_min = float('inf')
         self.beta_max = -float('inf')
         self.max_u = 0.
+
+    def on_mesh(self, mesh):
+        """Evaluate one block of quadrature points per local CPU device."""
+        from copy import copy
+        from jax.sharding import PartitionSpec as P
+
+        axis = mesh.axis_names[0]
+        view = copy(self)
+        view._evaluate = jax.jit(jax.shard_map(self._evaluate, mesh=mesh, in_specs=P(axis),
+                                               out_specs=P(axis)))
+        view.capacity = self.capacity * mesh.size
+        return view
 
     def __call__(self, points):
         out = [[] for _ in range(4)]
