@@ -12,6 +12,7 @@ from threading import Event, Thread
 import time
 
 from .._hashing import sha256_file as digest
+from ...runtime._mms_resources import PREFIX
 from ._receipts import file_receipts, peak_rss, worker_code_files, write_json
 
 
@@ -99,6 +100,9 @@ def _stop(children):
             child.wait()
 
 
+RESOURCE_PREFIX = PREFIX.encode()
+
+
 @contextmanager
 def _rank_progress(directory):
     done = Event()
@@ -116,7 +120,9 @@ def _rank_progress(directory):
                         break
                     offset += len(line)
                     if line.startswith(b"MMS "):
-                        print(line.decode(errors="replace").rstrip(), flush=True)
+                        # The resource line goes to stderr, as in a local run; progress goes to stdout.
+                        stream = sys.stderr if line.startswith(RESOURCE_PREFIX) else sys.stdout
+                        print(line.decode(errors="replace").rstrip(), file=stream, flush=True)
         except FileNotFoundError:
             pass
 

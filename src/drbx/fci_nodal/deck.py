@@ -222,12 +222,19 @@ def run(config, say):
     if mms.face_record_chunk is not None:
         run_options["face_record_chunk"] = mms.face_record_chunk
     device = mms.device
+    selection = "override"
     if device == "auto":
-        device = "gpu" if mms.launch_mode == "local" and options.owner_parts == 1 and gpu_visible() else "cpu"
+        if mms.launch_mode != "local":
+            device, selection = "cpu", "auto, ranked launch"
+        elif options.owner_parts != 1:
+            device, selection = "cpu", "auto, multiple owners"
+        elif gpu_visible():
+            device, selection = "gpu", "auto, visible JAX GPU"
+        else:
+            device, selection = "cpu", "auto, no visible JAX GPU"
     if device == "gpu":
         run_options["device"] = device
-    if mms.device == "auto":
-        print(f"MMS device: {device}. Set [mms] device to cpu or gpu to override.", flush=True)
+    run_options["device_selection"] = selection
     result = run_mms(case_dir, run_options, stage_threads=options.stage_threads, build_options=options)
     if result.get("paused"):
         say(f"paused after {result['steps']} steps at t={result['time']:.6g}; run again to resume")

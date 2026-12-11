@@ -81,6 +81,7 @@ def run(options, out, inputs, *, rank=None):
     devices = _gpus(jax, options["runtime"].owner_count) if options.get("device") == "gpu" else None
 
     from .storage import CaseReader
+    from ...runtime._mms_resources import emit_mms_resources
     from ..drb import Switches
     from ..drb.owner_load import load_case_resolution
     from ..drb.owner_operator import owner_actions, owner_step, owner_timestep
@@ -112,6 +113,8 @@ def run(options, out, inputs, *, rank=None):
         resolution = load_case_resolution(
             reader, runtime, devices=devices, mms=True, ampere_preconditioner=preconditioner,
         )
+    if (selection := inputs.get("device_selection")) is not None and (rank is None or rank["owner"] == 0):
+        emit_mms_resources(resolution.q.mesh, parts, selection, ranked=rank is not None)
     log("MMS operators ready", flush=True)
     max_steps = options.get("max_steps")
     if max_steps is not None and max_steps<0:
