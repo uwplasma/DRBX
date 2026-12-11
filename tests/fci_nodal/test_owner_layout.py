@@ -146,7 +146,10 @@ def test_cross_owner_limiter_correction():
     single = LocalLayout(4, 4, 1, {0: np.arange(4, dtype=np.int32)})
     single_graph = afc.build_owner_limiter_graph(single_mesh, single, {0: K}, {0: edges[0]},
                                          {0: diagonal})
-    result = afc.owner_action(owner, sharded(u), 1., sharded(mass))
+    # Use one column from a batched sparse product across the owner boundary.
+    fields = sharded(np.column_stack((u, u[::-1])))
+    stiffness = (owner.K @ fields)[:, :1]
+    result = afc.owner_action(owner, sharded(u), 1., sharded(mass), stiffness=stiffness)
     expected = afc.owner_action(single_graph, single.put({0: u}, single_mesh), 1.,
                                 single.put({0: mass}, single_mesh))
     assert int(result[2]['wrong_sign_pairs'])==1

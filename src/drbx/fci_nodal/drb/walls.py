@@ -106,15 +106,16 @@ def perpendicular_wall_relations(U,plan,closure,*,owner_grid=None):
     return dict(trace=tw,psi=datum,phi=phi,flux=flux,An=An,An_plus=positive,
         sound=sound,ven=ven,inflow=inward,velocity=velocity,z_ext=zext)
 
-def floating_viscous_load(U,plan,closure,hit_active):
+def floating_viscous_load(U,plan,closure,hit_active,*,ion_wall_gradient=None):
     """Velocity diffusion uses the native traced foot and Dirichlet stiffness."""
     w,p = plan.wall_ops,plan.q
     r = jax.tree.map(jax.lax.stop_gradient,closure.residual)
     ell = jnp.where(hit_active,jnp.abs(p['leg']),1.)
-    neutral = jnp.array([1.,1.,1.,0.,0.,0.],dtype=U.dtype)
-    foot = jnp.where(hit_active[:,None],p['R']@U,neutral)
-    arrival = qo.trace(p,U[:,3:4])[:,0]
-    thermal = foot[:,:3]+(p['sg']*ell)[:,None]*r.q_flux/plan.chi[:3]
+    foot = p['R']@U[:,:4]
+    if ion_wall_gradient is None:
+        ion_wall_gradient = (p['R'] @ qo.gradient(p, U[:, 3:4]))[:, 0]
+    arrival = foot[:, 3] + p['leg'] * ion_wall_gradient
+    thermal = jnp.where(hit_active[:,None],foot[:,:3],1.)+(p['sg']*ell)[:,None]*r.q_flux/plan.chi[:3]
     sound = jnp.sqrt(thermal[:,1]+w.gi*plan.params.tau*thermal[:,2])
     signed = p['sg']*arrival
     vi = p['sg']*(jnp.where(signed>sound,signed,sound)+r.q_vi)

@@ -8,9 +8,16 @@ def reduce_status(status):
  return total,jnp.where(total>0,jax.lax.psum(jnp.where(take,ident,0),'records'),-1),jax.lax.psum(jnp.where(take,code,0),'records'),jax.lax.psum(jnp.where(take,state,jnp.zeros_like(state)),'records')
 
 
+def wall_corrected_product(p, bulk, wall_gradient):
+    wall_lift = p['RT'] @ ((p['mu'] * p['sg'])[:, None] * wall_gradient)
+    return bulk - wall_lift / p['H'][:, None]
+
+
 @jax.jit
-def bw_action(p,B,x):
- return B@x-(p['RT']@((p['mu']*p['sg'])[:,None]*(p['R']@op.gradient(p,x))))/p['H'][:,None]
+def bw_action(p, B, x):
+    return wall_corrected_product(p, B @ x, p['R'] @ op.gradient(p, x))
+
+
 @jax.jit
 def bw_transpose(p,BT,y):
  z=y/p['H'][:,None]

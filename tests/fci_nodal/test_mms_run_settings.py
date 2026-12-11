@@ -13,6 +13,31 @@ from drbx.fci_nodal.operators.parallel import owner_products, owner_runtime
 from drbx.fci_nodal.options import RuntimeOptions
 
 
+def test_face_inputs_preserve_state_jump_and_padded_rows():
+    left = jnp.array([[1., 0., 0.], [0., .5, .5]])
+    right = jnp.array([[0., .25, .75], [1., 0., 0.]])
+    state = jnp.arange(18.).reshape(3, 6)
+    derivative = jnp.flip(state, axis=0)**2
+    meta = {"valid": jnp.array([True, False]), "ell": jnp.array([2., 3.])}
+
+    face, jump = owner_runtime.face_inputs(left, right, meta, state, derivative)
+
+    np.testing.assert_array_equal(face[0], ((left @ state + right @ state) / 2)[0])
+    np.testing.assert_array_equal(face[1], [1., 1., 1., 0., 0., 0.])
+    np.testing.assert_array_equal(jump, (right @ derivative - left @ derivative) * (meta["ell"]**2 / 8)[:, None])
+
+
+@pytest.mark.parametrize("invalid,converged,message", [
+    (1, True, "Invalid coupled owner Q record"),
+    (0, False, "Coupled owner solve did not converge"),
+])
+def test_stage_status_rejects_invalid_records_and_failed_solves(invalid, converged, message):
+    status = {"invalid_records": invalid, "polarization": {"converged": True},
+              "ampere": {"converged": converged}}
+    with pytest.raises(ArithmeticError, match=message):
+        _mms_stages._solver_scalars(status)
+
+
 @pytest.mark.parametrize("override, width", [(None, 4), (6, 6)])
 def test_face_record_chunk_reaches_scan(monkeypatch, override, width):
     q = SimpleNamespace(mesh=object(), params=(1., 1836.), rhs_chunk=4, arrays=lambda: ())
@@ -126,13 +151,14 @@ def test_programmatic_mms_shares_ampere_selection_with_loader_and_actions(tmp_pa
     calls = []
 
     def actions(resolution, *, switches, face_record_chunk, optimistic_recovery=False,
-                ampere_rtol=None, ampere_preconditioner="shifted"):
+                ampere_rtol=None, ampere_preconditioner="shifted", stage_status_only=False):
+        assert stage_status_only
         assert resolution.preconditioner == ampere_preconditioner == selected
         calls.append(optimistic_recovery)
 
         def evaluate(*args):
             return None, {"needs_root_recovery": optimistic_recovery,
-                          "records": [0],
+                          "invalid_records": 0,
                           "ampere": {"converged": True}, "polarization": {"converged": True}}
 
         return evaluate, evaluate, None

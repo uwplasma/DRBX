@@ -67,7 +67,7 @@ def build_owner_limiter_graph(mesh,nodes,K_rows,edges,diagonal):
                       owner_array(mesh,valid,packed=True),tasks,reverse)
 
 
-def owner_action(graph,u,chi,mass):
+def owner_action(graph,u,chi,mass,*,stiffness=None):
     """Same limiter budgets, with i and j scatter phases in canonical edge order."""
     from ..operators.parallel.owner_routes import take_requests
     from ..operators.parallel.owner_sparse import _expand
@@ -77,12 +77,16 @@ def owner_action(graph,u,chi,mass):
     if scalar:
         u=u[:,None]
     chi=jnp.asarray(chi).reshape(1,-1)
-    high=-(graph.K@u)*chi
+    if stiffness is None:
+        stiffness = graph.K @ u
+    high = -stiffness * chi
 
     def flux(row,col,send,perm,i,v,u,uj,chi):
         idx=_expand(u,send,graph.K.delta,mesh)[perm[0]]
-        mn=u.at[row[0]].min(idx[col[0]],mode='drop')
-        mx=u.at[row[0]].max(idx[col[0]],mode='drop')
+        # CSR entries are grouped by row; padding uses the one-past-last row.
+        neighbours = idx[col[0]]
+        mn = u.at[row[0]].min(neighbours, mode='drop', indices_are_sorted=True)
+        mx = u.at[row[0]].max(neighbours, mode='drop', indices_are_sorted=True)
         f=v[0,:,None]*chi*(u[i[0]]-uj)
         return mn,mx,f
     def mapped(fn,inputs,output):
@@ -138,10 +142,10 @@ def owner_positivity_bound(graph,mass,chi):
     return dict(low_diagonal_over_Hp_max=rate,bounds_n_Te_Ti=bounds,minimum=jnp.min(bounds))
 
 
-def scalar_diffusion(graph, electron_graph, state, chi, mass):
+def scalar_diffusion(graph, electron_graph, state, chi, mass, *, common_stiffness=None):
     """Apply limited density, electron heat and ion heat diffusion in field order."""
     ni = jnp.array([0, 2])
-    other, _, common = owner_action(graph, state[:, ni], chi[ni], mass)
+    other, _, common = owner_action(graph, state[:, ni], chi[ni], mass, stiffness=common_stiffness)
     heat, _, electron = owner_action(electron_graph, state[:, 1:2], chi[1:2], mass)
 
     def ordered(key):
