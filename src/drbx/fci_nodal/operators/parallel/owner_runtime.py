@@ -28,6 +28,12 @@ def status_kernel(mesh):
  return jax.jit(jax.shard_map(summarize,mesh=mesh,in_specs=(P('records'),)*4,out_specs=P(),check_vma=False))
 
 
+def face_weights(ell, mu):
+    """Keep the two composed weights in place of the original face geometry."""
+    jump = ell**2 / 8
+    return dict(jump_weight=jump, deposit_weight=jump * (.5 * mu))
+
+
 @jax.jit
 def face_inputs(L,R,meta,U,bu):
     # Both sets of nodal fields use the same left and right face stencils.
@@ -36,14 +42,14 @@ def face_inputs(L,R,meta,U,bu):
     width = U.shape[1]
     state = .5 * (left[:, :width] + right[:, :width])
     state = jnp.where(meta['valid'][:, None], state, jnp.array([1., 1., 1., 0., 0., 0.]))
-    jump = (meta['ell']**2 / 8)[:, None] * (right[:, width:] - left[:, width:])
+    jump = meta['jump_weight'][:, None] * (right[:, width:] - left[:, width:])
     return state, jump
 
 
 @jax.jit
 def deposit(L,R,meta,v):
- y=(meta['ell']**2/8)[:,None]*(.5*meta['mu'][:,None]*v)
- return R.transpose_apply(y)-L.transpose_apply(y)
+    y = meta['deposit_weight'][:, None] * v
+    return R.transpose_apply(y) - L.transpose_apply(y)
 
 
 class OwnedRuntime:

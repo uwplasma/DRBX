@@ -8,7 +8,7 @@ from functools import lru_cache
 import jax
 import jax.numpy as jnp
 from jax.sharding import PartitionSpec as P
-from jax.experimental.sparse import BCSR
+from jax.experimental.sparse import BCSR, CSR
 from jax.scipy.linalg import lu_solve
 
 def _expand(x,send,delta,mesh):
@@ -46,6 +46,17 @@ class HaloCSR:
  def tree_unflatten(cls,aux,children):return cls(children,*aux)
  def __matmul__(self,x):return csr_kernel(self.mesh,self.rows,self.cols,self.delta,self.width,False)(*self.arrays[:3],*self.arrays[6:],x)
  def transpose_apply(self,x):return csr_kernel(self.mesh,self.rows,self.cols,self.delta,self.width,True)(*self.arrays[3:6],*self.arrays[6:],x)
+
+
+@jax.tree_util.register_pytree_node_class
+class LocalCSR(HaloCSR):
+    """Unpadded one-device rows with canonical column order and no exchange."""
+
+    def __matmul__(self, x):
+        return CSR(tuple(a[0] for a in self.arrays[:3]), shape=(self.rows, self.cols)) @ x
+
+    def transpose_apply(self, x):
+        return CSR(tuple(a[0] for a in self.arrays[3:6]), shape=(self.cols, self.rows)) @ x
 
 
 @lru_cache(None)

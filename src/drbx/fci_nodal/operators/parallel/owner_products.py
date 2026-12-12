@@ -4,11 +4,15 @@ import jax
 import numpy as np
 from jax.sharding import Mesh, NamedSharding, PartitionSpec as P
 
-from .case_sparse import MatrixAction, expand_face_stencils, load_matrix, padded, path, read_csr, read_ids, read_stencils
-from .face_stencils import pack_face_stencils
+from .case_sparse import (
+    MatrixAction, expand_face_stencils, load_matrix, padded, path, read_csr,
+    read_ids, read_stencils, stiffness_difference,
+)
+from .face_stencils import pack_face_stencils, pack_wall_stencils
 from .owner_routes import owner_array
-from .owner_runtime import OwnedRuntime
+from .owner_runtime import OwnedRuntime, face_weights
 from .owner_sparse import OwnedSolve
+from .wall_correction import pack_wall_correction
 
 
 class LocalLayout:
@@ -70,7 +74,7 @@ def _solve(reader,mesh,nodes):
             piv[i,:n] = reader.read(prefix+"pivots")
         pieces[owner] = (ids,lu,piv,valid,support)
     arrays = tuple(owner_array(mesh,{p:v[k] for p,v in pieces.items()},packed=k!=4) for k in range(5))
-    return OwnedSolve(arrays,mesh,nodes.cap)
+    return OwnedSolve(arrays,mesh,nodes.cap), pieces
 
 
 def load_owner_parallel(reader, options, *, devices=None):
@@ -97,28 +101,52 @@ def load_owner_parallel(reader, options, *, devices=None):
     rt.records = LocalLayout.from_rows(ids("layout/face_ordinals"),md["face_counts"])
     n,w,f = rt.nodes,rt.walls,rt.records
     h = n.put(rows("mass/parallel"),mesh,1)
-    leg = w.put(rows("parallel/wall_hits/leg"),mesh)
-    rt.p = dict(H=h,leg=leg,sg=jax.numpy.sign(leg),mu=w.put(rows("parallel/wall_hits/flux"),mesh))
+    legs = rows("parallel/wall_hits/leg")
+    flux = rows("parallel/wall_hits/flux")
+    leg = w.put(legs,mesh)
+    rt.p = dict(H=h,leg=leg,sg=jax.numpy.sign(leg),mu=w.put(flux,mesh))
     rt.params = (md["tau"],md["mu"])
     for name,value in zip(("tau","mu_model"),rt.params):
         rt.p[name] = jax.make_array_from_process_local_data(NamedSharding(mesh,P()),np.asarray(value))
-    rt.p["blocks"] = _solve(reader,mesh,n)
-    c = load_matrix(reader,mesh,"parallel/nodal/C",n,n)
+    rt.p["blocks"], blocks = _solve(reader,mesh,n)
+    coupling = trace = None
+    single_gpu = len(selected) == 1 and owners and selected[0].platform == "gpu"
+    if single_gpu:
+        coupling = {0: read_csr(reader, "parallel/nodal/C", 0, n.n)}
+        trace = {0: read_csr(reader, "parallel/wall_hits/trace", 0, n.n)}
+        correction = pack_wall_correction(blocks[0], trace[0], flux[0] * np.sign(legs[0]),
+                                          coupling[0], selected[0])
+        if correction is not None:
+            rt.p["wall_correction"] = correction
+            packed = pack_wall_stencils(trace[0], selected[0])
+            if packed is not None:
+                rt.p["wall_stencils"] = packed
+    del blocks
+    c = load_matrix(reader,mesh,"parallel/nodal/C",n,n,matrices=coupling)
+    del coupling
     ct = load_matrix(reader,mesh,"parallel/nodal/CT",n,n)
     rt.p.update(C=c,CT=ct,G=MatrixAction(c,left=1/h),
                 D=MatrixAction(ct,left=-1/h))
-    rt.p["R"],rt.p["RT"] = load_matrix(reader,mesh,"parallel/wall_hits/trace",n,w,local_transpose=True)
+    rt.p["R"],rt.p["RT"] = load_matrix(reader,mesh,"parallel/wall_hits/trace",n,w,local_transpose=True,matrices=trace)
+    del trace
     stiffness = {p:read_csr(reader,"parallel/nodal/stiffness",p,n.n) for p in owners}
     rt.KN = load_matrix(reader,mesh,"parallel/nodal/stiffness",n,n,matrices=stiffness)
     rt.B = MatrixAction(rt.KN,left=1/h)
     rt.BT = load_matrix(reader,mesh,"parallel/nodal/BT",n,n)
     rt.LN = MatrixAction(rt.KN,left=-1/h)
-    rt.KD = load_matrix(reader,mesh,"parallel/nodal/dirichlet_stiffness",n,n)
+    name = "parallel/nodal/dirichlet_stiffness"
+    dirichlet = {i: read_csr(reader, name, i, n.n) for i in owners}
+    rt.KD = load_matrix(reader, mesh, name, n, n, matrices=dirichlet)
+    rt.p["dirichlet_row_abs_sum"] = n.put(
+        {i: np.asarray(abs(a).sum(axis=1)).ravel() for i, a in dirichlet.items()}, mesh)
+    if single_gpu:
+        rt.p["velocity_delta"] = stiffness_difference(dirichlet[0], stiffness[0], selected[0])
+    del dirichlet
     rt.wall_ids = w.put(w.ids_by_owner,mesh,-1)
     stencils = {p:read_stencils(reader,p) for p in owners}
     for name in ("L","R"):
         key = "parallel/faces/"+name
-        if len(selected) == 1 and owners and selected[0].platform == "gpu":
+        if single_gpu:
             owner = owners[0]
             prefix = path(owner, key)
             codes = reader.read(prefix + "/stencil")
@@ -131,7 +159,8 @@ def load_owner_parallel(reader, options, *, devices=None):
         else:
             obs = {p:read_csr(reader,key,p,n.n,stencils=stencils[p]) for p in owners}
         setattr(rt,name,load_matrix(reader,mesh,key,n,f,matrices=obs,transpose=True))
-    rt.meta = {key:f.put(rows("parallel/faces/"+key),mesh,neutral) for key,neutral in (("ell",1),("mu",0))}
+    rt.meta = face_weights(f.put(rows("parallel/faces/ell"), mesh, 1),
+                           f.put(rows("parallel/faces/mu"), mesh, 0))
     rt.meta["ids"] = f.put(ids("parallel/faces/ids"),mesh,-1)
     rt.meta["valid"] = f.put({p:v>=0 for p,v in f.ids_by_owner.items()},mesh)
     rt.structure = dict(owned_node_counts=np.diff(md["owner_plane_offsets"])*md["nodes_per_plane"],

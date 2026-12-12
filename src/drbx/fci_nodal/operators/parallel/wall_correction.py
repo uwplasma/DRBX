@@ -1,0 +1,90 @@
+"""Plane-local wall correction for a single GPU owner."""
+
+from typing import NamedTuple
+
+import jax
+import jax.numpy as jnp
+from jax.experimental.sparse import CSR
+import numpy as np
+from scipy import sparse
+from scipy.linalg import lu_solve
+
+
+class WallCorrection(NamedTuple):
+    transform: jax.Array
+    rows: CSR
+    transpose_rows: CSR
+
+
+def pack_wall_correction(blocks, trace, signed_flux, coupling, device):
+    """Compose R.T diag(signed_flux) R M^-1 on each disjoint mass block.
+
+    Keep C separate, restricted to the active rows in padded solve order.
+    A layout with coupling across blocks needs the general wall action.
+    """
+    ids, lu, pivots, valid, support = blocks
+    active = ids[valid]
+    if not active.size or len(np.unique(active)) != active.size or not support[active].all():
+        return None
+    if not support[trace.indices].all():
+        return None
+    gram = (trace.T @ trace.multiply(signed_flux[:, None])).tocsr()
+    transform = np.zeros_like(lu)
+    inside = 0
+    for i, mask in enumerate(valid):
+        rows = ids[i, mask]
+        size = len(rows)
+        if not size:
+            continue
+        block = gram[rows][:, rows]
+        inside += block.nnz
+        factors = lu[i, :size, :size], pivots[i, :size]
+        transform[i, :size, :size] = lu_solve(factors, block.toarray().T, trans=1).T
+    if inside != gram.nnz:
+        return None
+    if not np.isfinite(transform).all():
+        raise ValueError("Nonfinite wall correction")
+
+    # Insert empty CSR rows at padding positions without copying any nodal row.
+    sub = coupling[active]
+    counts = np.zeros(ids.size, dtype=np.int32)
+    counts[valid.ravel()] = np.diff(sub.indptr)
+    ptr = np.empty(ids.size + 1, dtype=np.int32)
+    ptr[0] = 0
+    np.cumsum(counts, out=ptr[1:])
+    rows = sparse.csr_matrix((sub.data, sub.indices, ptr), shape=(ids.size, coupling.shape[1]))
+
+    def place(matrix):
+        matrix.sum_duplicates()
+        arrays = jax.device_put((matrix.data, matrix.indices, matrix.indptr), device)
+        return CSR(arrays, shape=matrix.shape)
+
+    return WallCorrection(jax.device_put(transform, device), place(rows), place(rows.T.tocsr()))
+
+
+def forward(p, bulk, x, need_ion):
+    """Apply the composed lift. The floating law also needs the true ion gradient."""
+    wall = p["wall_correction"]
+    ids, lu, pivots, valid = (a[0] for a in p["blocks"].arrays[:4])
+    rhs = (wall.rows @ x).reshape(*ids.shape, x.shape[1])
+
+    def lift(values):
+        rows = jnp.where(valid, ids, x.shape[0]).ravel()
+        out = jnp.zeros((x.shape[0], values.shape[-1]), dtype=values.dtype)
+        return out.at[rows].add(values.reshape(ids.size, -1), mode="drop")
+
+    corrected = bulk - lift(wall.transform @ rhs) / p["H"][:, None]
+    traces = None
+    if need_ion:
+        solved = jax.vmap(jax.scipy.linalg.lu_solve)((lu, pivots), rhs[:, :, 3:4])
+        trace = p.get("wall_stencils", p["R"])
+        traces = trace @ jnp.column_stack((x[:, :4], lift(solved)))
+    return corrected, traces
+
+
+def transpose(p, BT, y):
+    wall = p["wall_correction"]
+    ids, _, _, valid = (a[0] for a in p["blocks"].arrays[:4])
+    scaled = (y / p["H"][:, None])[ids]
+    values = wall.transform.swapaxes(-1, -2) @ jnp.where(valid[:, :, None], scaled, 0.)
+    return BT @ y - wall.transpose_rows @ values.reshape(ids.size, -1)

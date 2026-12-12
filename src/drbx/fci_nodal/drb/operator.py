@@ -34,11 +34,12 @@ class Plan:
     endpoint: object
     electron_afc: object
     runtime_options: object = None
+    shared_edges: object = None
 
 
 jax.tree_util.register_dataclass(Plan, data_fields=[
     'ctx', 'params', 'q', 'chi', 'mass_ratio',
-    'nu', 'beta_hat', 'wall_ops', 'afc','endpoint','electron_afc'],
+    'nu', 'beta_hat', 'wall_ops', 'afc','endpoint','electron_afc','shared_edges'],
     meta_fields=['opts', 'qparams', 'runtime_options'])
 
 
