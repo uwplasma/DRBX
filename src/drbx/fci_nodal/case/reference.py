@@ -1,7 +1,7 @@
 """Regenerate the selected MMS fixtures from the deck and committed traces."""
 import numpy as np
 
-from ._wall_rows import load_wall_rows, save_wall_rows, wall_key, wall_rows
+from ._wall_rows import load_wall_rows, try_save_wall_rows, wall_key, wall_rows
 from .budget import BuildBudget, available_budget
 from .case import _flow
 from .fields import checkpoint_fields
@@ -50,16 +50,11 @@ def mms_reference(options, directory, owner_ids):
                     field_table=fields.table, input_identity=identity, replay_only=True,
                     memory_budget_bytes=budget.remaining("polygon"), log=lambda *_: None)
         rows = wall_rows(wall)
-        save_wall_rows(directory / "tracing", key, rows)
-    owner_hits = {owner: ([], []) for owner in reference.owners}
+        try_save_wall_rows(directory / "tracing", key, rows)
     launches = np.asarray(rows[:, 0], dtype=np.int64) // layout.P
-    for owner, (ids, picked) in owner_hits.items():
+    owner_hits = {}
+    for owner in reference.owners:
         begin, end = edges[owner:owner + 2]
         at = np.flatnonzero((launches >= begin) & (launches < end))
-        if len(at):
-            ids.append(at)
-            picked.append(np.asarray(rows[at]))
-    owner_hits = {owner: (np.concatenate(ids) if ids else np.empty(0, np.int64),
-                          np.concatenate(picked) if picked else np.empty((0, rows.shape[1])))
-                  for owner, (ids, picked) in owner_hits.items()}
+        owner_hits[owner] = (at, rows[at])
     return fields.evaluator, _flow(), reference, owner_hits.__getitem__

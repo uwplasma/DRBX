@@ -151,6 +151,14 @@ def test_saved_wall_rows_give_the_replayed_owner_hits(device_case, tmp_path):
     assert saved.is_file()
     np.savez(saved, key=np.asarray("built from other inputs"), rows=np.zeros((1, 1)))
     after_stale = hits(owners)
+    saved.unlink()  # a read-only case built before the rows were saved: replay, warn, do not fail
+    saved.parent.chmod(0o500)
+    try:
+        with pytest.warns(RuntimeWarning, match="later runs will replay"):
+            read_only = hits(owners)
+    finally:
+        saved.parent.chmod(0o700)
+    assert not saved.exists()
     for owner in owners:
-        for other in (replayed, after_stale, hits((owner,))):
+        for other in (replayed, after_stale, read_only, hits((owner,))):
             assert all(a.dtype == b.dtype and a.tobytes() == b.tobytes() for a, b in zip(loaded[owner], other[owner]))
