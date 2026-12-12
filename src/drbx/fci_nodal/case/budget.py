@@ -5,11 +5,10 @@ from pathlib import Path
 import psutil
 
 
-def _cgroup_headroom():
+def _cgroup_headroom(root=Path("/sys/fs/cgroup"), membership=Path("/proc/self/cgroup")):
     # Include enclosing job limits when the process runs in a nested step.
-    root = Path("/sys/fs/cgroup")
     try:
-        lines = Path("/proc/self/cgroup").read_text().splitlines()
+        lines = membership.read_text().splitlines()
     except FileNotFoundError:
         return
     for line in lines:
@@ -41,26 +40,18 @@ def local_tasks():
     return max([int(c) for c in counts if c.isdecimal() and int(c) > 0], default=1)
 
 
-def _solvax_free(tasks):
-    """SOLVAX's host figure for one of ``tasks`` local tasks, or None when it cannot be read."""
+def _solvax_memory():
+    """SOLVAX's ``available_memory`` (absent before SOLVAX 0.39.0) and whether it takes ``local_tasks``."""
     from inspect import signature
 
-    from solvax import available_memory
+    import solvax
 
-    try:
-        if "local_tasks" in signature(available_memory).parameters:
-            return available_memory(local_tasks=tasks)
-        free = available_memory()
-        return None if free is None else free // tasks
-    except Exception:  # noqa: BLE001  (a cgroup or rlimit file that cannot be read)
-        return None
+    reader = getattr(solvax, "available_memory", None)
+    return reader, reader is not None and "local_tasks" in signature(reader).parameters
 
 
-def available_budget(requested=None, *, tasks=None):
-    """Four fifths of the host memory one local task may plan for, or ``requested`` if it fits."""
-    if requested is not None and (type(requested) is not int or requested <= 0):
-        raise ValueError("memory_budget_bytes must be a positive integer")
-    tasks = local_tasks() if tasks is None else tasks
+def _legacy_limit(tasks):
+    """Shared limits divided among ``tasks``, per-task caps as they are, and older SOLVAX's figure divided."""
     shared, own = [psutil.virtual_memory().available], []
     for headroom, per_task in _cgroup_headroom():
         (own if per_task else shared).append(headroom)
@@ -72,9 +63,30 @@ def available_budget(requested=None, *, tasks=None):
         own.append(max(0, per_cpu * int(env["SLURM_CPUS_PER_TASK"]) - rss))
     elif per_cpu:
         shared.append(max(0, per_cpu * int(env.get("SLURM_CPUS_ON_NODE", 1)) - rss))
-    limit = min([min(shared) // tasks, *own])
-    if (free := _solvax_free(tasks)) is not None:
-        limit = min(limit, free)
+    reader, _ = _solvax_memory()
+    try:
+        free = None if reader is None else reader()
+    except Exception:  # noqa: BLE001  (a cgroup or rlimit file that cannot be read)
+        free = None
+    if free is not None:
+        shared.append(free)
+    return min([min(shared) // tasks, *own])
+
+
+def available_budget(requested=None, *, tasks=None):
+    """Four fifths of the host memory one local task may plan for, or ``requested`` if it fits."""
+    if requested is not None and (type(requested) is not int or requested <= 0):
+        raise ValueError("memory_budget_bytes must be a positive integer")
+    tasks = local_tasks() if tasks is None else tasks
+    reader, splits = _solvax_memory()
+    limit = None
+    if splits:  # SOLVAX divides shared limits among the tasks and keeps per-task ones
+        try:
+            limit = reader(local_tasks=tasks)
+        except Exception:  # noqa: BLE001  (a cgroup or rlimit file that cannot be read)
+            limit = None
+    if limit is None:
+        limit = _legacy_limit(tasks)
     if requested is not None and requested > limit:
         raise MemoryError(f"Requested {requested} build bytes, available {limit}")
     return requested or (4 * limit // 5)
