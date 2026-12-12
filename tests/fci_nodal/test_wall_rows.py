@@ -7,20 +7,22 @@ import pytest
 
 from drbx.fci_nodal.case import _wall_rows as w
 
+LAUNCHES = 10_000
+
 
 def test_rows_round_trip_bit_for_bit(tmp_path):
     rows = np.column_stack((np.arange(7.0), np.random.default_rng(0).standard_normal((7, w.WIDTH - 1))))
     w.save_wall_rows(tmp_path, "k", rows)
-    loaded = w.load_wall_rows(tmp_path, "k")
+    loaded = w.load_wall_rows(tmp_path, "k", LAUNCHES)
     assert loaded.dtype == rows.dtype and np.array_equal(loaded, rows) and loaded.tobytes() == rows.tobytes()
 
 
 def test_missing_stale_or_damaged_files_are_not_used(tmp_path):
-    assert w.load_wall_rows(tmp_path, "k") is None
+    assert w.load_wall_rows(tmp_path, "k", LAUNCHES) is None
     w.save_wall_rows(tmp_path, "other inputs", np.ones((2, w.WIDTH)))
-    assert w.load_wall_rows(tmp_path, "k") is None
+    assert w.load_wall_rows(tmp_path, "k", LAUNCHES) is None
     (tmp_path / w.FILE).write_bytes(b"not a zip")
-    assert w.load_wall_rows(tmp_path, "k") is None
+    assert w.load_wall_rows(tmp_path, "k", LAUNCHES) is None
 
 
 def test_key_changes_with_every_input():
@@ -45,7 +47,7 @@ def _write(args):
 def test_ranks_writing_at_once_leave_one_whole_file(tmp_path):
     with multiprocessing.get_context("spawn").Pool(4) as pool:
         pool.map(_write, [(tmp_path, value) for value in range(8)])
-    rows = w.load_wall_rows(tmp_path, "k")
+    rows = w.load_wall_rows(tmp_path, "k", LAUNCHES)
     assert rows.shape == (1000, w.WIDTH) and len(np.unique(rows)) == 1
     assert sorted(p.name for p in tmp_path.iterdir()) == [w.FILE]
 
@@ -57,12 +59,12 @@ def test_truncated_file_is_replayed(tmp_path):
     w.save_wall_rows(tmp_path, "k", GOOD)
     data = (tmp_path / w.FILE).read_bytes()
     (tmp_path / w.FILE).write_bytes(data[:-10])
-    assert w.load_wall_rows(tmp_path, "k") is None
+    assert w.load_wall_rows(tmp_path, "k", LAUNCHES) is None
 
 
 def test_empty_file_is_replayed(tmp_path):
     (tmp_path / w.FILE).write_bytes(b"")
-    assert w.load_wall_rows(tmp_path, "k") is None
+    assert w.load_wall_rows(tmp_path, "k", LAUNCHES) is None
 
 
 @pytest.mark.parametrize("rows", [
@@ -72,10 +74,11 @@ def test_empty_file_is_replayed(tmp_path):
     np.full((3, w.WIDTH), np.nan),                       # not finite
     np.column_stack((np.full(3, -1.0), np.ones((3, w.WIDTH - 1)))),   # negative launch
     np.column_stack((np.full(3, 0.5), np.ones((3, w.WIDTH - 1)))),    # fractional launch
+    np.column_stack((np.full(3, float(LAUNCHES)), np.ones((3, w.WIDTH - 1)))),  # launch beyond the planes
 ])
 def test_matching_key_with_malformed_rows_is_replayed(tmp_path, rows):
     np.savez(tmp_path / w.FILE, key=np.asarray("k"), rows=rows)
-    assert w.load_wall_rows(tmp_path, "k") is None
+    assert w.load_wall_rows(tmp_path, "k", LAUNCHES) is None
 
 
 def test_two_writers_of_one_process_meet_after_writing(tmp_path, monkeypatch):
@@ -101,7 +104,7 @@ def test_two_writers_of_one_process_meet_after_writing(tmp_path, monkeypatch):
         thread.join()
     assert errors == []
     monkeypatch.setattr(w.np, "savez", savez)
-    assert w.load_wall_rows(tmp_path, "k")[0, 0] in (1.0, 2.0)
+    assert w.load_wall_rows(tmp_path, "k", LAUNCHES)[0, 0] in (1.0, 2.0)
     assert sorted(p.name for p in tmp_path.iterdir()) == [w.FILE]
 
 

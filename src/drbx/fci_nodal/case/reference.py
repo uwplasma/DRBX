@@ -44,7 +44,7 @@ def mms_reference(options, directory, owner_ids):
     edges = tuple(meta["owner_plane_offsets"])
     reference = _ReferenceSlabs(options.perpendicular, layout, edges, fields.provider, tuple(owner_ids))
     key = wall_key(science, digests, meta["fitted_field_sha256"])
-    rows = load_wall_rows(directory / "tracing", key)
+    rows = load_wall_rows(directory / "tracing", key, layout.P * meta["eta_planes"])
     if rows is None:  # a case built before the rows were saved, or from other inputs: replay the trace
         _, wall = build_polygon(options.polygon, checkpoint_dir=directory/"tracing", metric_evaluator=fields.metric,
                     field_table=fields.table, input_identity=identity, replay_only=True,

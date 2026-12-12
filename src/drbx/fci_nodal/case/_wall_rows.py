@@ -44,14 +44,19 @@ def try_save_wall_rows(tracing, key, rows):
                       RuntimeWarning, stacklevel=2)
 
 
-def _valid(rows):
+def _valid(rows, launches):
     return (isinstance(rows, np.ndarray) and rows.dtype.kind == "f" and rows.ndim == 2
             and rows.shape[1] == WIDTH and bool(np.isfinite(rows).all())
-            and bool((rows[:, 0] >= 0).all()) and bool((rows[:, 0] == np.floor(rows[:, 0])).all()))
+            and bool((rows[:, 0] >= 0).all()) and bool((rows[:, 0] < launches).all())
+            and bool((rows[:, 0] == np.floor(rows[:, 0])).all()))
 
 
-def load_wall_rows(tracing, key):
-    """The saved rows, or None when the file is missing, unreadable, from other inputs or malformed."""
+def load_wall_rows(tracing, key, launches):
+    """The saved rows, or None when the file is missing, unreadable, from other inputs or malformed.
+
+    ``launches`` is the number of launch points (nodes per plane times planes); a row
+    launched from outside that range belongs to no owner.
+    """
     try:
         with np.load(tracing / FILE, allow_pickle=False) as saved:
             if str(saved["key"]) != key:
@@ -59,4 +64,4 @@ def load_wall_rows(tracing, key):
             rows = saved["rows"]
     except Exception:  # noqa: BLE001  (missing, empty, truncated or foreign file: replay instead)
         return None
-    return rows if _valid(rows) else None
+    return rows if _valid(rows, launches) else None

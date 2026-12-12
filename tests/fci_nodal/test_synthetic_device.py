@@ -128,7 +128,7 @@ def test_published_case_is_deterministic(device_case):
         assert reader.case_id == before
 
 
-def test_saved_wall_rows_give_the_replayed_owner_hits(device_case, tmp_path):
+def test_saved_wall_rows_give_the_replayed_owner_hits(device_case, tmp_path, monkeypatch):
     from drbx.deck import load_deck
     from drbx.fci_nodal.case import _wall_rows
     from drbx.fci_nodal.case.reference import mms_reference
@@ -145,7 +145,16 @@ def test_saved_wall_rows_give_the_replayed_owner_hits(device_case, tmp_path):
         lookup = mms_reference(options, case, owner_ids)[3]
         return {owner: lookup(owner) for owner in owner_ids}
 
-    loaded = hits(owners)
+    from drbx.fci_nodal.case import reference
+
+    replay = reference.build_polygon
+
+    def no_replay(*args, **kwargs):
+        raise AssertionError("the saved rows were rejected")
+
+    monkeypatch.setattr(reference, "build_polygon", no_replay)
+    loaded = hits(owners)  # from the file the build wrote, without replaying
+    monkeypatch.setattr(reference, "build_polygon", replay)
     saved.rename(tmp_path / "kept.npz")  # no file: the run replays the trace and writes it again
     replayed = hits(owners)
     assert saved.is_file()
