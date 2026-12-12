@@ -13,7 +13,6 @@ from ..operators.perp.sbp_curvature import _material
 from ..operators.perp.sbp_laplacian_apply import _node_derivative
 from ..operators.perp.sbp_ops import d_eta,extend_periodic
 
-from ..operators.parallel import linear_ops as qo
 
 @dataclass(frozen=True)
 class WallOps:
@@ -32,9 +31,23 @@ class Residual(NamedTuple):
 class Closure:
     residual:Residual; z_ext:object
     wall_law:str='floating_wall'
-jax.tree_util.register_dataclass(Closure,data_fields=['residual','z_ext'],meta_fields=['wall_law'])
+    scalar_load:object=None
+jax.tree_util.register_dataclass(Closure,data_fields=['residual','z_ext','scalar_load'],meta_fields=['wall_law'])
+
+
+def scalar_wall_load(plan, flux, heat):
+    """Lift prescribed density, electron heat and ion heat data into nodal rates."""
+    q, port = plan.q, plan.endpoint
+    pair = q["RT"] @ ((q["mu"] * q["sg"])[:, None] * flux[:, [0, 2]])
+    electron = port["heat_lift"].transpose_apply((port["weight"] * heat)[:, None])
+    return jnp.column_stack((pair[:, 0], electron[:, 0], pair[:, 1])) / plan.wall_ops.H[:, None]
+
 
 def make_wall_data(plan,base,*,wall_law,z_ext,residual=None):
+    """Prepare the closure and its nodal load together.
+
+    Rebuild with the new residual whenever the prescribed fluxes change.
+    """
     nh, nw = len(plan.q['sg']), len(plan.wall_ops.Js)
     if residual is None:
         sites = len(plan.endpoint['weight'])
@@ -43,7 +56,10 @@ def make_wall_data(plan,base,*,wall_law,z_ext,residual=None):
             jnp.zeros(nw), jnp.zeros(nw), jnp.zeros(nw), jnp.zeros((nw,3)), jnp.zeros((nw,2)),
             jnp.zeros(sites), jnp.zeros(sites), jnp.zeros(sites), jnp.zeros((sites,2)),
         )
-    closure=Closure(residual,jnp.asarray(z_ext).reshape(nw,3),wall_law)
+        load = jnp.zeros((len(plan.wall_ops.H), 3), dtype=plan.wall_ops.H.dtype)
+    else:
+        load = scalar_wall_load(plan, residual.q_flux, residual.surface_heat)
+    closure=Closure(residual,jnp.asarray(z_ext).reshape(nw,3),wall_law,load)
     return base._replace(closure=closure)
 
 def project_mass(w,y,fields):
@@ -106,21 +122,22 @@ def perpendicular_wall_relations(U,plan,closure,*,owner_grid=None):
     return dict(trace=tw,psi=datum,phi=phi,flux=flux,An=An,An_plus=positive,
         sound=sound,ven=ven,inflow=inward,velocity=velocity,z_ext=zext)
 
-def floating_viscous_load(U,plan,closure,hit_active,*,ion_wall_gradient=None):
+def floating_viscous_load(plan,closure,hit_active,traces):
     """Velocity diffusion uses the native traced foot and Dirichlet stiffness."""
     w,p = plan.wall_ops,plan.q
     r = jax.tree.map(jax.lax.stop_gradient,closure.residual)
     ell = jnp.where(hit_active,jnp.abs(p['leg']),1.)
-    foot = p['R']@U[:,:4]
-    if ion_wall_gradient is None:
-        ion_wall_gradient = (p['R'] @ qo.gradient(p, U[:, 3:4]))[:, 0]
+    foot, ion_wall_gradient = traces[:, :4], traces[:, 4]
     arrival = foot[:, 3] + p['leg'] * ion_wall_gradient
     thermal = jnp.where(hit_active[:,None],foot[:,:3],1.)+(p['sg']*ell)[:,None]*r.q_flux/plan.chi[:3]
     sound = jnp.sqrt(thermal[:,1]+w.gi*plan.params.tau*thermal[:,2])
     signed = p['sg']*arrival
     vi = p['sg']*(jnp.where(signed>sound,signed,sound)+r.q_vi)
     velocity = jnp.column_stack((vi,vi-r.q_current/thermal[:,0]))
-    return p['RT']@((p['mu']*w.wall_foot_to_hit_area_ratio/ell)[:,None]*velocity)
+    load = (p['mu']*w.wall_foot_to_hit_area_ratio/ell)[:,None]*velocity
+    if "wall_stencils" in p:
+        return p["wall_stencils"].transpose_apply(load)
+    return p["RT"] @ load
 
 
 def compatible_state(U,plan,wall):

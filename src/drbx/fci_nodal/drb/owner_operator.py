@@ -1,17 +1,16 @@
 """Device-resident strong-wall parallel and perpendicular evaluation and nonautonomous SSPRK3."""
 from ..options import CONDUCTING_WALL, DEFAULT_AMPERE_PRECONDITIONER
 import jax
-from jax.experimental.sparse import BCSR
+from jax.experimental.sparse import BCSR, CSR
 import jax.numpy as jnp
 from jax.sharding import PartitionSpec as P
 
 from ..operators.perp import sbp_owner as sbp
 from ..operators.perp.sbp_boundary import SatBoundaryData
 from ..operators.perp.sbp_curvature import curvature_flux
-from ..operators.parallel import linear_ops
-from ..operators.parallel.record_runtime import wall_corrected_product
+from ..operators.parallel.record_runtime import corrected_with_traces
 from ..operators.parallel.owner_runtime import coupled_action
-from ..operators.parallel.owner_sparse import _expand
+from ..operators.parallel.owner_sparse import LocalCSR, _expand
 from . import afc, endpoint, walls
 from .owner_load import perpendicular_partition_specs
 from .stepper import ssprk3_step
@@ -20,6 +19,8 @@ from .stepper import ssprk3_step
 def _sparse_local(matrix, arrays, value):
     # Same owner sparse apply as operators.parallel.owner_sparse.csr_kernel, inside the PCG map.
     data, index, ptr, order = (x[0] for x in (*arrays[:3], arrays[8]))
+    if isinstance(matrix, LocalCSR):
+        return CSR((data, index, ptr), shape=(matrix.rows, matrix.cols)) @ value
     expanded = _expand(value,arrays[6],matrix.delta,matrix.mesh)[order]
     shape = (matrix.rows, matrix.cols+len(matrix.delta)*matrix.width)
     return BCSR((data,index,ptr),shape=shape,indices_sorted=True,unique_indices=True) @ expanded
@@ -126,8 +127,8 @@ def owner_actions(resolution, *, switches, face_record_chunk=None, optimistic_re
         hit,jwall = endpoint.wall_state(plan,physical,psi,cl)
         parallel = endpoint.transport(plan.endpoint,physical,hit,jwall,psi,hp,data['B2'],tau,mu)
         stiffness = KN @ physical
-        wall_gradient = data['R'] @ linear_ops.gradient(data, physical)
-        corrected = wall_corrected_product(data, stiffness * Bmap.left[:, None], wall_gradient)
+        corrected, traces = corrected_with_traces(
+            data, stiffness * Bmap.left[:, None], physical, need_ion=cl.wall_law != CONDUCTING_WALL)
         faces = q_action(data,Bmap,BT,L,R,meta,physical,plan.mass_ratio,corrected=corrected)
         parallel += faces[0]
         status = faces[1]
@@ -136,17 +137,23 @@ def owner_actions(resolution, *, switches, face_record_chunk=None, optimistic_re
         if cl.wall_law == CONDUCTING_WALL:
             viscous_load = plan.endpoint["traction"].transpose_apply(hit[:,3:5])
         else:
-            viscous_load = walls.floating_viscous_load(physical,plan,cl,hit_active,ion_wall_gradient=wall_gradient[:, 3])
+            viscous_load = walls.floating_viscous_load(plan,cl,hit_active,traces)
         other = jnp.array([0,2])
+        # The face correction already computed the common product on physical Vi, Ve and Te.
+        heat = None
+        if "velocity_delta" in data:
+            visc = stiffness[:,3:5] + data["velocity_delta"] @ physical[:,3:5]
+            heat = stiffness[:,1:2] + data["heat_delta"] @ physical[:,1:2]
+        else:
+            visc = KD @ physical[:,3:5]
         scalar, aux['limiter'] = afc.scalar_diffusion(
-            plan.afc, plan.electron_afc, physical, plan.chi, hp, common_stiffness=stiffness[:, other])
-        flux = jax.lax.stop_gradient(cl.residual.q_flux[:,other])
-        load = data['RT']@((data['mu']*data['sg'])[:,None]*flux)
-        scalar = scalar.at[:,other].add(load/hp[:,None])
-        heat_flux = plan.endpoint['weight']*jax.lax.stop_gradient(cl.residual.surface_heat)
-        heat_load = plan.endpoint['heat_lift'].transpose_apply(heat_flux[:,None])[:,0]
-        scalar = scalar.at[:,1].add(heat_load/hp)
-        velocity = (viscous_load-KD@physical[:,3:5])*plan.chi[3:5]/data['dirichlet_mass'][:,None]
+            plan.afc, plan.electron_afc, physical, plan.chi, hp, common_stiffness=stiffness[:, other],
+            heat_stiffness=heat, shared_edges=plan.shared_edges)
+        load = cl.scalar_load
+        if load is None:
+            load = walls.scalar_wall_load(plan, cl.residual.q_flux, cl.residual.surface_heat)
+        scalar = scalar + jax.lax.stop_gradient(load)
+        velocity = (viscous_load-visc)*plan.chi[3:5]/data['dirichlet_mass'][:,None]
         vorticity = -stiffness[:,5:6]*plan.chi[5]/hp[:,None]
         parallel += jnp.column_stack((scalar,velocity,vorticity))
         aux['wall_flux'] = jnp.sum(plan.endpoint['weight']*hit[:,0]*hit[:,3])

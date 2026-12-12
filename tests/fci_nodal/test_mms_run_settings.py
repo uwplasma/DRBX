@@ -18,13 +18,16 @@ def test_face_inputs_preserve_state_jump_and_padded_rows():
     right = jnp.array([[0., .25, .75], [1., 0., 0.]])
     state = jnp.arange(18.).reshape(3, 6)
     derivative = jnp.flip(state, axis=0)**2
-    meta = {"valid": jnp.array([True, False]), "ell": jnp.array([2., 3.])}
+    ell = jnp.array([2., 3.])
+    mu = jnp.array([.6, 0.])
+    meta = dict(owner_runtime.face_weights(ell, mu), valid=jnp.array([True, False]))
 
     face, jump = owner_runtime.face_inputs(left, right, meta, state, derivative)
 
     np.testing.assert_array_equal(face[0], ((left @ state + right @ state) / 2)[0])
     np.testing.assert_array_equal(face[1], [1., 1., 1., 0., 0., 0.])
-    np.testing.assert_array_equal(jump, (right @ derivative - left @ derivative) * (meta["ell"]**2 / 8)[:, None])
+    np.testing.assert_array_equal(jump, (right @ derivative - left @ derivative) * (ell**2 / 8)[:, None])
+    np.testing.assert_allclose(meta["deposit_weight"], ell**2 * mu / 16)
 
 
 @pytest.mark.parametrize("invalid,converged,message", [

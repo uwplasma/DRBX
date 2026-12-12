@@ -63,7 +63,7 @@ def _plane_layout(slabs, width, *, owners=None):
     return LocalLayout(slabs.n_eta*width, cap, slabs.parts, ids)
 
 
-def _load_limiter(reader, q, stiffness, *, group="limiter", matrix=None):
+def _load_limiter(reader, q, stiffness, *, group="limiter", matrix=None, local_edges=None):
     from ..operators.parallel.case_sparse import padded, path
     from ..operators.parallel.owner_routes import Requests, owner_array
     from .afc import OwnerLimiterGraph
@@ -86,6 +86,9 @@ def _load_limiter(reader, q, stiffness, *, group="limiter", matrix=None):
                     edge_valid=np.arange(edges)<len(pos))
         if mesh.size == 1 and mesh.devices.flat[0].platform == "gpu" and A.nnz == matrix.arrays[1].shape[1]:
             # Single-owner node columns are canonical and have no halo or padding.
+            if (local_edges is not None and len(pos) == edges == ends == len(right)
+                    and np.array_equal(A.indices[pos], right)):
+                local_edges.append((left, right, item["weights"]))
             item["row"], item["interval_slots"], levels = interval_indices(A.indptr, A.indices, nodes.cap)
         else:
             row = np.repeat(np.arange(A.shape[0],dtype=np.int32),np.diff(A.indptr))
@@ -170,9 +173,6 @@ def load_case_resolution(reader, options, *, devices=None, mms=False, ampere_pre
     q.p["dirichlet_mass"] = q.p["H"] - (q.p["RT"] @ volume[:,None])[:,0]
     if float(jax.numpy.min(q.p["dirichlet_mass"])) <= 0:
         raise ValueError("A Vi/Ve flux-box mass is not positive")
-    q.p["dirichlet_row_abs_sum"] = nodes.put(
-        {p:np.asarray(abs(read_csr(reader,"parallel/nodal/dirichlet_stiffness",p,nodes.n)).sum(1)).ravel()
-         for p in owners},mesh)
     for key,adjoint in (("T","TT"),("Tc","TcT")):
         wall[key],wall[adjoint] = load_matrix(
             reader,mesh,"wall/"+key,nodes,pw,local_transpose=True)
@@ -180,7 +180,8 @@ def load_case_resolution(reader, options, *, devices=None, mms=False, ampere_pre
     if mms:
         from ..mms.wall_flux import wall_flux
         wall["F"] = wall_flux(mesh,layout,slabs,nodes,pw,data)
-    graph = _load_limiter(reader,q,stiffness)
+    local_edges = []
+    graph = _load_limiter(reader, q, stiffness, local_edges=local_edges)
     sites = _plane_layout(slabs,width*16,owners=owners)
     endpoint = {}
     for name, target in (("gradient",nodes),("trace",sites),("heat_lift",sites),("traction",sites)):
@@ -188,13 +189,22 @@ def load_case_resolution(reader, options, *, devices=None, mms=False, ampere_pre
     for key in ("weight","traction_weight"):
         endpoint[key] = sites.put(rows("endpoint/"+key),mesh)
     heat_rows = {i:read_csr(reader,"endpoint/heat",i,nodes.n) for i in owners}
+    if "velocity_delta" in q.p:
+        from ..operators.parallel.case_sparse import stiffness_difference
+        q.p["heat_delta"] = stiffness_difference(heat_rows[0], stiffness[0], mesh.devices.flat[0])
     heat = load_matrix(reader,mesh,"endpoint/heat",nodes,nodes,matrices=heat_rows)
-    electron = _load_limiter(reader,q,heat_rows,group="electron_limiter",matrix=heat)
+    electron = _load_limiter(reader, q, heat_rows, group="electron_limiter", matrix=heat,
+                             local_edges=local_edges)
+    shared_edges = None
+    if len(local_edges) == 2:
+        from .afc import pack_shared_edges
+        shared_edges = pack_shared_edges(*local_edges, nodes.n, mesh.devices.flat[0])
     par = NodalPerpendicularParams(replicate(mesh,options.rho_star),replicate(mesh,options.tau),
         replicate(mesh,np.asarray(options.D)))
     plan = Plan(_put_plans(list(plans.values()),mesh),par,q.p,
         replicate(mesh,np.asarray(options.chi)),q.p["H"]/H,replicate(mesh,options.nu),replicate(mesh,options.beta_hat),opts,q.params,
-        wall_ops=WallOps(**wall),afc=graph,electron_afc=electron,endpoint=endpoint,runtime_options=options)
+        wall_ops=WallOps(**wall),afc=graph,electron_afc=electron,endpoint=endpoint,runtime_options=options,
+        shared_edges=shared_edges)
     def active(layout):
         return layout.put({p:v>=0 for p,v in layout.ids_by_owner.items()},mesh)
     return OwnerResolution(plan,q,slabs,pw,OwnerWallGrid(slabs.counts,width,layout.deta),active(nodes),active(hits))
