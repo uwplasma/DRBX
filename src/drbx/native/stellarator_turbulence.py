@@ -144,6 +144,7 @@ def build_four_field_phi_solver(
     conservative_stencil_builder: ConservativeStencilBuilder,
     face_projectors: tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray] | None,
     use_plane_blocks: bool = False,
+    place: Callable | None = None,
 ) -> PerpLaplacianInverseSolver:
     """Build the GMRES inverter for the perpendicular Laplacian.
 
@@ -180,7 +181,7 @@ def build_four_field_phi_solver(
         face_bc = radial_dirichlet_face_bc(geometry)
         solver.plane_preconditioner = build_plane_block_preconditioner(
             lambda phi: solver._apply_A(phi, face_bc, CutWallBC3D.empty(), False),
-            geometry.shape,
+            geometry.shape, place=place,
         )
     return solver
 
@@ -460,33 +461,21 @@ def multi_mode_state(
                           v_ion_parallel=zeros, v_electron_parallel=zeros)
 
 
-# Provisional: on 4 A100 at 64^3 the sharded step took 66 ms against 95 ms on one
-# (identical checksums) and at 32^3 it lost (24.8 ms against 7.7 ms); the
-# crossover between them is not measured yet.
-SHARD_MIN_CELLS = 48 ** 3
-
-
-def toroidal_devices(shape: tuple[int, int, int], shard_toroidal: bool | str) -> tuple | None:
+def toroidal_devices(shape: tuple[int, int, int], shard_toroidal: bool) -> tuple | None:
     """The local devices to split the toroidal axis over, or None to run on one device.
 
-    ``shard_toroidal`` is False (one device), True (every local device; the
-    toroidal size must divide by their count) or "auto" (every local device
-    when there are several, the count divides the toroidal size and the grid
-    has at least ``SHARD_MIN_CELLS`` cells).
+    ``shard_toroidal`` is False (one device) or True (every local device; the
+    toroidal size must divide by their count).
     """
 
-    if shard_toroidal not in (False, True, "auto"):
-        raise ValueError(f"shard_toroidal must be False, True or 'auto', not {shard_toroidal!r}")
+    if shard_toroidal not in (False, True):
+        raise ValueError(f"shard_toroidal must be True or False, not {shard_toroidal!r}")
     devices = tuple(jax.local_devices())
     if shard_toroidal is False or len(devices) < 2:
         return None
     nz = int(shape[2])
     if nz % len(devices):
-        if shard_toroidal is True:
-            raise ValueError(f"shard_toroidal: {nz} toroidal planes do not divide among {len(devices)} devices")
-        return None
-    if shard_toroidal == "auto" and int(np.prod(shape)) < SHARD_MIN_CELLS:
-        return None
+        raise ValueError(f"shard_toroidal: {nz} toroidal planes do not divide among {len(devices)} devices")
     return devices
 
 
@@ -530,7 +519,7 @@ class TurbulenceRun(NamedTuple):
 def run_stellarator_turbulence(geometry: FciGeometry3D, *, steps: int, dt: float,
                                amplitude: float = 0.08, seed: int = 0,
                                sheath_sink: bool = False, frame_stride: int = 1,
-                               physics: EmPhysics = EmPhysics(), shard_toroidal: bool | str = False,
+                               physics: EmPhysics = EmPhysics(), shard_toroidal: bool = False,
                                say: Callable[[str], None] = console_status) -> TurbulenceRun:
     """Advance the seeded four-field state; optionally drain open endpoints.
 
@@ -550,10 +539,12 @@ def run_stellarator_turbulence(geometry: FciGeometry3D, *, steps: int, dt: float
     boundary_conditions = build_free_decay_boundary_conditions(geometry)
     curvature = build_curvature_coefficients(geometry, periodic_axes=(False, True, True))
     projectors = build_perp_laplacian_face_projectors(geometry)
+    devices = toroidal_devices(geometry.shape, shard_toroidal)
+    place = toroidal_placement(geometry.shape, devices) if devices else None
     phi_solver = build_four_field_phi_solver(
         geometry, parameters,
         conservative_stencil_builder=conservative_builder, face_projectors=projectors,
-        use_plane_blocks=True,
+        use_plane_blocks=True, place=place,
     )
 
     closure = build_fci_em_closure(geometry, physics, conservative_stencil_builder=conservative_builder,
@@ -562,14 +553,9 @@ def run_stellarator_turbulence(geometry: FciGeometry3D, *, steps: int, dt: float
     jacobian = np.asarray(geometry.cell_metric.J)
     state = multi_mode_state(geometry, amplitude=amplitude, seed=seed)
     phi_guess = jnp.zeros(geometry.shape, dtype=jnp.float64)
-    place = None
-    if devices := toroidal_devices(geometry.shape, shard_toroidal):
-        place = toroidal_placement(geometry.shape, devices)
+    if place is not None:
         state, phi_guess = place(state), place(phi_guess)
         say(f"[turbulence] toroidal axis split over {len(devices)} devices ({devices[0].platform})")
-    elif shard_toroidal == "auto" and jax.local_device_count() > 1:
-        say(f"[turbulence] toroidal axis on one device: {int(np.prod(geometry.shape))} cells, auto splits from "
-            f"{SHARD_MIN_CELLS} when the {geometry.shape[2]} planes divide among {jax.local_device_count()} devices")
     density_frames, omega_frames, times, content, flux = [], [], [], [], []
 
     def step(current, guess, step_dt):

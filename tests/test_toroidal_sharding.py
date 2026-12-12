@@ -101,9 +101,6 @@ class _Device:
     (1, True, (64, 64, 64), None),        # one device: nothing to split
     (2, False, (64, 64, 64), None),       # off by default
     (2, True, (6, 8, 4), 2),              # on: any size
-    (2, "auto", (6, 8, 4), None),         # auto: below the threshold
-    (2, "auto", (48, 48, 48), 2),         # auto: at the threshold
-    (4, "auto", (48, 48, 50), None),      # auto: planes do not divide
 ])
 def test_device_choice(monkeypatch, count, mode, shape, expected):
     monkeypatch.setattr(st.jax, "local_devices", lambda: [_Device()] * count)
@@ -116,10 +113,10 @@ def test_planes_that_do_not_divide_are_refused(monkeypatch):
     with pytest.raises(ValueError, match="3 toroidal planes do not divide among 2 devices"):
         st.toroidal_devices((6, 8, 3), True)
     with pytest.raises(ValueError, match="shard_toroidal must be"):
-        st.toroidal_devices((6, 8, 4), "yes")
+        st.toroidal_devices((6, 8, 4), "auto")
 
 
-@pytest.mark.parametrize("value, expected", [("true", True), ("false", False), ('"auto"', "auto")])
+@pytest.mark.parametrize("value, expected", [("true", True), ("false", False)])
 def test_deck_accepts_each_switch_value(tmp_path, value, expected):
     from drbx.deck import load_deck
 
@@ -129,29 +126,40 @@ def test_deck_accepts_each_switch_value(tmp_path, value, expected):
     assert load_deck(deck)[1]["run"].shard_toroidal == expected
 
 
-# Through the command line with a test-only threshold of 6*8*4 = 192 cells.
-CLI = r"""
-import sys
-from drbx.cli import main
+# The solver built for a split run holds only the split plane blocks: no full copy on the first device.
+SOLVER = r"""
+import json
+import jax
+from drbx.geometry import build_rotating_ellipse_geometry
 from drbx.native import stellarator_turbulence as st
+from drbx.native.fci_4_field_rhs import Fci4FieldBlobParameters
 
-st.SHARD_MIN_CELLS = 192
-sys.exit(main(["run", sys.argv[1], "--output-dir", sys.argv[2]]))
+geometry = build_rotating_ellipse_geometry((6, 8, 4), limiter_radius=0.6)
+place = st.toroidal_placement(geometry.shape, st.toroidal_devices(geometry.shape, True))
+solver = st.build_four_field_phi_solver(
+    geometry, Fci4FieldBlobParameters(rho_star=1.0, phi_inversion_tol=5e-5),
+    conservative_stencil_builder=st.ConservativeStencilBuilder(st.build_conservative_stencil_from_field.build_fn),
+    face_projectors=st.build_perp_laplacian_face_projectors(geometry), use_plane_blocks=True, place=place)
+blocks = solver.plane_preconditioner.blocks
+print(json.dumps(sorted((d.id, *i[0].indices(blocks.shape[0])[:2])
+                        for d, i in blocks.sharding.devices_indices_map(blocks.shape).items())))
 """
 
 
-@pytest.mark.parametrize("planes, splits", [(4, True), (2, False)])
-def test_auto_from_a_deck_splits_at_the_threshold_and_not_below(tmp_path, planes, splits):
-    deck = tmp_path / "auto.toml"
-    deck.write_text('[model]\nbackend = "stellarator_turbulence"\n'
-                    f'[rotating_ellipse]\nshape = [6, 8, {planes}]\nlimiter_radius = 0.6\n'
-                    '[run]\nsteps = 1\ndt = 2e-3\nseed = 1\nshard_toroidal = "auto"\n')
+def test_split_solver_holds_only_split_plane_blocks():
     env = dict(os.environ)
     env["XLA_FLAGS"] = f"{env.get('XLA_FLAGS', '')} --xla_force_host_platform_device_count=2".strip()
     env.pop("DRBX_HOST_DEVICE_COUNT", None)
     env["PYTHONPATH"] = os.pathsep.join([str(ROOT / "src"), env.get("PYTHONPATH", "")])
-    done = subprocess.run([sys.executable, "-c", CLI, str(deck), str(tmp_path / "out")], capture_output=True,
-                          text=True, env=env, timeout=600, check=False)
+    done = subprocess.run([sys.executable, "-c", SOLVER], capture_output=True, text=True, env=env, timeout=600, check=False)
     assert done.returncode == 0, done.stderr[-4000:]
-    assert ("toroidal axis split over 2 devices" in done.stdout) == splits
-    assert ("toroidal axis on one device: 96 cells, auto splits from 192" in done.stdout) == (not splits)
+    assert json.loads(done.stdout.strip().splitlines()[-1]) == [[0, 0, 2], [1, 2, 4]]
+
+
+def test_deck_union_keys_take_the_first_type_the_value_fits(tmp_path):
+    from drbx.deck import _coerce
+
+    assert _coerce(bool | str, True, "key", tmp_path) is True
+    assert _coerce(bool | str, "auto", "key", tmp_path) == "auto"
+    with pytest.raises(ValueError):
+        _coerce(bool | int, "text", "key", tmp_path)
