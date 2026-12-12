@@ -31,9 +31,11 @@ def deck(tmp_path, body, name="deck.toml"):
 
 
 @pytest.mark.parametrize("example", REDUCED_DECKS, ids=lambda p: p.stem)
-def test_example_deck_runs_and_writes_the_documented_outputs(example, tmp_path):
+def test_example_deck_runs_and_writes_the_documented_outputs(example, tmp_path, capsys):
     backend, case = _backend(example), example.stem
     assert drbx_main(["run", str(example), "--output-dir", str(tmp_path), "--quiet"]) == 0
+    if backend == "stellarator_turbulence":
+        assert "[turbulence]" not in capsys.readouterr().out
     summary = json.loads((tmp_path / f"{case}_summary.json").read_text())
     assert summary["backend"] == backend and summary["case_name"] == case
     arrays_documented, results_documented = documented_outputs(backend)
@@ -140,7 +142,7 @@ def test_run_prints_settings_first_and_absolute_paths_last(tmp_path, capsys, mon
     assert drbx_main(["run", str(example), "--output-dir", str(tmp_path)]) == 0
     lines = capsys.readouterr().out.splitlines()
     assert lines[0] == f"[drbx] run {example.resolve()} (backend stellarator_turbulence)"
-    assert any(line.startswith("[drbx]   rotating_ellipse.shape = ") for line in lines)
+    assert len([line for line in lines if line.startswith("[drbx]   rotating_ellipse:") and "shape=" in line]) == 1
     assert "[drbx] budget: run.steps = 4, run.dt = 0.002, run.frame_stride = 2" in lines
     assert f"[drbx]   output.directory overridden by --output-dir {tmp_path.resolve()}" in lines
     assert any(line.startswith("[drbx] jax ") and "device(s)" in line for line in lines)
@@ -181,10 +183,16 @@ def test_run_of_a_backend_that_writes_its_own_files_says_so(capsys, monkeypatch)
     assert capsys.readouterr().out.splitlines()[-1].endswith("; this backend lists the files it wrote above")
 
 
-def test_quiet_run_adds_no_report_lines(tmp_path, capsys, monkeypatch):
+@pytest.mark.parametrize("rank, flags", [(0, ["--quiet"]), (1, [])])
+def test_quiet_run_adds_no_report_lines(tmp_path, capsys, monkeypatch, rank, flags):
     import drbx.deck
 
-    monkeypatch.setattr(drbx.deck, "run_deck", lambda *a, **k: {"paths": [str(tmp_path / "x.json")]})
-    assert drbx_main(["run", str(INPUTS / "stellarator_turbulence.toml"), "--quiet"]) == 0
+    def run(*args, **kwargs):
+        assert kwargs["quiet"]
+        return {"paths": [str(tmp_path / "x.json")]}
+
+    monkeypatch.setattr("drbx.cli.initialize_distributed_runtime", lambda: (rank, 2))
+    monkeypatch.setattr(drbx.deck, "run_deck", run)
+    assert drbx_main(["run", str(INPUTS / "stellarator_turbulence.toml"), *flags]) == 0
     captured = capsys.readouterr()
     assert "[drbx]" not in captured.out + captured.err

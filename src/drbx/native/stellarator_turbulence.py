@@ -35,6 +35,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
+from .._status import console_status, quiet_status
 from ..geometry import (
     ConservativeStencilBuilder,
     FciGeometry3D,
@@ -467,11 +468,11 @@ class TurbulenceRun(NamedTuple):
 def run_stellarator_turbulence(geometry: FciGeometry3D, *, steps: int, dt: float,
                                amplitude: float = 0.08, seed: int = 0,
                                sheath_sink: bool = False, frame_stride: int = 1,
-                               physics: EmPhysics = EmPhysics()) -> TurbulenceRun:
+                               physics: EmPhysics = EmPhysics(), say: Callable[[str], None] = console_status) -> TurbulenceRun:
     """Advance the seeded four-field state; optionally drain open endpoints.
 
     ``dt`` is the largest step: before every chunk of ``frame_stride`` steps it
-    is capped at :func:`four_field_step_limit` of the current state (a printed
+    is capped at :func:`four_field_step_limit` of the current state (a status
     line reports each change), so ``times`` holds the actual frame times.
     ``physics.electromagnetic`` adds A_par, magnetic flutter and electron inertia (the evolved
     ``v_electron_parallel`` is then the canonical momentum); the default leaves the electrostatic run unchanged.
@@ -547,9 +548,9 @@ def run_stellarator_turbulence(geometry: FciGeometry3D, *, steps: int, dt: float
         limit = step_limit(state, phi_guess)
         capped = min(dt, float(limit.dt))
         if capped != step_dt:
-            print(f"[turbulence] step {step_index}: dt = {capped:.4g} (requested {dt:.4g}; RK4 limits: parallel "
+            say(f"[turbulence] step {step_index}: dt = {capped:.4g} (requested {dt:.4g}; RK4 limits: parallel "
                   f"electron wave {float(limit.parallel_electron_wave):.3g}, ExB {float(limit.exb_advection):.3g}, "
-                  f"diffusion {float(limit.diffusion):.3g})", flush=True)
+                  f"diffusion {float(limit.diffusion):.3g})")
             step_dt = capped
         state_next, phi_next, done = advance_checked(advance, state, phi_guess, count, step_dt)
         if int(done) < count:
@@ -560,9 +561,9 @@ def run_stellarator_turbulence(geometry: FciGeometry3D, *, steps: int, dt: float
         step_index, time_value = step_index + count, time_value + count * step_dt
         record(time_value, state)
         elapsed = time.perf_counter() - start
-        if step_index in (count, steps) or elapsed - last_print >= 10.0:
-            print(f"[turbulence] step {step_index}/{steps} t = {time_value:.4g} {_summary(state)} "
-                  f"({elapsed:.1f} s)", flush=True)
+        if say is not quiet_status and (step_index in (count, steps) or elapsed - last_print >= 10.0):
+            say(f"[turbulence] step {step_index}/{steps} t = {time_value:.4g} {_summary(state)} "
+                  f"({elapsed:.1f} s)")
             last_print = elapsed
 
     return TurbulenceRun(np.stack(density_frames), np.stack(omega_frames),

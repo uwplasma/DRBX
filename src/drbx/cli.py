@@ -172,7 +172,7 @@ def _backend_deck_command(args: argparse.Namespace, *, inspect_only: bool) -> in
         )
     rank, _ = initialize_distributed_runtime()
     if args.quiet or rank:
-        run_deck(args.input_file, output_dir=args.output_dir, case_name=args.case_name, quiet=args.quiet,
+        run_deck(args.input_file, output_dir=args.output_dir, case_name=args.case_name, quiet=True,
                  overrides=overrides)
         return 0
     reconfigure = getattr(sys.stdout, "reconfigure", None)
@@ -182,7 +182,7 @@ def _backend_deck_command(args: argparse.Namespace, *, inspect_only: bool) -> in
         except (OSError, ValueError):
             pass
     start = time.perf_counter()
-    _print_run_start(args.input_file, name, config, describe, args.output_dir)
+    _print_run_start(args.input_file, name, config, args.output_dir)
     try:
         with _Heartbeat(start):
             result = run_deck(args.input_file, output_dir=args.output_dir, case_name=args.case_name, quiet=False,
@@ -202,7 +202,7 @@ def _backend_deck_command(args: argparse.Namespace, *, inspect_only: bool) -> in
 _RUN_BUDGET_KEYS = ("steps", "max_steps", "dt", "timestep", "t_end", "frame_stride", "nout")
 
 
-def _print_run_start(input_file: Path, name: str, config: Mapping[str, Any], describe, output_dir: Path | None) -> None:
+def _print_run_start(input_file: Path, name: str, config: Mapping[str, Any], output_dir: Path | None) -> None:
     """Print the input, the resolved settings, the time-stepping budget and the devices before the run starts."""
 
     import jax
@@ -210,11 +210,18 @@ def _print_run_start(input_file: Path, name: str, config: Mapping[str, Any], des
     from .deck import vars_of
 
     print(f"[drbx] run {Path(input_file).resolve()} (backend {name})")
-    for line in describe(name, config).splitlines()[1:]:
-        print(f"[drbx]   {line}")
+    budget = []
+    for table, settings in config.items():
+        values = []
+        for key, value in vars_of(settings).items():
+            if key in _RUN_BUDGET_KEYS:
+                budget.append(f"{table}.{key} = {value!r}")
+            else:
+                values.append(f"{key}={value!r}")
+        if values:
+            print(f"[drbx]   {table}: {', '.join(values)}")
     if output_dir is not None:
         print(f"[drbx]   output.directory overridden by --output-dir {Path(output_dir).resolve()}")
-    budget = [f"{t}.{k} = {v!r}" for t, c in config.items() for k, v in vars_of(c).items() if k in _RUN_BUDGET_KEYS]
     if budget:
         print(f"[drbx] budget: {', '.join(budget)}")
     precision = (config["runtime"].precision if "runtime" in config else None) or resolve_runtime_precision()
