@@ -213,6 +213,14 @@ def runtime_parallel_summary() -> dict[str, Any]:
     }
 
 
+def _cache_cpu_count() -> int:
+    """CPU executables can retain the parallelism of the compiling process."""
+    try:
+        return len(os.sched_getaffinity(0))
+    except (AttributeError, OSError, NotImplementedError):
+        return getattr(os, "process_cpu_count", os.cpu_count)() or 1
+
+
 def _compilation_cache_dir() -> Path | None:
     """Prefer explicit paths, then private scratch, then the OS user cache."""
     override = os.environ.get("DRBX_CACHE_DIR")
@@ -222,7 +230,7 @@ def _compilation_cache_dir() -> Path | None:
             root = Path(os.environ.get(name, ""))
             try:
                 if root.is_absolute() and _trusted_directory(root, private=True):
-                    cache = root / ".drbx-jax-cache"
+                    cache = root / f".drbx-jax-cache-cpu{_cache_cpu_count()}"
                     cache.mkdir(mode=0o700, exist_ok=True)
                     if _trusted_directory(cache, private=True):
                         return cache
@@ -236,7 +244,7 @@ def _compilation_cache_dir() -> Path | None:
             base.mkdir(mode=0o700, parents=True, exist_ok=True)
             if os.name == "posix" and not _trusted_directory(base):
                 return None
-            cache = base / "jax_compilation_cache"
+            cache = base / f"jax_compilation_cache-cpu{_cache_cpu_count()}"
         cache.mkdir(mode=0o700, parents=True, exist_ok=True)
         if not override and os.name == "posix":
             return cache if _trusted_directory(cache) else None

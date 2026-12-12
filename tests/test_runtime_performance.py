@@ -204,13 +204,14 @@ def cache_paths(tmp_path, monkeypatch):
     for key in ("DRBX_CACHE_DIR", "XDG_CACHE_HOME", "SCRATCH", "PSCRATCH", "SLURM_JOB_ID"):
         monkeypatch.delenv(key, raising=False)
     monkeypatch.setattr(performance, "user_cache_dir", lambda *a, **kw: tmp_path / "os-cache")
+    monkeypatch.setattr(os, "sched_getaffinity", lambda _: {2, 3}, raising=False)
     return performance._compilation_cache_dir
 
 
 def test_cache_defaults_and_overrides(cache_paths, tmp_path, monkeypatch):
     assert cache_paths().parent == tmp_path / "os-cache"
     monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "xdg"))
-    assert cache_paths() == tmp_path / "xdg/drbx/jax_compilation_cache"
+    assert cache_paths() == tmp_path / "xdg/drbx/jax_compilation_cache-cpu2"
     override = tmp_path / "explicit"
     monkeypatch.setenv("DRBX_CACHE_DIR", str(override))
     assert cache_paths() == override
@@ -227,7 +228,7 @@ def test_scratch_selection_needs_no_scheduler(cache_paths, tmp_path, monkeypatch
     scratch = tmp_path / "scratch"
     scratch.mkdir(mode=0o700)
     monkeypatch.setenv("SCRATCH", str(scratch))
-    cache = scratch / ".drbx-jax-cache"
+    cache = scratch / ".drbx-jax-cache-cpu2"
     with ThreadPoolExecutor(4) as pool:
         assert list(pool.map(lambda _: cache_paths(), range(8))) == [cache] * 8
     assert cache.stat().st_mode & 0o777 == 0o700
@@ -235,9 +236,9 @@ def test_scratch_selection_needs_no_scheduler(cache_paths, tmp_path, monkeypatch
     assert cache_paths() == local
     monkeypatch.setenv("PSCRATCH", str(tmp_path))
     tmp_path.chmod(0o700)
-    assert cache_paths() == tmp_path / ".drbx-jax-cache"
+    assert cache_paths() == tmp_path / ".drbx-jax-cache-cpu2"
     monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "xdg"))
-    assert cache_paths() == tmp_path / "xdg/drbx/jax_compilation_cache"
+    assert cache_paths() == tmp_path / "xdg/drbx/jax_compilation_cache-cpu2"
 
 
 @pytest.mark.skipif(os.name != "posix", reason="Unix scratch permissions")
@@ -246,7 +247,7 @@ def test_unsafe_cache_is_skipped_without_modifying_it(cache_paths, tmp_path, mon
     monkeypatch.setenv("SCRATCH", "relative")
     monkeypatch.setenv("PSCRATCH", str(tmp_path))
     tmp_path.chmod(0o700)
-    cache = tmp_path / ".drbx-jax-cache"
+    cache = tmp_path / ".drbx-jax-cache-cpu2"
     cache.symlink_to(local)
     assert cache_paths() == local
     cache.unlink()
@@ -276,3 +277,22 @@ _report_cache()
 """
     output = subprocess.check_output([sys.executable, "-c", script], env=env, text=True, timeout=60)
     assert f"cache: {tmp_path}" in output and "cache: off" in output
+
+
+def test_cache_reuse_depends_on_cpu_count_not_cpu_ids(tmp_path, monkeypatch):
+    from drbx.runtime.performance import _compilation_cache_dir
+
+    monkeypatch.delenv("DRBX_CACHE_DIR", raising=False)
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path))
+    monkeypatch.setattr(os, "sched_getaffinity", lambda _: {0}, raising=False)
+    single = _compilation_cache_dir()
+    monkeypatch.setattr(os, "sched_getaffinity", lambda _: {2, 3})
+    pair = _compilation_cache_dir()
+    assert single != pair
+    monkeypatch.setattr(os, "sched_getaffinity", lambda _: {0, 1})
+    assert _compilation_cache_dir() == pair
+    monkeypatch.delattr(os, "sched_getaffinity")
+    monkeypatch.setattr(os, "process_cpu_count", lambda: 1, raising=False)
+    assert _compilation_cache_dir() == single
+    monkeypatch.setenv("DRBX_CACHE_DIR", str(tmp_path))
+    assert _compilation_cache_dir() == tmp_path

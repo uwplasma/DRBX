@@ -131,6 +131,12 @@ root are writable, owned by you, mode `0700` and neither is a symlink.
 Otherwise it uses the operating system’s user cache. If DRBX cannot prepare
 the directory, the solve can continue without a persistent cache.
 
+Automatic cache names include the number of CPUs available through process
+affinity, falling back to the OS CPU count. A run pinned to one CPU can
+otherwise leave a serial executable for a later parallel run. A new CPU count
+starts cold and can also duplicate GPU entries. Explicit DRBX and JAX paths
+stay unchanged, so choose separate paths when varying CPU allocations.
+
 For explicit control, set `DRBX_CACHE_DIR` to a trusted directory. It takes
 precedence over a configured JAX cache, followed by `XDG_CACHE_HOME`, then
 automatic discovery. Disable caching with `DRBX_DISABLE_COMPILATION_CACHE=1`
