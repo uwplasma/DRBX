@@ -125,7 +125,8 @@ def test_four_field_phi_solver_differentiates_cell_jacobian_under_jit() -> None:
     np.testing.assert_allclose(gradient, finite_difference, rtol=1e-6)
 
 
-def test_plane_block_preconditioner_cuts_gmres_iterations() -> None:
+@pytest.mark.parametrize("inverse", [True, False])
+def test_plane_block_preconditioner_cuts_gmres_iterations(inverse: bool) -> None:
     from solvax import gmres
 
     from drbx.native.fci_operators import build_plane_block_preconditioner
@@ -137,15 +138,257 @@ def test_plane_block_preconditioner_cuts_gmres_iterations() -> None:
         conservative_stencil_builder=ConservativeStencilBuilder(build_conservative_stencil_from_field.build_fn),
         face_projectors=None, use_plane_blocks=True,
     )
-    assert solver.plane_preconditioner is not None
     face_bc = radial_dirichlet_face_bc(geometry)
+    if not inverse:
+        solver.plane_preconditioner = build_plane_block_preconditioner(
+            lambda phi: solver._apply_A(phi, face_bc, CutWallBC3D.empty(), False), geometry.shape, inverse=False)
+    assert solver.plane_preconditioner is not None
     apply = lambda v: jnp.ravel(solver._apply_A(jnp.reshape(v, geometry.shape), face_bc, CutWallBC3D.empty(), False))  # noqa: E731
     rhs = jnp.ravel(jnp.asarray(np.random.default_rng(0).standard_normal(geometry.shape)))
     plain = gmres(apply, rhs, restart=64, rtol=1e-8, atol=0.0, max_restarts=4)
     preconditioned = gmres(apply, rhs, precond=solver.plane_preconditioner, restart=64, rtol=1e-8, atol=0.0, max_restarts=4)
     assert int(preconditioned.iterations) <= 8 < int(plain.iterations)
     assert np.allclose(preconditioned.x, plain.x, rtol=0.0, atol=1e-6 * float(jnp.max(jnp.abs(plain.x))))
-    assert build_plane_block_preconditioner(lambda v: v, (64, 64, 32)) is None
+    true_residual = float(jnp.linalg.norm(apply(preconditioned.x) - rhs))
+    assert true_residual <= 1.01e-8 * float(jnp.linalg.norm(rhs))
+    with pytest.warns(RuntimeWarning, match="above max_factor_bytes"):
+        assert build_plane_block_preconditioner(lambda v: v, (64, 64, 32), max_factor_bytes=2.0e9) is None
+
+
+def _plane_diagonal_operator(blocks, shape):
+    plane = shape[0] * shape[1]
+
+    def apply(field):
+        planes = jnp.moveaxis(field, 2, 0).reshape(shape[2], plane)
+        return jnp.moveaxis(jnp.einsum("kij,kj->ki", blocks, planes).reshape(shape[2], *shape[:2]), 0, 2)
+
+    return apply
+
+
+class _FakeDevice:
+    def __init__(self, platform: str) -> None:
+        self.platform = platform
+
+    def __repr__(self) -> str:
+        return f"{self.platform}:fake"
+
+
+def test_plane_block_cap_policy(monkeypatch) -> None:
+    from drbx.native import fci_operators as ops
+
+    shape = (4, 5, 6)
+    apply = _plane_diagonal_operator(np.tile(np.eye(20), (6, 1, 1)), shape)
+    # An explicit cap is the only test applied, whatever the free memory.
+    free = {"host": 0, "gpu": 0}
+    monkeypatch.setattr(ops, "available_memory", lambda device=None: free["host" if device is None else "gpu"])
+    assert ops.build_plane_block_preconditioner(apply, shape, max_factor_bytes=1.0e6) is not None
+    with pytest.warns(RuntimeWarning, match="above max_factor_bytes"):
+        assert ops.build_plane_block_preconditioner(apply, shape, max_factor_bytes=1.0e3) is None
+    # Without one, the build is skipped and announced when host memory is short.
+    with pytest.warns(RuntimeWarning, match="free host memory"):
+        assert ops.build_plane_block_preconditioner(apply, shape) is None
+    free["host"] = 10**9
+    assert ops.build_plane_block_preconditioner(apply, shape) is not None
+    # The budget is taken on the device new arrays land on, which is what _target_device returns.
+    assert ops._target_device() == next(iter(jnp.zeros(()).devices()))
+    gpu = _FakeDevice("gpu")
+    monkeypatch.setattr(ops, "_target_device", lambda: gpu)
+    with pytest.warns(RuntimeWarning, match=f"free on {gpu}"):  # no free GPU memory
+        assert ops.build_plane_block_preconditioner(apply, shape) is None
+    free["gpu"] = 1.5e6  # device free memory: limit less live bytes
+    assert ops._plane_block_fits(shape, True, gpu)[0]
+    free["gpu"] = 0.5e6
+    assert not ops._plane_block_fits(shape, True, gpu)[0]
+    # Unknown free memory falls back to the fixed 2 GB limit on the blocks.
+    free["gpu"] = None
+    assert ops._plane_block_fits(shape, True, gpu)[0]
+    assert not ops._plane_block_fits((64, 64, 32), True, gpu)[0]
+    # With one figure unknown, a lower known budget on the other side still applies, in both directions.
+    free["host"], free["gpu"] = 1.0e5, None  # host known and short, device unknown
+    fits, why = ops._plane_block_fits(shape, True, gpu)
+    assert not fits and "free host memory" in why and "free memory unknown" in why
+    free["host"], free["gpu"] = None, 1.0e5  # device known and short, host unknown
+    fits, why = ops._plane_block_fits(shape, True, gpu)
+    assert not fits and f"free on {gpu}" in why and "free memory unknown" in why
+    free["host"], free["gpu"] = None, 1.0e9
+    assert ops._plane_block_fits(shape, True, gpu)[0]
+    free["host"] = 10**9
+    free["host"] = None
+    assert "free memory unknown" in ops._plane_block_fits((64, 64, 32), True, _FakeDevice("cpu"))[1]
+
+    # Host memory is split among the tasks of the run on this node.
+    free["host"], free["gpu"] = 1_500_000, None  # the build needs about 0.61 MB here
+    monkeypatch.delenv("OMPI_COMM_WORLD_LOCAL_SIZE", raising=False)
+    monkeypatch.setenv("SLURM_STEP_TASKS_PER_NODE", "1")
+    assert ops._plane_block_fits(shape, True, _FakeDevice("cpu"))[0]
+    for layout in ("4(x2)", "2,4", "4(x2),2"):
+        monkeypatch.setenv("SLURM_STEP_TASKS_PER_NODE", layout)
+        assert ops._local_tasks() == 4
+        assert not ops._plane_block_fits(shape, True, _FakeDevice("cpu"))[0]
+    monkeypatch.delenv("SLURM_STEP_TASKS_PER_NODE")
+
+    def broken(device=None):
+        raise OSError("unreadable")
+
+    monkeypatch.setattr(ops, "available_memory", broken)  # a failed reading counts as unknown
+    assert ops._plane_block_fits(shape, True, gpu)[0]
+
+
+@pytest.mark.parametrize("inverse", [True, False])
+@pytest.mark.parametrize("defect", ["zero", "rank_deficient", "condition_1e16", "non_finite"])
+def test_bad_plane_block_is_announced(inverse: bool, defect: str) -> None:
+    from drbx.native.fci_operators import build_plane_block_preconditioner
+
+    shape = (4, 5, 6)
+    rng = np.random.default_rng(2)
+    blocks = np.tile(np.eye(20), (6, 1, 1))
+    left, _ = np.linalg.qr(rng.standard_normal((20, 20)))
+    right, _ = np.linalg.qr(rng.standard_normal((20, 20)))
+    blocks[3] = {"zero": np.zeros((20, 20)), "non_finite": np.full((20, 20), np.nan),
+                 "rank_deficient": rng.standard_normal((20, 19)) @ rng.standard_normal((19, 20)),
+                 "condition_1e16": left * np.geomspace(1.0, 1.0e-16, 20) @ right}[defect]
+    expected = "non-finite values" if defect == "non_finite" else "singular or ill-conditioned"
+    with pytest.warns(RuntimeWarning, match=expected) as caught:
+        assert build_plane_block_preconditioner(_plane_diagonal_operator(blocks, shape), shape, inverse=inverse) is None
+    assert len(caught) == 1 and caught[0].filename == __file__  # once, attributed to the caller
+
+
+@pytest.mark.parametrize("inverse", [True, False])
+@pytest.mark.parametrize("condition", [1.0e2, 1.0e10])
+def test_plane_block_preconditioner_inverts_a_plane_diagonal_operator(inverse: bool, condition: float) -> None:
+    """With no coupling between toroidal planes the block-Jacobi preconditioner is the exact inverse.
+
+    The blocks have a prescribed condition number; both the stored inverse and
+    the LU path recover x from A x to the backward-stable bound cond * eps.
+    """
+
+    from drbx.native.fci_operators import build_plane_block_preconditioner
+
+    shape = (4, 5, 6)
+    plane = shape[0] * shape[1]
+    rng = np.random.default_rng(1)
+    left, _ = np.linalg.qr(rng.standard_normal((shape[2], plane, plane)))
+    right, _ = np.linalg.qr(rng.standard_normal((shape[2], plane, plane)))
+    blocks = left * np.geomspace(1.0, 1.0 / condition, plane) @ right
+
+    apply = _plane_diagonal_operator(blocks, shape)
+    precondition = build_plane_block_preconditioner(apply, shape, inverse=inverse)
+    x = jnp.asarray(rng.standard_normal(shape))
+    error = np.linalg.norm(precondition(jnp.ravel(apply(x))) - jnp.ravel(x)) / np.linalg.norm(x)
+    assert error < 100.0 * condition * np.finfo(np.float64).eps
+
+
+def test_potential_solve_that_misses_its_tolerance_stops_the_run(monkeypatch) -> None:
+    """A GMRES solve that does not reach its tolerance returns NaN, and the driver stops with a message."""
+
+    from dataclasses import replace
+
+    import drbx.native.stellarator_turbulence as turbulence
+
+    geometry = build_rotating_ellipse_geometry((8, 12, 6), limiter_radius=0.6)
+    builder = ConservativeStencilBuilder(build_conservative_stencil_from_field.build_fn)
+    face_bc = radial_dirichlet_face_bc(geometry)
+    omega = jnp.asarray(np.random.default_rng(0).standard_normal(geometry.shape))
+    starved = Fci4FieldBlobParameters(phi_inversion_tol=1e-14, phi_inversion_maxiter=1, phi_inversion_restart=1)
+    solver = build_four_field_phi_solver(geometry, starved, conservative_stencil_builder=builder,
+                                         face_projectors=None, use_plane_blocks=False)
+    assert solver.require_converged and not np.any(np.isfinite(np.asarray(solver(-omega, face_bc=face_bc))))
+    solver = build_four_field_phi_solver(geometry, Fci4FieldBlobParameters(), conservative_stencil_builder=builder,
+                                         face_projectors=None, use_plane_blocks=True)
+    assert np.all(np.isfinite(np.asarray(solver(-omega, face_bc=face_bc))))
+
+    original = turbulence.build_four_field_phi_solver
+    monkeypatch.setattr(turbulence, "build_four_field_phi_solver", lambda geometry, parameters, **kwargs: original(
+        geometry, replace(parameters, phi_inversion_tol=1e-14, phi_inversion_maxiter=1, phi_inversion_restart=1),
+        **kwargs))
+    with pytest.raises(FloatingPointError, match="misses its GMRES tolerance"):
+        turbulence.run_stellarator_turbulence(geometry, steps=1, dt=1e-3, amplitude=0.08)
+
+
+def _matrix_solver(tol: float, maxiter: int, restart: int):
+    solver = build_four_field_phi_solver(
+        build_rotating_ellipse_geometry((8, 12, 6)), Fci4FieldBlobParameters(phi_inversion_tol=tol),
+        conservative_stencil_builder=ConservativeStencilBuilder(build_conservative_stencil_from_field.build_fn),
+        face_projectors=None, use_plane_blocks=False,
+    )
+    solver.maxiter, solver.restart = maxiter, restart
+    return solver
+
+
+def test_convergence_guard_covers_tangent_and_transpose_solves() -> None:
+    """Every GMRES call is guarded: primal, the tangent solve of jvp and the transpose solve of grad.
+
+    A = S D S^-1 is non-symmetric; its eigenvector b is solved exactly by one
+    GMRES iteration, while the random right-hand sides of the derivative solves
+    are not. With a one-iteration budget the primal converges and each
+    derivative is NaN; with a full budget both derivatives match dense solves.
+    """
+
+    rng = np.random.default_rng(4)
+    n = 20
+    basis = np.eye(n) + 0.3 * rng.standard_normal((n, n))
+    matrix = jnp.asarray(basis @ np.diag(np.arange(1.0, n + 1)) @ np.linalg.inv(basis))
+    easy = jnp.asarray(basis[:, 0])
+    hard, weight = jnp.asarray(rng.standard_normal(n)), jnp.asarray(rng.standard_normal(n))
+    zeros = jnp.zeros(n)
+
+    def solve_with(solver):
+        return lambda rhs: solver._gmres_flat(lambda v: matrix @ v, rhs, zeros)[0]
+
+    starved = solve_with(_matrix_solver(1e-10, 1, 1))
+    primal, tangent = jax.jit(lambda s: jax.jvp(lambda t: starved(easy + t * hard), (s,), (1.0,)))(0.0)
+    assert np.allclose(primal, np.linalg.solve(matrix, easy)) and np.all(np.isnan(tangent))
+    value, gradient = jax.jit(jax.value_and_grad(lambda rhs: weight @ starved(rhs)))(easy)
+    assert np.isfinite(float(value)) and np.all(np.isnan(gradient))
+    assert np.all(np.isnan(jax.jit(starved)(hard)))
+
+    full = solve_with(_matrix_solver(1e-12, 50, 20))
+    _, tangent = jax.jit(lambda s: jax.jvp(lambda t: full(easy + t * hard), (s,), (1.0,)))(0.0)
+    np.testing.assert_allclose(tangent, np.linalg.solve(matrix, hard), rtol=1e-9, atol=1e-12)
+    gradient = jax.jit(jax.grad(lambda rhs: weight @ full(rhs)))(easy)
+    np.testing.assert_allclose(gradient, np.linalg.solve(matrix.T, weight), rtol=1e-9, atol=1e-12)
+    # A zero right-hand side returns the exact 0 even from a nonzero guess, also as the tangent
+    # right-hand side of a warm-started primal solve with atol = 0.
+    solver = _matrix_solver(1e-10, 1, 1)
+    assert np.array_equal(solver._gmres_flat(lambda v: matrix @ v, zeros, jnp.ones(n))[0], zeros)
+    warm = _matrix_solver(1e-12, 50, 20)
+    _, tangent = jax.jit(lambda s: jax.jvp(
+        lambda t: warm._gmres_flat(lambda v: matrix @ v, easy + t * zeros, jnp.ones(n))[0], (s,), (1.0,)))(0.0)
+    assert np.array_equal(tangent, zeros)
+    # The guard acts on the flag, not only on non-finite output: the starved solve is finite without it.
+    solver.require_converged = False
+    unguarded = jax.jit(lambda rhs: solver._gmres_flat(lambda v: matrix @ v, rhs, zeros)[0])(hard)
+    assert np.all(np.isfinite(unguarded)) and np.linalg.norm(matrix @ unguarded - hard) > 1e-10 * np.linalg.norm(hard)
+
+
+def test_convergence_guard_covers_the_vjp_with_respect_to_operator_parameters() -> None:
+    """d/dp [w . A(p)^-1 b] = -(A^-T w) . (E x) with A(p) = A0 + p E; NaN when the transpose solve is starved."""
+
+    rng = np.random.default_rng(5)
+    n = 20
+    basis = np.eye(n) + 0.3 * rng.standard_normal((n, n))
+    base = jnp.asarray(basis @ np.diag(np.arange(1.0, n + 1)) @ np.linalg.inv(basis))
+    direction = jnp.asarray(rng.standard_normal((n, n)))
+    rhs, weight = jnp.asarray(basis[:, 0]), jnp.asarray(rng.standard_normal(n))
+
+    def objective(solver):
+        return lambda p: weight @ solver._gmres_flat(lambda v: (base + p * direction) @ v, rhs, jnp.zeros(n))[0]
+
+    value, gradient = jax.jit(jax.value_and_grad(objective(_matrix_solver(1e-10, 1, 1))))(0.0)
+    assert np.isfinite(float(value)) and np.isnan(float(gradient))
+    gradient = jax.jit(jax.grad(objective(_matrix_solver(1e-12, 50, 20))))(0.0)
+    x = np.linalg.solve(base, rhs)
+    np.testing.assert_allclose(gradient, -np.linalg.solve(base.T, weight) @ (direction @ x), rtol=1e-9)
+
+
+def test_electromagnetic_recorder_stops_on_a_non_finite_potential(monkeypatch) -> None:
+    import drbx.native.stellarator_turbulence as turbulence
+    from drbx.native.electromagnetic import EmPhysics, FciEmClosure
+
+    monkeypatch.setattr(FciEmClosure, "solve_apar", lambda self, density, *a, **k: jnp.full_like(density, jnp.nan))
+    geometry = build_rotating_ellipse_geometry((8, 12, 6), limiter_radius=0.6)
+    with pytest.raises(FloatingPointError, match="electromagnetic diagnostics got a non-finite phi or A_par"):
+        turbulence.run_stellarator_turbulence(geometry, steps=1, dt=1e-3, physics=EmPhysics(electromagnetic=True))
 
 
 def test_jit_with_array_arguments_matches_jit_without_constants() -> None:

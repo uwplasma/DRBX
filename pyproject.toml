@@ -21,7 +21,7 @@ dependencies = [
     "matplotlib",
     "netCDF4",
     "rich",
-    "solvax>=0.36.1",
+    "solvax>=0.39.0",
     "tomli; python_version < '3.11'",
 ]
 
