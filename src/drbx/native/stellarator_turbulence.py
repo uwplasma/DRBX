@@ -170,8 +170,10 @@ def build_four_field_phi_solver(
         # Hot-loop configuration: skip the per-solve host-synced residual
         # check so the phi inversion (and any step built on it) can run fully
         # inside jit. The validation harnesses build their own solvers with
-        # check_residual=True.
+        # check_residual=True. A solve that misses the tolerance returns NaN,
+        # which the checked step stops on.
         check_residual=False,
+        require_converged=True,
     )
     if use_plane_blocks:
         face_bc = radial_dirichlet_face_bc(geometry)
@@ -424,6 +426,8 @@ def _invalid_step_message(last_valid: Fci4FieldState, failed: Fci4FieldState, fa
     fields = [*failed.field_items(), ("phi", failed_phi)]
     bad = [name for name, field in fields if not bool(jnp.all(jnp.isfinite(field)))]
     reason = f"non-finite {', '.join(bad)}" if bad else f"min density {float(jnp.min(failed.density)):.3e} <= 0"
+    if "phi" in bad:
+        reason += " (a potential solve that misses its GMRES tolerance returns NaN)"
     return (f"four-field run stopped at step {step_index} (t = {time_value:.6g}, dt = {dt:.3g}): {reason}. "
             f"Last valid step: {_summary(last_valid)}. Reduce dt.")
 
@@ -537,6 +541,10 @@ def run_stellarator_turbulence(geometry: FciGeometry3D, *, steps: int, dt: float
             apar = closure.solve_apar(current.density, current.v_ion_parallel, current.v_electron_parallel,
                                       face_bc=boundary_conditions.v_electron_parallel_face_bc)
             phi = phi_solver(-current.omega, face_bc=boundary_conditions.phi_face_bc)
+            if not (bool(jnp.all(jnp.isfinite(phi))) and bool(jnp.all(jnp.isfinite(apar)))):
+                raise FloatingPointError(
+                    f"four-field run stopped at t = {time_value:.6g}: the electromagnetic diagnostics got a "
+                    "non-finite phi or A_par (a potential solve that misses its GMRES tolerance returns NaN)")
             apar_frames.append(np.asarray(apar, dtype=np.float32))
             energies.append([float(e) for e in em_energies(closure, current, phi, apar, jacobian)])
 
@@ -553,7 +561,10 @@ def run_stellarator_turbulence(geometry: FciGeometry3D, *, steps: int, dt: float
             step_dt = capped
         state_next, phi_next, done = advance_checked(advance, state, phi_guess, count, step_dt)
         if int(done) < count:
-            failed, failed_phi = jax.jit(step)(state_next, phi_next, step_dt)
+            # Rerun the failed step with the same hoisting as the loop, so the
+            # stored plane blocks stay arguments instead of compiled constants.
+            rerun = _jit_with_array_arguments(step, state_next, phi_next, step_dt)
+            failed, failed_phi = rerun(state_next, phi_next, step_dt)
             raise FloatingPointError(_invalid_step_message(state_next, failed, failed_phi, step_index + int(done) + 1,
                                                            time_value + (int(done) + 1) * step_dt, step_dt))
         state, phi_guess = state_next, phi_next
