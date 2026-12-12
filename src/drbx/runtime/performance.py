@@ -219,29 +219,33 @@ def _compilation_cache_dir() -> Path:
     override = os.environ.get("DRBX_CACHE_DIR")
     if override:
         return Path(override).expanduser()
-    return _default_user_cache_root() / "drbx" / "jax_compilation_cache"
-
-
-def _default_user_cache_root() -> Path:
     xdg = os.environ.get("XDG_CACHE_HOME")
     if xdg:
-        return Path(xdg).expanduser()
+        return Path(xdg).expanduser() / "drbx" / "jax_compilation_cache"
     if os.name == "posix" and os.environ.get("SLURM_JOB_ID"):
-        # JAX loads executable code from this directory. Never infer a shared cache.
+        # Keep executable entries out of any existing shared .cache hierarchy.
         for name in ("PSCRATCH", "SCRATCH"):
             root = Path(os.environ.get(name, ""))
-            if not root.is_absolute():
-                continue
             try:
-                info = root.stat()
+                if root.is_absolute() and _private_directory(root):
+                    cache = root / ".drbx-jax-cache"
+                    cache.mkdir(mode=0o700, exist_ok=True)
+                    if _private_directory(cache):
+                        return cache
             except OSError:
                 continue
-            if (stat.S_ISDIR(info.st_mode) and stat.S_IMODE(info.st_mode) == 0o700
-                    and info.st_uid == os.getuid() and os.access(root, os.W_OK)):
-                return root / ".cache"
-    if platform.system() == "Darwin":
-        return Path.home() / "Library" / "Caches"
-    return Path.home() / ".cache"
+    base = "Library/Caches" if platform.system() == "Darwin" else ".cache"
+    return Path.home() / base / "drbx" / "jax_compilation_cache"
+
+
+def _private_directory(path: Path) -> bool:
+    info = path.lstat()
+    return (
+        stat.S_ISDIR(info.st_mode)
+        and stat.S_IMODE(info.st_mode) == 0o700
+        and info.st_uid == os.getuid()
+        and os.access(path, os.W_OK | os.X_OK)
+    )
 
 
 def _configure_host_device_count_xla_flags(host_device_count: int) -> None:

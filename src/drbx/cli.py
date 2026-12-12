@@ -202,6 +202,17 @@ def _backend_deck_command(args: argparse.Namespace, *, inspect_only: bool) -> in
 _RUN_BUDGET_KEYS = ("steps", "max_steps", "dt", "timestep", "t_end", "frame_stride", "nout")
 
 
+def _report_cache_fallback(cache_dir: str | Path | None) -> None:
+    if (
+        cache_dir and os.environ.get("SLURM_JOB_ID")
+        and not os.environ.get("DRBX_CACHE_DIR") and not os.environ.get("XDG_CACHE_HOME")
+        and Path(cache_dir).name == "jax_compilation_cache"
+        and Path(cache_dir).is_relative_to(Path.home())
+    ):
+        print(f"[drbx] No private scratch cache available. Using {cache_dir}. "
+              "Set DRBX_CACHE_DIR to a private scratch path.", file=sys.stderr)
+
+
 def _print_run_start(input_file: Path, name: str, config: Mapping[str, Any], output_dir: Path | None) -> None:
     """Print the input, the resolved settings, the time-stepping budget and the devices before the run starts."""
 
@@ -210,6 +221,7 @@ def _print_run_start(input_file: Path, name: str, config: Mapping[str, Any], out
     from .deck import vars_of
 
     print(f"[drbx] run {Path(input_file).resolve()} (backend {name})")
+    _report_cache_fallback(jax.config.jax_compilation_cache_dir)
     budget = []
     for table, settings in config.items():
         values = []
@@ -365,6 +377,8 @@ def _run_command(args: argparse.Namespace) -> int:
     if args.verbose:
         logging_verbosity = "detailed"
     emit_terminal_log = not args.quiet and not logging_quiet
+    if emit_terminal_log:
+        _report_cache_fallback(cache_dir)
     write_summary = _config_bool(config, "output", "write_summary", default=True)
     write_arrays = _config_bool(config, "output", "write_arrays", default=True)
     write_restart = _config_bool(config, "output", "write_restart", default=True)

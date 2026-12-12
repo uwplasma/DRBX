@@ -123,11 +123,17 @@ or the environment before JAX is imported:
 | `DRBX_CACHE_DIR`, `DRBX_DISABLE_COMPILATION_CACHE` | user cache dir / off | Sets the compilation cache directory or disables the cache |
 | `XLA_PYTHON_CLIENT_PREALLOCATE=false` | JAX preallocates | Lets several processes share a GPU |
 
-In a Slurm job, DRBX keeps compiled programs under `.cache/drbx/jax_compilation_cache`
-in the first writable, private scratch directory (`PSCRATCH`, then `SCRATCH`) owned
-by the user with mode `0700`. Otherwise it uses the usual user cache.
-`DRBX_CACHE_DIR` and then `XDG_CACHE_HOME` take precedence. Only use trusted
-directories because JAX loads executable code from the cache.
+In Slurm jobs, DRBX tries `$PSCRATCH/.drbx-jax-cache`, then
+`$SCRATCH/.drbx-jax-cache`. Both the scratch root and the cache must be
+writable directories owned by you with mode `0700`. DRBX skips symlinks
+and reports a fallback to the home cache at run startup unless quiet.
+`DRBX_CACHE_DIR`, then `XDG_CACHE_HOME`, take precedence. Use only trusted
+paths because JAX loads executable code from the cache.
+
+The first scratch run compiles from cold and leaves existing home entries
+untouched. To isolate concurrent writers, set `DRBX_CACHE_DIR` to a private
+directory per job. Cache entries can accumulate. Remove old entries only
+while no job is using that cache. Removed programs recompile on demand.
 
 ## Current Fast Native Lanes
 

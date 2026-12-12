@@ -211,13 +211,51 @@ def test_batch_cache_prefers_private_scratch_and_respects_overrides(tmp_path, mo
     assert _compilation_cache_dir() == local
     monkeypatch.setenv("SLURM_JOB_ID", "123")
     suffix = Path("drbx/jax_compilation_cache")
-    assert _compilation_cache_dir() == scratch / ".cache" / suffix
+    from concurrent.futures import ThreadPoolExecutor
+
+    cache = scratch / ".drbx-jax-cache"
+    with ThreadPoolExecutor(4) as pool:
+        assert list(pool.map(lambda _: _compilation_cache_dir(), range(8))) == [cache] * 8
+    assert cache.stat().st_mode & 0o777 == 0o700
     scratch.chmod(0o777)
     assert _compilation_cache_dir() == local
     monkeypatch.setenv("PSCRATCH", str(tmp_path))
     tmp_path.chmod(0o700)
-    assert _compilation_cache_dir() == tmp_path / ".cache" / suffix
+    assert _compilation_cache_dir() == tmp_path / ".drbx-jax-cache"
     monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "xdg"))
     assert _compilation_cache_dir() == tmp_path / "xdg" / suffix
     monkeypatch.setenv("DRBX_CACHE_DIR", str(tmp_path / "override"))
     assert _compilation_cache_dir() == tmp_path / "override"
+
+
+@pytest.mark.skipif(os.name != "posix", reason="Unix scratch permissions")
+def test_batch_cache_rejects_unsafe_paths_and_reports_fallback(tmp_path, monkeypatch, capsys):
+    from drbx.cli import _report_cache_fallback
+    from drbx.runtime.performance import _compilation_cache_dir
+
+    for key in ("XDG_CACHE_HOME", "DRBX_CACHE_DIR"):
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setenv("SLURM_JOB_ID", "123")
+    monkeypatch.setenv("SCRATCH", "relative")
+    monkeypatch.setenv("PSCRATCH", str(tmp_path))
+    tmp_path.chmod(0o700)
+    target = tmp_path / "other"
+    target.mkdir(mode=0o700)
+    cache = tmp_path / ".drbx-jax-cache"
+    cache.symlink_to(target)
+    home = _compilation_cache_dir()
+    assert home.is_relative_to(Path.home())
+    _report_cache_fallback(home)
+    assert "DRBX_CACHE_DIR" in capsys.readouterr().err
+    cache.unlink()
+    cache.mkdir()
+    cache.chmod(0o770)
+    assert _compilation_cache_dir() == home
+    assert cache.stat().st_mode & 0o777 == 0o770
+    cache.chmod(0o700)
+    assert _compilation_cache_dir() == cache
+    _report_cache_fallback(cache)
+    _report_cache_fallback(None)
+    monkeypatch.setenv("DRBX_CACHE_DIR", str(home))
+    _report_cache_fallback(home)
+    assert not capsys.readouterr().err
