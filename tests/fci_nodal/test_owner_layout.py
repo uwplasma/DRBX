@@ -314,3 +314,30 @@ def test_shared_face_stencils_preserve_rows_and_adjoint(runtime_module):
     np.testing.assert_allclose(vjp(flux)[0], deposit(op, flux), rtol=1e-13, atol=1e-13)
     # A case with one face per stencil is smaller in CSR.
     assert pack((ptr, nodes), np.arange(3), data[:7], 3, 4, jax.devices("cpu")[0]) is None
+
+
+def test_matrix_free_polarization_energy_includes_wall_lift():
+    from drbx.fci_nodal.operators.nodal.sbp_laplacian_assembly import LaplacianAssembly
+    from drbx.fci_nodal.operators.perp.sbp_laplacian_apply import PLAN_HALO, window_laplacian_plan
+    from drbx.fci_nodal.operators.perp.sbp_owner import laplacian_owner
+
+    layout = build_zernike_core_ring_layout(16, n_eta=8)
+    e, p = layout.n_eta, layout.P
+    slabs = SlabLayout(e, 1)
+    rng = np.random.default_rng(421)
+    raw = rng.normal(size=(e, p, 3, 3))
+    metric = LaplacianMetric(np.eye(3) + raw.swapaxes(-1, -2) @ raw, np.ones((e, p)))
+    with enable_x64():
+        full = build_laplacian_plan(layout, metric)
+        plan = window_laplacian_plan(full, slabs.plane_ids(0, PLAN_HALO))
+        reference = LaplacianAssembly(full).matrix("neumann")
+        # The second vector is a pure nonzero wall lift. Using Dirichlet
+        # penalties inside the lift would change the projected forcing.
+        values = rng.normal(size=(e, p, 2))
+        values[:, :, 1] = 0.
+        n = full.structure.N
+        rows = rng.normal(size=(e, n))
+        values[:, -4*n:, 1] = (full.t_out[None, -4:, None]*rows[:, None, :]).reshape(e, -1)
+        actual = laplacian_owner(plan, jnp.asarray(values), slabs, kinds="neumann", positive=True)
+        expected = reference @ values.reshape(-1, 2)
+        np.testing.assert_allclose(actual.reshape(-1, 2), expected, rtol=1e-11, atol=1e-10)

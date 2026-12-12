@@ -203,3 +203,69 @@ def test_shifted_plane_factors_invert_the_shifted_plane_blocks(runtime_module):
     expected = np.stack([np.linalg.solve(M + np.diag(d), x) for M, d, x in zip(dense, diagonal, r)])
     np.testing.assert_allclose(np.asarray(pc.apply_core_schur_preconditioner(factors, r.reshape(-1))).reshape(r.shape),
                                expected, rtol=1e-10)
+
+
+def test_owner_pcg_reuses_only_better_guesses_and_differentiates_the_equation(runtime_module):
+    import jax
+    import jax.numpy as jnp
+    import numpy as np
+    from tests.fci_nodal.support.backend import enable_x64
+
+    sbp = runtime_module('operators.perp.sbp_owner')
+    slabs = sbp.SlabLayout(4, 1)
+
+    with enable_x64():
+        diagonal = jnp.arange(1., 9.).reshape(4, 2)
+        rhs = diagonal * 3.
+        exact = rhs / diagonal
+
+        def solve(b, guess, maxit=16):
+            return sbp._solve(lambda x: diagonal*x, b, lambda r: r, jnp.linalg.norm,
+                              1e-12, slabs, maxit, initial=guess)
+
+        for b, guess in [(rhs, exact), (jnp.zeros_like(rhs), exact)]:
+            x, status = solve(b, guess)
+            assert int(status['iterations']) == 0 and bool(status['converged'])
+            np.testing.assert_array_equal(diagonal*x, b)
+
+        # The stopping threshold is relative to b, even for tiny corrections.
+        _, status = solve(rhs, exact * (1. + 1e-14))
+        assert 0 < float(status['relative_residual']) < 1e-12 and int(status['iterations']) == 0
+        # With no iterations the returned vector exposes the selected start.
+        x, status = solve(rhs, -100.*exact, maxit=0)
+        np.testing.assert_array_equal(x, jnp.zeros_like(rhs))
+        assert float(status['relative_residual']) == 1. and not bool(status['converged'])
+
+        def f(b, guess):
+            return solve(b, guess)[0]
+
+        tangent = jnp.ones_like(rhs) * 1e-12
+        _, jvp = jax.jvp(f, (rhs, exact), (tangent, exact))
+        vjp, seed_grad = jax.vjp(f, rhs, exact)[1](tangent)
+        for derivative in (jvp, vjp):
+            np.testing.assert_allclose(derivative, tangent / diagonal, rtol=1e-11)
+        np.testing.assert_array_equal(seed_grad, jnp.zeros_like(rhs))
+
+
+def test_polarization_reprojects_guess_with_current_wall_and_source(runtime_module, monkeypatch):
+    import jax.numpy as jnp
+    import numpy as np
+    from tests.fci_nodal.support.backend import enable_x64
+
+    sbp = runtime_module('operators.perp.sbp_owner')
+    monkeypatch.setattr(sbp, 'precondition_owner', lambda factors, r, slabs: r)
+    with enable_x64():
+        slabs = sbp.SlabLayout(4, 1)
+        matrix = jnp.array([[2., -1.], [-1., 3.]])
+        omega = jnp.ones((4, 2))
+        source = jnp.full_like(omega, 2.)
+        datum = jnp.arange(4.)
+        expected = jnp.column_stack(((1. + datum) / 2., datum))
+        previous = expected.at[:, 1].set(-10.)
+        psi, status = sbp.strong_psi_owner(
+            omega, jnp.ones_like(omega), datum, source, None, slabs,
+            rho_star=1., rtol=1e-12, maxit=4, positive=lambda x: x @ matrix,
+            project=lambda x: x.at[:, 1].set(0.),
+            lift=lambda d: jnp.column_stack((jnp.zeros_like(d), d)), initial=previous)
+        assert int(status['iterations']) == 0 and bool(status['converged'])
+        np.testing.assert_array_equal(psi, expected)

@@ -153,3 +153,52 @@ def test_newest_valid_incompatible_checkpoint_takes_precedence(tmp_path, snapsho
     path.write_text(json.dumps(dict(manifest, schema=2)))
     with pytest.raises(ValueError, match="Unsupported MMS checkpoint schema"):
         Checkpoint(tmp_path, dict(threads=2)).load()
+
+
+def test_segmented_run_restores_last_accepted_potentials(tmp_path, monkeypatch):
+    """The retry must see the old guess. Its successful result seeds the next stage."""
+    from types import SimpleNamespace
+    import jax.numpy as jnp
+    from drbx.fci_nodal.case import _mms_stages as stages
+    from drbx.fci_nodal.case.storage import CaseWriter
+    from drbx.fci_nodal.drb import owner_load, owner_operator
+    from drbx.fci_nodal.mms import error_report, evolved, prepare
+    from drbx.fci_nodal.mms.restart import Paused
+    from drbx.fci_nodal.options import RuntimeOptions
+
+    with CaseWriter(tmp_path / "case.nc", dict(owners=1, resolution=16)) as writer:
+        writer.write("grid/owner_plane_offsets", np.array([0, 16]))
+    exact = jnp.ones((4, 6))
+    seen = []
+    retries = []
+
+    def actions(*args, optimistic_recovery=False, **kwargs):
+        def force(u, stage, guesses):
+            a, psi = guesses
+            (seen if optimistic_recovery else retries).append((float(a[0]), float(psi[0])))
+            retry = optimistic_recovery and len(seen) == 3
+            increment = 100 if retry else 1
+            return jnp.zeros_like(u), dict(
+                A=a+increment, psi=psi-increment, needs_root_recovery=retry, invalid_records=int(retry),
+                ampere=dict(converged=True), polarization=dict(converged=True))
+        return None, force, lambda u, stage: u
+
+    resolution = SimpleNamespace(slabs=SimpleNamespace(edges=(0, 16)))
+    monkeypatch.setattr(owner_load, "load_case_resolution", lambda *a, **kw: resolution)
+    monkeypatch.setattr(owner_operator, "owner_actions", actions)
+    monkeypatch.setattr(owner_operator, "owner_timestep", lambda r: ({}, 1.e-5))
+    monkeypatch.setattr(prepare, "prepare_case_rows", lambda *a, **kw: (None, None))
+    monkeypatch.setattr(evolved, "owner_stage", lambda *a, **kw: lambda t: SimpleNamespace(exact=exact))
+    monkeypatch.setattr(error_report, "owner_masks", lambda *a: {})
+    monkeypatch.setattr(error_report, "owner_weights", lambda *a: {})
+    monkeypatch.setattr(error_report, "merge_reports", lambda *a, **kw: {})
+    monkeypatch.setattr(stages, "_write_rows", lambda *a, **kw: None)
+    options = dict(runtime=RuntimeOptions(), max_steps=2, wall_law="conducting_wall",
+                   field_profile="wall_flat_temperature",
+                   checkpoint=dict(controls=dict(segment_steps=1), options={}))
+    inputs = dict(case=tmp_path / "case.nc", mms_reference=None)
+    paused, _ = stages.run(options, tmp_path, inputs)
+    assert isinstance(paused, Paused) and paused.steps == 1
+    stages.run(options, tmp_path, inputs)
+    assert seen == [(i, -i) for i in range(6)]
+    assert retries == [(2, -2)]

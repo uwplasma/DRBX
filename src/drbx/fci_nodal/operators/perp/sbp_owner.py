@@ -264,18 +264,24 @@ def _dot(a, b, slabs):
     return _owner_sum(jnp.sum(_mask_owned(a * b, slabs)), slabs)
 
 
-def _solve(matvec, rhs, precondition, norm, rtol, slabs, maxit):
-    def solve(mv, b):
+def _solve(matvec, rhs, precondition, norm, rtol, slabs, maxit, initial=None):
+    def solve(mv, b, guess=None):
         return _pcg(mv, b, precondition, norm, rtol, maxit,
-                    dot=lambda a, x: _dot(a, x, slabs))
+                    dot=lambda a, x: _dot(a, x, slabs), initial=guess)
 
-    value, info = lax.custom_linear_solve(matvec, rhs, solve=solve, transpose_solve=solve, symmetric=True, has_aux=True)
+    # The initial guess is an algorithmic hint. The transpose system has
+    # its own right hand side and starts from zero.
+    def forward(mv, b):
+        return solve(mv, b, lax.stop_gradient(initial))
+
+    value, info = lax.custom_linear_solve(matvec, rhs, solve=forward, transpose_solve=solve,
+                                          symmetric=True, has_aux=True)
     return value, lax.stop_gradient(info)
 
 
 def strong_psi_owner(omega, H, datum, sigma, factors: CoreSchurPreconditioner, slabs: SlabLayout,
-                     *, rho_star, rtol, maxit, positive, project, lift):
-    """Strong-wall solve with the caller's existing local K, projector and datum lift."""
+                     *, rho_star, rtol, maxit, positive, project, lift, initial=None):
+    """Solve in the zero-trace subspace with the current wall lift."""
     lifted = lift(datum)
     forcing = omega if sigma is None else omega - sigma
     rhs = project(-H * forcing / rho_star**2 - positive(lifted))
@@ -288,12 +294,13 @@ def strong_psi_owner(omega, H, datum, sigma, factors: CoreSchurPreconditioner, s
         pr = project(r)
         return project(precondition_owner(factors, pr, slabs)) + (r - pr)
 
-    value, info = _solve(matvec, rhs, prec, lambda r: jnp.sqrt(_dot(r, r, slabs)), rtol, slabs, maxit)
+    guess = None if initial is None else project(initial)
+    value, info = _solve(matvec, rhs, prec, lambda r: jnp.sqrt(_dot(r, r, slabs)), rtol, slabs, maxit, guess)
     return _mask_owned(lifted + project(value), slabs), info
 
 
 def ampere_owner(lp: LaplacianPlan, factors: CoreSchurPreconditioner, slabs: SlabLayout, n, vi, w,
-                 *, beta, mu, rtol, maxit, c_kappa=1.0, source=None):
+                 *, beta, mu, rtol, maxit, c_kappa=1.0, source=None, initial=None):
     """Shifted Ampère and current reconstruction, with the Dirichlet Ampère operator."""
     H = _ampere_mass(lp, slabs.capacity)
     # Padded entries do not enter the dot products or halo send windows.
@@ -311,7 +318,7 @@ def ampere_owner(lp: LaplacianPlan, factors: CoreSchurPreconditioner, slabs: Sla
     def norm(r):
         return jnp.sqrt(_owner_sum(jnp.sum(_mask_owned(r * r / H, slabs)), slabs))
 
-    A, info = _solve(matvec, rhs, lambda r: precondition_owner(factors, r, slabs), norm, rtol, slabs, maxit)
+    A, info = _solve(matvec, rhs, lambda r: precondition_owner(factors, r, slabs), norm, rtol, slabs, maxit, initial)
     MA = positive(A)
     j = MA / (H * beta)
     if source is not None:

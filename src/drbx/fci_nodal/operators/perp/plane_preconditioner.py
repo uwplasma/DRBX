@@ -143,7 +143,7 @@ def _apply_core_schur_bank(prec: CoreSchurPreconditioner, r: jnp.ndarray) -> jnp
         return jnp.concatenate([ys[:, None], carry[:, :-1]], axis=1), (ys, jnp.einsum("pab,pb->pa", di, ys))
 
     zero = jnp.zeros((n_e, w, big_b), fd)
-    _, (y, d) = jax.lax.scan(fwd, zero, (prec.lo, prec.dinv, b))        # y = L^-1 r_r, d = D^-1 y
+    _, (y, d) = jax.lax.scan(fwd, zero, (prec.lo, prec.dinv, b), unroll=True)        # y = L^-1 r_r, d = D^-1 y
     y, d = (v.transpose(1, 0, 2).reshape(n_e, n_s * big_b) for v in (y, d))
     zc = jnp.einsum("pcd,pd->pc", prec.sinv, rc - jnp.einsum("pnc,pn->pc", prec.z, y))
     u = (d - jnp.einsum("pnc,pc->pn", prec.z, zc)).reshape(n_e, n_s, big_b).transpose(1, 0, 2)
@@ -154,7 +154,7 @@ def _apply_core_schur_bank(prec: CoreSchurPreconditioner, r: jnp.ndarray) -> jnp
         upd = jnp.einsum("pajb,pa->pjb", lo, xs_)
         return jnp.concatenate([carry[:, 1:], zero[:, :1]], axis=1) + upd, xs_
 
-    _, x = jax.lax.scan(bwd, zero, (prec.lo, u), reverse=True)
+    _, x = jax.lax.scan(bwd, zero, (prec.lo, u), reverse=True, unroll=True)
     x = x.transpose(1, 0, 2).reshape(n_e, n_s * big_b)[:, :n_ring]
     return jnp.concatenate([zc, x], axis=1).reshape(-1).astype(r.dtype)
 

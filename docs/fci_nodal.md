@@ -217,11 +217,24 @@ the fans for replacement rows and retained rows with newly resolved barycentres.
 solution by field and region at each reached target. It records the first step
 wall time and the mean over subsequent steps, excluding target diagnostics.
 
+During an advance, each stage uses the previous stage's vector potential and
+polarization solution as initial guesses. The first stage starts from zero.
+The solver uses a guess only if it reduces the initial residual and keeps
+the convergence tolerance relative to the current right hand side. A root
+retry uses the same inputs as the first attempt.
+
+Polarization applies the SBP energy form directly to both the current wall
+lift and the projected field. The strong wall condition still fixes the
+trace. The stored perpendicular stiffness remains in use for diffusion.
+
 Local single-owner MMS runs checkpoint accepted states at targets and every
 600 seconds by default. In `[mms]`, `checkpoint_interval_seconds` changes that
 interval. `segment_steps` and `segment_wall_seconds` limit an invocation while
 `max_steps` remains the total limit. On exit status 3, repeat the same deck to
-resume. The segment controls are available for local single-owner runs.
+resume. Each checkpoint includes the last stage's two potentials so the
+next solve starts with the same guesses after a restart. The published
+nodal state still contains six fields. The segment controls are available
+for local single-owner runs.
 
 The parallel operator uses the absolute-flux action and its analytic derivative in
 `operators/parallel/absolute_flux.py`. Wall preparation evaluates the magnetic

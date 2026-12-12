@@ -1,7 +1,6 @@
 """Device-resident strong-wall parallel and perpendicular evaluation and nonautonomous SSPRK3."""
 from ..options import CONDUCTING_WALL, DEFAULT_AMPERE_PRECONDITIONER
 import jax
-from jax.experimental.sparse import BCSR, CSR
 import jax.numpy as jnp
 from jax.sharding import PartitionSpec as P
 
@@ -10,20 +9,9 @@ from ..operators.perp.sbp_boundary import SatBoundaryData
 from ..operators.perp.sbp_curvature import curvature_flux
 from ..operators.parallel.record_runtime import corrected_with_traces
 from ..operators.parallel.owner_runtime import coupled_action
-from ..operators.parallel.owner_sparse import LocalCSR, _expand
 from . import afc, endpoint, walls
 from .owner_load import perpendicular_partition_specs
 from .stepper import ssprk3_step
-
-
-def _sparse_local(matrix, arrays, value):
-    # Same owner sparse apply as operators.parallel.owner_sparse.csr_kernel, inside the PCG map.
-    data, index, ptr, order = (x[0] for x in (*arrays[:3], arrays[8]))
-    if isinstance(matrix, LocalCSR):
-        return CSR((data, index, ptr), shape=(matrix.rows, matrix.cols)) @ value
-    expanded = _expand(value,arrays[6],matrix.delta,matrix.mesh)[order]
-    shape = (matrix.rows, matrix.cols+len(matrix.delta)*matrix.width)
-    return BCSR((data,index,ptr),shape=shape,indices_sorted=True,unique_indices=True) @ expanded
 
 
 def _wall_trace(field, weights, nodes_per_ring):
@@ -43,6 +31,8 @@ def owner_actions(resolution, *, switches, face_record_chunk=None, optimistic_re
                   ampere_rtol=None, ampere_preconditioner=DEFAULT_AMPERE_PRECONDITIONER,
                   stage_status_only=False):
     """Compile raw/forced evaluation and stage projection on the shared owner mesh.
+
+    The forced action accepts the previous stage potentials (A, psi) as guesses.
 
     ``ampere_rtol`` replaces the perpendicular solve tolerance for the Ampère solve; ``ampere_preconditioner``
     is ``"shifted"`` (plane factors of the shifted operator) or ``"plane"`` (those of the Laplacian).
@@ -65,24 +55,24 @@ def owner_actions(resolution, *, switches, face_record_chunk=None, optimistic_re
     def unpack(ctx):
         return jax.tree.map(lambda a,s:a[0] if s else a,ctx,spec)
 
-    def ampere(ctx,U,source,beta):
+    def ampere(ctx,U,source,beta,guess):
         ctx = unpack(ctx)
         u = U.reshape(*shape,6)
         return sbp.ampere_owner(
             ctx.laplacian,ctx.shifted if ampere_preconditioner=="shifted" else ctx.factors,slabs,
             u[...,0],u[...,3],u[...,4],beta=beta,mu=mu,
             rtol=opts.phi_rtol if ampere_rtol is None else ampere_rtol,maxit=opts.phi_maxit,
+            initial=None if guess is None else guess.reshape(shape),
             c_kappa=opts.laplacian_c_kappa,source=None if source is None else source.reshape(shape))
 
-    def ampere_flat(ctx,U,source,beta):
-        A,j,ve,info = ampere(ctx,U,source,beta)
+    def ampere_flat(ctx,U,source,beta,guess):
+        A,j,ve,info = ampere(ctx,U,source,beta,guess)
         return A.ravel(),j.ravel(),ve.ravel(),info
 
-    ampere_map = jax.shard_map(ampere_flat,mesh=mesh,in_specs=(spec,sh,sh,P()),
+    ampere_map = jax.shard_map(ampere_flat,mesh=mesh,in_specs=(spec,sh,sh,P(),sh),
                               out_specs=(sh,sh,sh,P()),check_vma=False)
-    maps = plan.wall_ops
 
-    def p_stage(ctx,U,datum,gram,H,sigma,own,K,rho):
+    def p_stage(ctx,U,datum,gram,H,sigma,own,guess,rho):
         ctx = unpack(ctx)
         u = U.reshape(*shape,6)
         coeff = ctx.laplacian.t_out[-4:]
@@ -91,10 +81,14 @@ def owner_actions(resolution, *, switches, face_record_chunk=None, optimistic_re
         def project(x):
             return x - lift(_wall_trace(x, coeff, N))
         def positive(x):
-            return _sparse_local(maps.K,K,x.reshape(-1,1)).reshape(shape)
+            # The stored energy K has no wall penalty. Use its homogeneous
+            # conormal form for both the nonzero lift and the projected action.
+            return sbp.laplacian_owner(ctx.laplacian, x, slabs, kinds="neumann",
+                                       c_kappa=opts.laplacian_c_kappa, positive=True)
         psi,info = sbp.strong_psi_owner(u[...,5],H.reshape(shape),datum,
             None if sigma is None else sigma.reshape(shape),ctx.factors,slabs,
-            rho_star=rho,rtol=opts.phi_rtol,maxit=opts.phi_maxit,positive=positive,project=project,lift=lift)
+            rho_star=rho,rtol=opts.phi_rtol,maxit=opts.phi_maxit,positive=positive,project=project,lift=lift,
+            initial=None if guess is None else guess.reshape(shape))
         phi = psi-tau*u[...,0]*u[...,2]
         br = rho*sbp.sbp_bracket_owner(ctx.nodal,phi,u,SatBoundaryData((own.reshape(-1,N,6),)),
                                       1.,slabs,opts.bracket_c_kappa)
@@ -105,13 +99,14 @@ def owner_actions(resolution, *, switches, face_record_chunk=None, optimistic_re
     p_map = jax.shard_map(p_stage,mesh=mesh,in_specs=(spec,)+(sh,)*7+(P(),),
                          out_specs=(sh,sh,sh,sh,P()),check_vma=False)
 
-    def evaluate(U,plan,q_arrays,wall,node_active,hit_active):
+    def evaluate(U,plan,q_arrays,wall,node_active,hit_active,guesses):
         cl = wall.closure
         if cl is None or switches.wall!=cl.wall_law:
             raise ValueError('The owner operator needs the selected strong-wall closure')
+        a0, psi0 = guesses
         aux = {}
         if switches.em == 'on':
-            A,j,ve,info = ampere_map(plan.ctx,U,wall.ampere_source,plan.beta_hat)
+            A,j,ve,info = ampere_map(plan.ctx,U,wall.ampere_source,plan.beta_hat,a0)
             physical = U.at[:,4].set(ve)
             aux = dict(A=A,current=j,ampere=info)
         else:
@@ -120,7 +115,7 @@ def owner_actions(resolution, *, switches, face_record_chunk=None, optimistic_re
         pd = walls.perpendicular_wall_relations(physical,plan,cl,owner_grid=grid)
         own = w.Tc @ physical
         psi,br,curv,B,pol = p_map(plan.ctx,physical,pd['psi'],w.trace_gram,w.H,
-                wall.polarization_source,own,w.K.arrays,plan.params.rho_star)
+                wall.polarization_source,own,psi0,plan.params.rho_star)
         p = walls.perpendicular_wall_rows(physical,psi,plan,pd,br,curv,B)
         data,Bmap,BT,KN,KD,L,R,meta = q_arrays
         hp = w.H
@@ -168,12 +163,12 @@ def owner_actions(resolution, *, switches, face_record_chunk=None, optimistic_re
         return jnp.where(node_active[:,None],value,0), dict(
             aux, psi=psi, polarization=pol, records=status, invalid_records=status[0])
 
-    def forced(U,plan,q_arrays,stage,node_active,hit_active):
-        raw,aux = evaluate(U,plan,q_arrays,stage.wall,node_active,hit_active)
+    def forced(U,plan,q_arrays,stage,node_active,hit_active,guesses):
+        raw,aux = evaluate(U,plan,q_arrays,stage.wall,node_active,hit_active,guesses)
         if stage_status_only:
             # Select outputs inside the JIT so unused reporting reductions can be eliminated.
             aux = {key: aux[key] for key in
-                   ("invalid_records", "ampere", "polarization", "needs_root_recovery") if key in aux}
+                   ("A", "psi", "invalid_records", "ampere", "polarization", "needs_root_recovery") if key in aux}
         return walls.moving_rate(raw+stage.source,stage.rate,plan,stage.wall),aux
 
     raw_ex, force_ex = jax.jit(evaluate), jax.jit(forced)
@@ -182,10 +177,10 @@ def owner_actions(resolution, *, switches, face_record_chunk=None, optimistic_re
     active = (resolution.node_active,resolution.hit_active)
 
     def raw(U,wall):
-        return raw_ex(U,*args,wall,*active)
+        return raw_ex(U,*args,wall,*active,(None,None))
 
-    def force(U,stage):
-        return force_ex(U,*args,stage,*active)
+    def force(U,stage,guesses=(None,None)):
+        return force_ex(U,*args,stage,*active,guesses)
 
     def project(U,stage):
         return project_ex(U,plan,stage.wall)

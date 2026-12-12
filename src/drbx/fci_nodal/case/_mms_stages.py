@@ -163,15 +163,18 @@ def run(options, out, inputs, *, rank=None):
     rhs_stage = 0
 
     def rhs(u,m):
-        nonlocal first_rhs, rhs_stage
+        nonlocal first_rhs, rhs_stage, guesses
         rhs_stage += 1
         action = "compile and evaluate" if first_rhs else "evaluate"
         log(f"MMS step {steps + 1}, stage {rhs_stage}/3: {action} RHS", flush=True)
-        result, aux = jax.block_until_ready(force(u,m))
+        result, aux = jax.block_until_ready(force(u,m,guesses))
         if first_rhs:
             log("MMS first stage RHS ready", flush=True)
             first_rhs = False
-        return result, _solver_scalars(aux)
+        status = _solver_scalars(aux)
+        # Reuse only the successful evaluation, including any root retry.
+        guesses = (aux["A"], aux["psi"])
+        return result, status
 
     check = jax.jit(lambda u: jnp.all(jnp.isfinite(u)) & jnp.all(u[:,:3]>0))
     def observe(u):
@@ -202,15 +205,19 @@ def run(options, out, inputs, *, rank=None):
         t, cache_time, steps = 0., 0., 0
         m0 = stage(cache_time)
         u = m0.exact
+        # Use the same compiled stage for the first step and all later steps.
+        guesses = (jnp.zeros_like(u[:, 0]),) * 2
     else:
         saved, progress = restored
         if json.dumps(progress["bounds"], sort_keys=True) != json.dumps(bounds, sort_keys=True):
             raise ValueError("MMS checkpoint time step or positivity bound differs")
         t, cache_time, steps = (progress[key] for key in ("time", "cache_time", "steps"))
         m0 = stage(cache_time)
-        if saved.shape != m0.exact.shape or saved.dtype != m0.exact.dtype:
+        if saved.shape != (len(m0.exact), m0.exact.shape[1] + 2) or saved.dtype != m0.exact.dtype:
             raise ValueError("MMS checkpoint state shape or precision differs")
-        u = jax.device_put(saved, m0.exact.sharding)
+        restored_rows = jax.device_put(saved, m0.exact.sharding)
+        u = restored_rows[:, :-2]
+        guesses = (restored_rows[:, -2], restored_rows[:, -1])
         stats["stages"] = progress["stages"]
         report.update(targets=progress["targets"], seconds=progress["seconds"])
     start_step = steps
@@ -247,7 +254,8 @@ def run(options, out, inputs, *, rank=None):
             finished = t >= targets[-1]-2e-15 or steps == max_steps
             pause = not finished and (steps-start_step >= segment_steps or now-started+1.5*longest > wall_budget)
             if reached or now >= next_checkpoint or pause or finished:
-                checkpoint.save(u, dict(time=t, cache_time=cache_time, steps=steps, bounds=bounds,
+                rows = jnp.column_stack((u, *guesses))
+                checkpoint.save(rows, dict(time=t, cache_time=cache_time, steps=steps, bounds=bounds,
                                         stages=stats["stages"], targets=report["targets"], seconds=report["seconds"]))
                 next_checkpoint = perf_counter()+interval
             if pause:
