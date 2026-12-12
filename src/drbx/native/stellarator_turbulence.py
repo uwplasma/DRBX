@@ -567,6 +567,9 @@ def run_stellarator_turbulence(geometry: FciGeometry3D, *, steps: int, dt: float
         place = toroidal_placement(geometry.shape, devices)
         state, phi_guess = place(state), place(phi_guess)
         say(f"[turbulence] toroidal axis split over {len(devices)} devices ({devices[0].platform})")
+    elif shard_toroidal == "auto" and jax.local_device_count() > 1:
+        say(f"[turbulence] toroidal axis on one device: {int(np.prod(geometry.shape))} cells, auto splits from "
+            f"{SHARD_MIN_CELLS} when the {geometry.shape[2]} planes divide among {jax.local_device_count()} devices")
     density_frames, omega_frames, times, content, flux = [], [], [], [], []
 
     def step(current, guess, step_dt):

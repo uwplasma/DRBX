@@ -99,3 +99,41 @@ def test_planes_that_do_not_divide_are_refused(monkeypatch):
         st.toroidal_devices((6, 8, 3), True)
     with pytest.raises(ValueError, match="shard_toroidal must be"):
         st.toroidal_devices((6, 8, 4), "yes")
+
+
+@pytest.mark.parametrize("value, expected", [("true", True), ("false", False), ('"auto"', "auto")])
+def test_deck_accepts_each_switch_value(tmp_path, value, expected):
+    from drbx.deck import load_deck
+
+    deck = tmp_path / "turbulence.toml"
+    deck.write_text('[model]\nbackend = "stellarator_turbulence"\n[rotating_ellipse]\nshape = [6, 8, 4]\n'
+                    f"[run]\nsteps = 1\ndt = 1e-3\nshard_toroidal = {value}\n")
+    assert load_deck(deck)[1]["run"].shard_toroidal == expected
+
+
+# Through the command line with a test-only threshold of 6*8*4 = 192 cells.
+CLI = r"""
+import sys
+from drbx.cli import main
+from drbx.native import stellarator_turbulence as st
+
+st.SHARD_MIN_CELLS = 192
+sys.exit(main(["run", sys.argv[1], "--output-dir", sys.argv[2]]))
+"""
+
+
+@pytest.mark.parametrize("planes, splits", [(4, True), (2, False)])
+def test_auto_from_a_deck_splits_at_the_threshold_and_not_below(tmp_path, planes, splits):
+    deck = tmp_path / "auto.toml"
+    deck.write_text('[model]\nbackend = "stellarator_turbulence"\n'
+                    f'[rotating_ellipse]\nshape = [6, 8, {planes}]\nlimiter_radius = 0.6\n'
+                    '[run]\nsteps = 1\ndt = 2e-3\nseed = 1\nshard_toroidal = "auto"\n')
+    env = dict(os.environ)
+    env["XLA_FLAGS"] = f"{env.get('XLA_FLAGS', '')} --xla_force_host_platform_device_count=2".strip()
+    env.pop("DRBX_HOST_DEVICE_COUNT", None)
+    env["PYTHONPATH"] = os.pathsep.join([str(ROOT / "src"), env.get("PYTHONPATH", "")])
+    done = subprocess.run([sys.executable, "-c", CLI, str(deck), str(tmp_path / "out")], capture_output=True,
+                          text=True, env=env, timeout=600, check=False)
+    assert done.returncode == 0, done.stderr[-4000:]
+    assert ("toroidal axis split over 2 devices" in done.stdout) == splits
+    assert ("toroidal axis on one device: 96 cells, auto splits from 192" in done.stdout) == (not splits)

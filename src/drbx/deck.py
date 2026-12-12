@@ -43,7 +43,14 @@ def _coerce(hint: Any, value: object, label: str, base_dir: Path) -> object:
     origin = typing.get_origin(hint)
     if origin in (typing.Union, types.UnionType):
         options = [a for a in typing.get_args(hint) if a is not type(None)]
-        return _coerce(Path if Path in options else options[0], value, label, base_dir)
+        if Path in options:
+            return _coerce(Path, value, label, base_dir)
+        for kind in options[:-1]:  # the first type the value fits, e.g. bool | str
+            try:
+                return _coerce(kind, value, label, base_dir)
+            except ValueError:
+                pass
+        return _coerce(options[-1], value, label, base_dir)
     if dataclasses.is_dataclass(hint):
         if not isinstance(value, dict):
             raise ValueError(f"{label} must be a table")
