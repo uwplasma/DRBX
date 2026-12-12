@@ -76,3 +76,28 @@ def test_scalar_limiter_uses_the_stiffness_of_each_field():
     np.testing.assert_allclose(mass @ rhs, 0., atol=2e-6)
     assert np.asarray(state+dt*rhs).min() >= 0
     assert stats['alpha_min'].shape == (3,)
+
+
+def test_grouped_extrema_preserve_neighbours_and_derivatives_at_ties():
+    import jax
+    import jax.numpy as jnp
+    from drbx.fci_nodal.drb.limiter_extrema import csr_extrema, interval_extrema, interval_indices
+
+    # Odd field width, a gap, an empty row, and several equal minima and maxima.
+    ptr = np.array([0, 7, 7, 11], dtype=np.int32)
+    columns = np.array([0, 1, 2, 3, 4, 5, 6, 0, 1, 3, 6], dtype=np.int32)
+    rows = np.repeat(np.arange(3), np.diff(ptr))
+    compact, slots, levels = interval_indices(ptr, columns, 7)
+    owner = jnp.array([[2.], [1.], [3.]])
+    neighbours = jnp.array([[1.], [1.], [3.], [2.], [3.], [1.], [1.]])
+    ref = lambda u,v: csr_extrema(u,v,rows,columns)
+    actual = lambda u,v: interval_extrema(u,v,compact,slots,ptr,columns,levels)
+    args = (owner, neighbours)
+    directions = (owner + 1, jnp.arange(7.)[:,None])
+    for a,b in zip(jax.tree.leaves(jax.jvp(actual,args,directions)),
+                   jax.tree.leaves(jax.jvp(ref,args,directions)),strict=True):
+        np.testing.assert_array_equal(a,b)
+    _, pullback = jax.vjp(actual,*args)
+    _, reference_pullback = jax.vjp(ref,*args)
+    for a,b in zip(pullback((owner,owner+1)),reference_pullback((owner,owner+1)),strict=True):
+        np.testing.assert_array_equal(a,b)
