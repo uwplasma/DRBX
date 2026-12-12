@@ -30,8 +30,20 @@ if sys.argv[1] == "drop":
     fci_operators._plane_block_fits = lambda *a, **k: (False, "forced off in the test")
 states, advance = [], st.advance_checked
 
+placements = []
+
+
+def where(state):
+    # For each field: the devices it lives on and which toroidal planes each holds.
+    return {name: sorted((d.id, *i[2].indices(value.shape[2])[:2])
+                  for d, i in value.sharding.devices_indices_map(value.shape).items())
+            for name, value in state.field_items()}
+
+
 def keep_states(*args, **kwargs):
+    placements.append(("in", where(args[1])))
     out = advance(*args, **kwargs)
+    placements.append(("out", where(out[0])))
     states.append({name: np.asarray(value, dtype=np.float64) for name, value in out[0].field_items()})
     return out
 
@@ -49,6 +61,7 @@ print(json.dumps({
     "outputs": max(float(np.max(np.abs(getattr(runs[False], f) - getattr(runs[True], f)))
                          / max(np.max(np.abs(getattr(runs[False], f))), 1e-300)) for f in fields),
     "split": sum("split over 2 devices" in line for line in said),
+    "placements": placements[len(placements) // 2:],  # the split run's inputs and step outputs
     "steps": half,
 }))
 """
@@ -72,6 +85,11 @@ def test_split_step_matches_the_single_device_step(preconditioner):
     result = _two_device_run(preconditioner)
     assert result["split"] == 1 and result["steps"] == 3
     assert result["dropped"] == (preconditioner == "drop")
+    # The real state going into each step and coming out of it lives on both devices, two planes each.
+    assert len(result["placements"]) == 6
+    for _which, fields in result["placements"]:
+        for slabs in fields.values():
+            assert slabs == [[0, 0, 2], [1, 2, 4]], fields
     assert result["state"] <= 1e-14 and result["outputs"] <= 1e-14, result
 
 
