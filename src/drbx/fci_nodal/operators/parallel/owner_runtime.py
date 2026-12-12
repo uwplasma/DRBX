@@ -30,9 +30,14 @@ def status_kernel(mesh):
 
 @jax.jit
 def face_inputs(L,R,meta,U,bu):
- f=.5*(L@U+R@U);f=jnp.where(meta['valid'][:,None],f,jnp.array([1.,1.,1.,0.,0.,0.]))
- j=(meta['ell']**2/8)[:,None]*(R@bu-L@bu)
- return f,j
+    # Both sets of nodal fields use the same left and right face stencils.
+    fields = jnp.concatenate((U, bu), axis=1)
+    left, right = L @ fields, R @ fields
+    width = U.shape[1]
+    state = .5 * (left[:, :width] + right[:, :width])
+    state = jnp.where(meta['valid'][:, None], state, jnp.array([1., 1., 1., 0., 0., 0.]))
+    jump = (meta['ell']**2 / 8)[:, None] * (right[:, width:] - left[:, width:])
+    return state, jump
 
 
 @jax.jit
@@ -108,8 +113,10 @@ def coupled_records(mesh,params,rhs_chunk,*,robust=True):
 @lru_cache(None)
 def coupled_action(mesh,params,rhs_chunk,*,robust=True):
     """Interior face dissipation for the endpoint material operator."""
-    def apply(p,B,BT,L,R,meta,U,mass_ratio):
-        f,j = face_inputs(L,R,meta,U,rr.bw_action(p,B,U))
+    def apply(p,B,BT,L,R,meta,U,mass_ratio,*,corrected=None):
+        if corrected is None:
+            corrected = rr.bw_action(p, B, U)
+        f,j = face_inputs(L,R,meta,U,corrected)
         records = coupled_records(mesh,params,rhs_chunk,robust=robust)(f,j,meta['ids'])
         acc = deposit(L,R,meta,records[0])
         jump = -rr.bw_transpose(p,BT,acc)/p['H'][:,None]

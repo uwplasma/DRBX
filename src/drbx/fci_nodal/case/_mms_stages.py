@@ -17,7 +17,7 @@ def _local(value):
 def _solver_scalars(aux):
     import numpy as np
 
-    if int(_local(aux["records"][0])):
+    if int(_local(aux["invalid_records"])):
         raise ArithmeticError("Invalid coupled owner Q record")
     result = {name: {key: np.asarray(_local(value)).item() for key,value in aux[name].items()}
               for name in ("ampere", "polarization")}
@@ -93,7 +93,7 @@ def run(options, out, inputs, *, rank=None):
     runtime = options["runtime"]
     log = print if rank is None or rank["owner"] == 0 else lambda *args, **kwargs: None
     preconditioner = options.get("ampere_preconditioner", DEFAULT_AMPERE_PRECONDITIONER)
-    solve = dict(ampere_rtol=options.get("ampere_rtol"), ampere_preconditioner=preconditioner)
+    solve = dict(stage_status_only=True, ampere_rtol=options.get("ampere_rtol"), ampere_preconditioner=preconditioner)
     with CaseReader(inputs["case"]) as reader:
         expected_id = rank["case_id"] if rank is not None else inputs.get("case_id")
         if expected_id is not None and expected_id != reader.case_id:

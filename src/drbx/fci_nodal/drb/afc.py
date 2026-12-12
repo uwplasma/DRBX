@@ -5,6 +5,9 @@ import jax
 import jax.numpy as jnp
 
 
+from .limiter_extrema import csr_extrema, interval_extrema
+
+
 @dataclass(frozen=True)
 class OwnerLimiterGraph:
     K:object
@@ -17,9 +20,12 @@ class OwnerLimiterGraph:
     edge_valid:object
     j_nodes:object
     j_edges:object
+    interval_slots:object=None
+    interval_levels:int=0
 
 
-jax.tree_util.register_dataclass(OwnerLimiterGraph,data_fields=list(OwnerLimiterGraph.__dataclass_fields__),meta_fields=[])
+jax.tree_util.register_dataclass(OwnerLimiterGraph,data_fields=[k for k in OwnerLimiterGraph.__dataclass_fields__ if k != 'interval_levels'],
+                                 meta_fields=['interval_levels'])
 
 
 def build_owner_limiter_graph(mesh,nodes,K_rows,edges,diagonal):
@@ -67,7 +73,7 @@ def build_owner_limiter_graph(mesh,nodes,K_rows,edges,diagonal):
                       owner_array(mesh,valid,packed=True),tasks,reverse)
 
 
-def owner_action(graph,u,chi,mass):
+def owner_action(graph,u,chi,mass,*,stiffness=None):
     """Same limiter budgets, with i and j scatter phases in canonical edge order."""
     from ..operators.parallel.owner_routes import take_requests
     from ..operators.parallel.owner_sparse import _expand
@@ -77,27 +83,31 @@ def owner_action(graph,u,chi,mass):
     if scalar:
         u=u[:,None]
     chi=jnp.asarray(chi).reshape(1,-1)
-    high=-(graph.K@u)*chi
+    if stiffness is None:
+        stiffness = graph.K @ u
+    high = -stiffness * chi
 
-    def flux(row,col,send,perm,i,v,u,uj,chi):
+    def flux(row,col,send,perm,i,v,u,uj,chi,slots,ptr):
         idx=_expand(u,send,graph.K.delta,mesh)[perm[0]]
-        mn=u.at[row[0]].min(idx[col[0]],mode='drop')
-        mx=u.at[row[0]].max(idx[col[0]],mode='drop')
+        if graph.interval_levels:
+            mn, mx = interval_extrema(u, idx, row[0], slots[0], ptr[0], col[0], graph.interval_levels)
+        else:
+            mn, mx = csr_extrema(u, idx, row[0], col[0])
         f=v[0,:,None]*chi*(u[i[0]]-uj)
         return mn,mx,f
     def mapped(fn,inputs,output):
         return jax.shard_map(fn,mesh=mesh,in_specs=inputs,out_specs=output,check_vma=False)
     spec=P('records')
-    mn,mx,f=mapped(flux,(spec,)*8+(P(),),(spec,)*3)(
+    mn,mx,f=mapped(flux,(spec,)*8+(P(),spec if graph.interval_levels else None,spec),(spec,)*3)(
         graph.row,graph.K.arrays[1],graph.K.arrays[6],graph.K.arrays[8],
-        graph.i,graph.v,u,take_requests(mesh,graph.j_nodes,u),chi)
+        graph.i,graph.v,u,take_requests(mesh,graph.j_nodes,u),chi,graph.interval_slots,graph.K.arrays[2])
     fj=take_requests(mesh,graph.j_edges,f)
 
     def budgets(i,j,u,high,diag,mn,mx,f,fj,chi):
         i,j=i[0],j[0]
-        low=high.at[i].add(-f,mode='drop').at[j].add(fj,mode='drop')
         plus=jnp.zeros_like(u).at[i].add(jnp.maximum(f,0.),mode='drop').at[j].add(jnp.maximum(-fj,0.),mode='drop')
         minus=jnp.zeros_like(u).at[i].add(jnp.minimum(f,0.),mode='drop').at[j].add(jnp.minimum(-fj,0.),mode='drop')
+        low = high - (plus + minus)
         qp=chi*diag[:,None]*(mx-u)-low;qm=chi*diag[:,None]*(mn-u)-low
         rp=jnp.where(plus>0,jnp.clip(qp/jnp.where(plus>0,plus,1.),0.,1.),1.)
         rm=jnp.where(minus<0,jnp.clip(qm/jnp.where(minus<0,minus,1.),0.,1.),1.)
@@ -138,10 +148,10 @@ def owner_positivity_bound(graph,mass,chi):
     return dict(low_diagonal_over_Hp_max=rate,bounds_n_Te_Ti=bounds,minimum=jnp.min(bounds))
 
 
-def scalar_diffusion(graph, electron_graph, state, chi, mass):
+def scalar_diffusion(graph, electron_graph, state, chi, mass, *, common_stiffness=None):
     """Apply limited density, electron heat and ion heat diffusion in field order."""
     ni = jnp.array([0, 2])
-    other, _, common = owner_action(graph, state[:, ni], chi[ni], mass)
+    other, _, common = owner_action(graph, state[:, ni], chi[ni], mass, stiffness=common_stiffness)
     heat, _, electron = owner_action(electron_graph, state[:, 1:2], chi[1:2], mass)
 
     def ordered(key):
