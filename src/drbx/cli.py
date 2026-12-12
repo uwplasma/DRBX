@@ -192,7 +192,7 @@ def _backend_deck_command(args: argparse.Namespace, *, inspect_only: bool) -> in
               file=sys.stderr)
         raise
     paths = [Path(p).resolve() for p in (result or {}).get("paths", [])]
-    written = f"; wrote {len(paths)} files:" if paths else "; this backend lists the files it wrote above"
+    written = f"; wrote {len(paths)} files:" if paths else "; no files written"
     print(f"[drbx] finished in {time.perf_counter() - start:.1f} s{written}")
     for path in paths:
         print(f"[drbx]   {path}")
