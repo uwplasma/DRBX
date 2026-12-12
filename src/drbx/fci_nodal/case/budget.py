@@ -24,7 +24,9 @@ def _cgroup_headroom():
             if not path.is_relative_to(base):
                 break
             try:
-                yield max(0, int((path / limit).read_text()) - int((path / usage).read_text()))
+                # Slurm's task_<n> level caps one task; the levels above it are shared.
+                yield (max(0, int((path / limit).read_text()) - int((path / usage).read_text())),
+                       path.name.startswith("task_"))
             except (OSError, ValueError):
                 continue
 
@@ -59,12 +61,18 @@ def available_budget(requested=None, *, tasks=None):
     if requested is not None and (type(requested) is not int or requested <= 0):
         raise ValueError("memory_budget_bytes must be a positive integer")
     tasks = local_tasks() if tasks is None else tasks
-    limits = [psutil.virtual_memory().available, *_cgroup_headroom()]
-    mib = int(os.environ.get("SLURM_MEM_PER_NODE", 0)) or (
-        int(os.environ.get("SLURM_MEM_PER_CPU", 0)) * int(os.environ.get("SLURM_CPUS_ON_NODE", 1)))
-    if mib:
-        limits.append(max(0, (mib << 20) - psutil.Process().memory_info().rss))
-    limit = min(limits) // tasks
+    shared, own = [psutil.virtual_memory().available], []
+    for headroom, per_task in _cgroup_headroom():
+        (own if per_task else shared).append(headroom)
+    env, rss = os.environ, psutil.Process().memory_info().rss
+    per_cpu = int(env.get("SLURM_MEM_PER_CPU", 0)) << 20
+    if node := int(env.get("SLURM_MEM_PER_NODE", 0)) << 20:
+        shared.append(max(0, node - rss))
+    elif per_cpu and env.get("SLURM_CPUS_PER_TASK", "").isdecimal():
+        own.append(max(0, per_cpu * int(env["SLURM_CPUS_PER_TASK"]) - rss))
+    elif per_cpu:
+        shared.append(max(0, per_cpu * int(env.get("SLURM_CPUS_ON_NODE", 1)) - rss))
+    limit = min([min(shared) // tasks, *own])
     if (free := _solvax_free(tasks)) is not None:
         limit = min(limit, free)
     if requested is not None and requested > limit:
