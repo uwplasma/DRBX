@@ -123,6 +123,11 @@ or the environment before JAX is imported:
 | `DRBX_CACHE_DIR`, `DRBX_DISABLE_COMPILATION_CACHE` | user cache dir / off | Moves the persistent compilation cache to shared scratch (or disables it) |
 | `XLA_PYTHON_CLIENT_PREALLOCATE=false` | JAX preallocates | Lets several processes share a GPU |
 
+With Slurm, check each task's `CUDA_VISIBLE_DEVICES` before a distributed run.
+A task that sees only its assigned GPUs uses their local indices. With a shared
+list, DRBX assigns consecutive groups by local rank. Cluster binding policies
+vary. Joining tasks alone does not split one simulation across GPUs.
+
 ## Current Fast Native Lanes
 
 The strongest current native paths are the compact JAX-native field updates that
