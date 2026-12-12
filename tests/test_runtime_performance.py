@@ -104,9 +104,11 @@ def test_initialize_distributed_runtime_is_opt_in_for_a_parallel_step(
     import jax
     from drbx.runtime import initialize_distributed_runtime
 
-    calls: list[int] = []
-    monkeypatch.setattr(jax.distributed, "initialize", lambda: calls.append(1))
-    for name in ("DRBX_DISTRIBUTED", "SLURM_STEP_NUM_TASKS", "OMPI_COMM_WORLD_SIZE"):
+    calls: list[object] = []
+    monkeypatch.setattr(jax.distributed, "initialize",
+                        lambda local_device_ids, cluster_detection_method: calls.append(local_device_ids))
+    for name in ("DRBX_DISTRIBUTED", "SLURM_STEP_NUM_TASKS", "OMPI_COMM_WORLD_SIZE", "CUDA_VISIBLE_DEVICES",
+                 "SLURM_LOCALID", "OMPI_COMM_WORLD_LOCAL_RANK"):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("SLURM_NTASKS", "8")  # an allocation, not a step
     assert initialize_distributed_runtime() == (0, 1)
@@ -118,4 +120,78 @@ def test_initialize_distributed_runtime_is_opt_in_for_a_parallel_step(
     assert calls == []
     monkeypatch.setenv("SLURM_STEP_NUM_TASKS", "8")
     assert initialize_distributed_runtime() == (0, 1)
-    assert calls == [1]
+    assert calls == [None]
+
+
+def _start(monkeypatch: pytest.MonkeyPatch, env: dict[str, str]) -> list[tuple[object, object]]:
+    """Run ``initialize_distributed_runtime`` under ``env`` with a CUDA backend; return its initialize calls."""
+
+    import jax
+    from drbx.runtime import initialize_distributed_runtime
+
+    calls: list[tuple[object, object]] = []
+    monkeypatch.setattr(jax.distributed, "initialize",
+                        lambda local_device_ids, cluster_detection_method: calls.append(
+                            (local_device_ids, cluster_detection_method)))
+    monkeypatch.setattr("drbx.runtime.performance._cuda_requested", lambda jax_module: True)
+    for name in ("SLURM_STEP_NUM_TASKS", "SLURM_LOCALID", "SLURM_GPUS_PER_TASK", "SLURM_TRES_PER_TASK",
+                 "OMPI_COMM_WORLD_SIZE", "OMPI_COMM_WORLD_LOCAL_RANK", "CUDA_VISIBLE_DEVICES", "JAX_LOCAL_DEVICE_IDS"):
+        monkeypatch.delenv(name, raising=False)
+    for name, value in {"DRBX_DISTRIBUTED": "1", **env}.items():
+        monkeypatch.setenv(name, value)
+    initialize_distributed_runtime()
+    return calls
+
+
+SHARED = {"CUDA_VISIBLE_DEVICES": "0,1,2,3"}  # srun --gpus-per-node 4: every task sees all four
+
+
+def test_distributed_tasks_get_disjoint_gpus(monkeypatch: pytest.MonkeyPatch) -> None:
+    slurm = {**SHARED, "SLURM_STEP_NUM_TASKS": "4"}
+    assert [_start(monkeypatch, {**slurm, "SLURM_LOCALID": str(i)}) for i in range(4)] == [
+        [([i], "slurm")] for i in range(4)]
+    # Two tasks sharing four GPUs with two GPUs per task take disjoint pairs.
+    pairs = {**SHARED, "SLURM_STEP_NUM_TASKS": "2", "SLURM_GPUS_PER_TASK": "2"}
+    assert _start(monkeypatch, {**pairs, "SLURM_LOCALID": "0"}) == [([0, 1], "slurm")]
+    assert _start(monkeypatch, {**pairs, "SLURM_LOCALID": "1"}) == [([2, 3], "slurm")]
+    # Newer Slurm reports the request only in SLURM_TRES_PER_TASK, possibly with a GPU type.
+    for tres in ("cpu:4,gres/gpu:2", "cpu=4,gres/gpu=2", "gres/gpu:a100:2,cpu:8"):
+        tres_pairs = {**SHARED, "SLURM_STEP_NUM_TASKS": "2", "SLURM_TRES_PER_TASK": tres}
+        assert _start(monkeypatch, {**tres_pairs, "SLURM_LOCALID": "1"}) == [([2, 3], "slurm")]
+        assert _start(monkeypatch, {**tres_pairs, "SLURM_LOCALID": "0", "CUDA_VISIBLE_DEVICES": "6,7"}) == [
+            ([0, 1], "slurm")]
+    # The step's TRES request wins over an inherited SLURM_GPUS_PER_TASK; several GPU types add up.
+    for tres, inherited in (("cpu:4,gres/gpu:2", "1"), ("gres/gpu:a100:1,gres/gpu:a40:1", ""),
+                            ("gres/gpu:a100:1,gres/gpu:a40:1", "1")):
+        env = {**SHARED, "SLURM_STEP_NUM_TASKS": "2", "SLURM_TRES_PER_TASK": tres, "SLURM_LOCALID": "1"}
+        if inherited:
+            env["SLURM_GPUS_PER_TASK"] = inherited
+        assert _start(monkeypatch, env) == [([2, 3], "slurm")]
+    # srun --gpus-per-task: each task sees only its own GPUs, numbered from 0, and takes them all.
+    own = {"SLURM_STEP_NUM_TASKS": "4", "SLURM_LOCALID": "2"}
+    assert _start(monkeypatch, {**own, "CUDA_VISIBLE_DEVICES": "2", "SLURM_GPUS_PER_TASK": "1"}) == [([0], "slurm")]
+    own_pair = {**own, "CUDA_VISIBLE_DEVICES": "4,5", "SLURM_GPUS_PER_TASK": "2"}
+    assert _start(monkeypatch, own_pair) == [([0, 1], "slurm")]
+    assert _start(monkeypatch, {**slurm, "SLURM_LOCALID": "1", "CUDA_VISIBLE_DEVICES": "GPU-a1,GPU-b2"}) == [
+        ([1], "slurm")]
+    for env in ({**slurm, "SLURM_LOCALID": "0", "CUDA_VISIBLE_DEVICES": "NoDevFiles"},
+                {**slurm, "SLURM_LOCALID": "0", "JAX_LOCAL_DEVICE_IDS": "2"}):
+        assert _start(monkeypatch, env) == [(None, "slurm")]
+
+
+def test_distributed_task_without_gpus_fails_at_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    with pytest.raises(RuntimeError, match="task 4 of this node has no GPU of its own"):
+        _start(monkeypatch, {**SHARED, "SLURM_STEP_NUM_TASKS": "5", "SLURM_LOCALID": "4"})
+    with pytest.raises(RuntimeError, match="task 2 of this node has no GPU of its own.*each task takes 2"):
+        _start(monkeypatch, {**SHARED, "SLURM_STEP_NUM_TASKS": "3", "SLURM_GPUS_PER_TASK": "2", "SLURM_LOCALID": "2"})
+    from drbx.runtime.performance import _local_gpu_ids
+
+    assert _local_gpu_ids({**SHARED}, "5", "slurm", cuda=False) is None  # CPU-only run on a GPU node
+
+
+def test_mpirun_inside_a_batch_step_uses_open_mpi_throughout(monkeypatch: pytest.MonkeyPatch) -> None:
+    # The batch step is one Slurm task; mpirun started two ranks. Count, rank and detection all come from Open MPI.
+    batch = {**SHARED, "SLURM_STEP_NUM_TASKS": "1", "SLURM_LOCALID": "0", "SLURM_GPUS_PER_TASK": "4"}
+    ompi = {"OMPI_COMM_WORLD_SIZE": "2", "OMPI_COMM_WORLD_LOCAL_RANK": "1"}
+    assert _start(monkeypatch, {**batch, **ompi}) == [([1], "ompi")]
+    assert _start(monkeypatch, batch) == []  # one Slurm task, nothing to join
