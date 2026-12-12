@@ -8,7 +8,7 @@ import numpy as np
 from scipy import sparse
 
 from .owner_routes import owner_array
-from .owner_sparse import HaloCSR
+from .owner_sparse import HaloCSR, LocalCSR
 
 
 def path(owner, name):
@@ -214,6 +214,18 @@ def expand_face_stencils(stencils, codes, data, ncols):
     return sparse.csr_matrix((data, indices, ptr), shape=(len(codes),ncols))
 
 
+def stiffness_difference(matrix, common, device):
+    """Restrict the extra multiplication to changed entries, with no numerical pruning."""
+    from jax.experimental.sparse import BCSR
+
+    difference = matrix - common
+    difference.sum_duplicates()
+    difference.eliminate_zeros()
+    difference.sort_indices()
+    arrays = jax.device_put((difference.data, difference.indices, difference.indptr), device)
+    return BCSR(arrays, shape=difference.shape, indices_sorted=True, unique_indices=True)
+
+
 def transpose_rows(matrix, capacity):
     trans = matrix.T.tocsr()
     trans.sort_indices()
@@ -262,7 +274,13 @@ def load_matrix(reader, mesh, name, source, target, *, matrices=None, transpose=
         pieces[owner] = (padded(A.data,nnz), padded(idx,nnz), ptr, *transpose_arrays, send, valid, order, inverse)
     def place(rows, rows_cap, cols_cap):
         arrays = tuple(owner_array(mesh, {p:x[i] for p,x in rows.items()}, packed=True) for i in range(10))
-        return HaloCSR(arrays,mesh,rows_cap,cols_cap,delta,width)
+        cls = HaloCSR
+        if mesh.size == 1 and mesh.devices.flat[0].platform == "gpu" and not delta:
+            data, _, ptr, trans, _, tptr, _, _, order, _ = rows[0]
+            if (ptr[-1] == len(data) and (len(tptr) == 1 or tptr[-1] == len(trans))
+                    and np.array_equal(order, np.arange(cols_cap))):
+                cls = LocalCSR
+        return cls(arrays,mesh,rows_cap,cols_cap,delta,width)
     result = place(pieces,target.cap,source.cap)
     return (result,place(back,source.cap,target.cap)) if local_transpose else result
 

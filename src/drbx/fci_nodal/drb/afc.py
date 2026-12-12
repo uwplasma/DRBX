@@ -73,6 +73,84 @@ def build_owner_limiter_graph(mesh,nodes,K_rows,edges,diagonal):
                       owner_array(mesh,valid,packed=True),tasks,reverse)
 
 
+def _ratios(u, high, diagonal, mn, mx, plus, minus):
+    low = high - (plus + minus)
+
+    def ratio(bound, budget, active):
+        allowed = diagonal * (bound - u) - low
+        return jnp.where(active, jnp.clip(allowed / jnp.where(active, budget, 1.), 0., 1.), 1.)
+
+    return ratio(mx, plus, plus > 0), ratio(mn, minus, minus < 0)
+
+
+def _alpha(f, pi, mi, pj, mj):
+    return jnp.where(f > 0, jnp.minimum(pi, mj), jnp.where(f < 0, jnp.minimum(mi, pj), 1.))
+
+
+def pack_shared_edges(common, heat, nodes, device):
+    """Split sorted local edges into exact matches and two sets of exceptions."""
+    def keys(edges):
+        i, j, _ = edges
+        return i.astype(np.int64) * nodes + j
+
+    x, y = keys(common), keys(heat)
+    if not len(x) or not len(y) or np.any(x[1:] <= x[:-1]) or np.any(y[1:] <= y[:-1]):
+        return None
+    pos = np.minimum(np.searchsorted(x, y), len(x) - 1)
+    same = (x[pos] == y) & (common[2][pos] == heat[2])
+    # Avoid a masked three-field pass when exceptions outnumber shared edges.
+    if len(x) + len(y) > 3 * same.sum():
+        return None
+    rest = np.ones(len(x), dtype=bool)
+    rest[pos[same]] = False
+
+    def select(edges, mask):
+        return tuple(jax.device_put(a[mask], device) for a in edges)
+
+    return select(heat, same), select(common, rest), select(heat, ~same)
+
+
+def _shared_diffusion(graph, heat, edges, u, chi, mass, stiffness):
+    """Single-owner traversal with independent field bounds and conservative returns."""
+    def bounds(g, x):
+        col, ptr = g.K.arrays[1][0], g.K.arrays[2][0]
+        if g.interval_levels:
+            return interval_extrema(x, x, g.row[0], g.interval_slots[0], ptr, col, g.interval_levels)
+        return csr_extrema(x, x, g.row[0], col)
+
+    mn, mx = (jnp.column_stack((a[:, 0], b[:, 0], a[:, 1]))
+              for a, b in zip(bounds(graph, u[:, [0, 2]]), bounds(heat, u[:, 1:2])))
+    diagonal = jnp.column_stack((graph.diag, heat.diag, graph.diag))
+    masks = (1., jnp.array([1., 0., 1.]), jnp.array([0., 1., 0.]))
+    fluxes = [v[:, None] * chi * mask * (u[i] - u[j]) for (i, j, v), mask in zip(edges, masks)]
+
+    def signed(f):
+        return jnp.concatenate((jnp.maximum(f, 0.), jnp.minimum(f, 0.)), axis=1)
+
+    def scatter(i, j, left, right):
+        result = jnp.zeros((len(u), left.shape[1]), dtype=left.dtype)
+        return result.at[i].add(left, indices_are_sorted=True).at[j].add(right)
+
+    sums = sum(scatter(i, j, signed(f), signed(-f)) for (i, j, _), f in zip(edges, fluxes))
+    high = -stiffness * chi
+    rp, rm = _ratios(u, high, diagonal * chi, mn, mx, *jnp.split(sums, 2, axis=1))
+    correction = jnp.zeros_like(u)
+    count = 0
+    least = jnp.ones(3, u.dtype)
+    for (i, j, _), f in zip(edges, fluxes):
+        alpha = _alpha(f, rp[i], rm[i], rp[j], rm[j])
+        rejected = (1 - alpha) * f
+        correction += scatter(i, j, -rejected, rejected)
+        alpha = jax.lax.stop_gradient(alpha)
+        count += jnp.sum(alpha < 1., axis=0)
+        least = jnp.minimum(least, jnp.min(alpha, axis=0, initial=1.))
+    common_count, heat_count = graph.i.shape[1], heat.i.shape[1]
+    total = jnp.array([common_count, heat_count, common_count])
+    return (high + correction) / mass[:, None], dict(
+        fraction_limited=count / total, alpha_min=least,
+        wrong_sign_pairs=total[0], electron_wrong_sign_pairs=total[1])
+
+
 def owner_action(graph,u,chi,mass,*,stiffness=None):
     """Same limiter budgets, with i and j scatter phases in canonical edge order."""
     from ..operators.parallel.owner_routes import take_requests
@@ -107,17 +185,13 @@ def owner_action(graph,u,chi,mass,*,stiffness=None):
         i,j=i[0],j[0]
         plus=jnp.zeros_like(u).at[i].add(jnp.maximum(f,0.),mode='drop').at[j].add(jnp.maximum(-fj,0.),mode='drop')
         minus=jnp.zeros_like(u).at[i].add(jnp.minimum(f,0.),mode='drop').at[j].add(jnp.minimum(-fj,0.),mode='drop')
-        low = high - (plus + minus)
-        qp=chi*diag[:,None]*(mx-u)-low;qm=chi*diag[:,None]*(mn-u)-low
-        rp=jnp.where(plus>0,jnp.clip(qp/jnp.where(plus>0,plus,1.),0.,1.),1.)
-        rm=jnp.where(minus<0,jnp.clip(qm/jnp.where(minus<0,minus,1.),0.,1.),1.)
-        return rp,rm
+        return _ratios(u, high, chi*diag[:, None], mn, mx, plus, minus)
     rp,rm=mapped(budgets,(spec,)*9+(P(),),(spec,spec))(
         graph.i,graph.j,u,high,graph.diag,mn,mx,f,fj,chi)
     other=take_requests(mesh,graph.j_nodes,jnp.stack((rp,rm),axis=1))
     def limit(i,u,rp,rm,other,f):
         del u
-        return jnp.where(f>0,jnp.minimum(rp[i[0]],other[:,1]),jnp.where(f<0,jnp.minimum(rm[i[0]],other[:,0]),1.))
+        return _alpha(f, rp[i[0]], rm[i[0]], other[:, 0], other[:, 1])
     alpha=mapped(limit,(spec,)*6,spec)(graph.i,u,rp,rm,other,f)
     rejected=(1-alpha)*f
 
@@ -148,11 +222,15 @@ def owner_positivity_bound(graph,mass,chi):
     return dict(low_diagonal_over_Hp_max=rate,bounds_n_Te_Ti=bounds,minimum=jnp.min(bounds))
 
 
-def scalar_diffusion(graph, electron_graph, state, chi, mass, *, common_stiffness=None):
+def scalar_diffusion(graph, electron_graph, state, chi, mass, *, common_stiffness=None,
+                     heat_stiffness=None, shared_edges=None):
     """Apply limited density, electron heat and ion heat diffusion in field order."""
+    if shared_edges is not None and common_stiffness is not None and heat_stiffness is not None:
+        stiffness = jnp.column_stack((common_stiffness[:, 0], heat_stiffness[:, 0], common_stiffness[:, 1]))
+        return _shared_diffusion(graph, electron_graph, shared_edges, state[:, :3], chi[:3], mass, stiffness)
     ni = jnp.array([0, 2])
     other, _, common = owner_action(graph, state[:, ni], chi[ni], mass, stiffness=common_stiffness)
-    heat, _, electron = owner_action(electron_graph, state[:, 1:2], chi[1:2], mass)
+    heat, _, electron = owner_action(electron_graph, state[:, 1:2], chi[1:2], mass, stiffness=heat_stiffness)
 
     def ordered(key):
         return jnp.stack((common[key][0], electron[key][0], common[key][1]))

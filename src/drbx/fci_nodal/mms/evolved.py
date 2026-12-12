@@ -13,7 +13,7 @@ import jax.numpy as jnp
 from .continuum import source as continuum_source_terms
 from ..drb.operator import WallData
 from ..drb.wall_traction import surface_admittance
-from ..drb.walls import make_wall_data, perpendicular_wall_relations
+from ..drb.walls import make_wall_data, perpendicular_wall_relations, scalar_wall_load
 
 class ExactJet(NamedTuple):
     """Values n,Te,Ti,Vi,Ve,Omega,phi, logical derivatives, and exact time rates."""
@@ -98,7 +98,12 @@ def owner_stage(resolution, data, *, wall_law):
     grid, plan = resolution.wall_grid, resolution.plan
     q = resolution.q
     mesh = q.mesh
-    def build(t,plan,data,node_active):
+    # Only the prescribed scalar fluxes share one time amplitude. The wall
+    # traces and their nonlinear feedback still use the instantaneous state.
+    base_load = scalar_wall_load(plan, data["parallel_wall_flux_base"],
+                                 plan.chi[1] * data["surface_samples"][:, 7])
+
+    def build(t,plan,data,node_active,base_load):
         params = StageParameters(plan.params.rho_star,plan.params.D,plan.chi,*plan.qparams,plan.nu,plan.beta_hat)
         inputs = manufactured_inputs(t,params,data,psi_mode=plan.opts.psi)
         canonical,rate,source,U,psi,wall,q_flux,p_flux,hit_state = inputs
@@ -117,7 +122,6 @@ def owner_stage(resolution, data, *, wall_law):
         residual = wall.closure.residual._replace(
             q_flux=q_flux, p_psi=(w.T@psi[:,None])[:,0]-pd['psi'],p_omega=tw[:,5],
             p_te=tw[:,1]-1.,p_flux=flux,p_velocity=velocity)
-        wall = wall._replace(closure=replace(wall.closure,residual=residual))
         # Prescribe continuum data at the same physical sites as the wall law.
         a = data.get('amplitude',1.)*(1+.2*jnp.sin(2*jnp.pi*t/PERIOD))
         samples = data['surface_samples']
@@ -133,7 +137,7 @@ def owner_stage(resolution, data, *, wall_law):
         force = sg[:,None]*jnp.column_stack((pressure,psi_s-1-pressure-.71*(te-1)))
         force -= jnp.column_stack((stress.sum(1),-stress[:,1]))
         Y = surface_admittance(sg)
-        r = wall.closure.residual._replace(
+        r = residual._replace(
             surface_heat=a*plan.chi[1]*samples[:,7],
             surface_vi=sg*vi-jnp.maximum(sg*vi,sound),surface_current=current,
             surface_law=jnp.column_stack((vi,current))-(Y@force[...,None])[...,0])
@@ -142,7 +146,7 @@ def owner_stage(resolution, data, *, wall_law):
             signed = plan.q['sg']*v0
             r = r._replace(q_vi=signed-jnp.maximum(signed,jnp.sqrt(t0+plan.params.tau*i0)),
                            q_current=n0*(v0-e0))
-        wall = wall._replace(closure=replace(wall.closure,residual=r))
+        wall = wall._replace(closure=replace(wall.closure,residual=r,scalar_load=a*base_load))
         canonical = jnp.where(node_active[:,None],canonical,REST[:6])
         rate, source = (jnp.where(node_active[:,None],v,0.) for v in (rate,source))
         return Stage(canonical,rate,source,wall)
@@ -150,5 +154,5 @@ def owner_stage(resolution, data, *, wall_law):
     execute = jax.jit(build)
     if len(mesh.local_devices)!=mesh.size:
         from ..drb.owner_route_store import replicate
-        return lambda t: execute(replicate(mesh,t),plan,data,resolution.node_active)
-    return lambda t: execute(jnp.asarray(t),plan,data,resolution.node_active)
+        return lambda t: execute(replicate(mesh,t),plan,data,resolution.node_active,base_load)
+    return lambda t: execute(jnp.asarray(t),plan,data,resolution.node_active,base_load)

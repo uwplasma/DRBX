@@ -282,6 +282,35 @@ nodes. One batch applies up to 32 sets of interpolation weights to the gathered
 nodal fields. Flux deposition uses the transpose of those same weights. Cases
 with little stencil reuse and runs with multiple owners use the sparse matrices.
 
+For a single GPU with disjoint wall mass blocks, the loader also combines
+the linear wall trace, signed lift and mass solve once per plane. It stores
+these blocks and the active coupling rows in device memory for both the
+forward and transpose actions. The floating wall still computes the ion
+velocity gradient from the original mass factors at every stage. This
+optimization adds no arrays to the case file. Where wall stencils repeat,
+the floating wall interpolates four fields and the solved ion gradient
+together and uses the same weights for velocity deposition.
+
+On a single GPU, unpadded sparse products with canonical columns and no
+halo use direct CSR multiplication. The velocity and electron heat products
+reuse the common parallel stiffness action and apply sparse differences
+computed at load time. No small entries are dropped by tolerance. Timestep
+bounds and limiter neighborhoods still use the full operators.
+
+For single-GPU scalar diffusion, the loader matches limiter edges by both
+node IDs and the exact stiffness coefficient. When matches account for at least
+half the combined set of shared and exceptional entries, the three fields
+traverse matching edges together.
+Edges with different weights or endpoints are handled separately. Each
+field keeps its own extrema, budgets and limiting factor. The same limited
+flux is returned with opposite signs at the two endpoints.
+
+The loader combines fixed geometric factors for face jumps and deposition.
+The wall preparation step lifts prescribed scalar fluxes into nodal rates.
+For evolving MMS data the base lift is scaled by the stage amplitude.
+State-dependent boundary fluxes and limiter ratios are evaluated at each
+stage.
+
 On every device, each right-hand-side evaluation starts with the analytic
 parallel characteristic roots, with the bracketed recovery branch omitted. If
 any face or wall record needs recovery, the worker repeats that evaluation

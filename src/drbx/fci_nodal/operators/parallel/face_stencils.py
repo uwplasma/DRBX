@@ -39,6 +39,21 @@ class FaceStencils:
 jax.tree_util.register_dataclass(FaceStencils, data_fields=["blocks", "inverse"], meta_fields=["rows", "cols"])
 
 
+def pack_wall_stencils(matrix, device):
+    """Group repeated ordered trace supports without expanding the node index table."""
+    if not matrix.nnz:
+        return None
+    patterns = {}
+    codes = np.empty(matrix.shape[0], dtype=np.int32)
+    ptr = matrix.indptr
+    for i, (a, b) in enumerate(zip(ptr[:-1], ptr[1:])):
+        key = matrix.indices[a:b].astype(np.int32, copy=False).tobytes()
+        codes[i] = patterns.setdefault(key, len(patterns))
+    offsets = np.cumsum([0] + [len(key) // 4 for key in patterns], dtype=np.int64)
+    indices = np.frombuffer(b"".join(patterns), dtype=np.int32)
+    return pack_face_stencils((offsets, indices), codes, matrix.data, *matrix.shape, device)
+
+
 def pack_face_stencils(stencils, codes, data, rows, cols, device):
     """Pack canonical rows on one device when comparable to expanded CSR storage.
 
