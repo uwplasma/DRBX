@@ -170,9 +170,102 @@ def _backend_deck_command(args: argparse.Namespace, *, inspect_only: bool) -> in
             f"{', '.join('--' + n.replace('_', '-') for n in given)} not supported for {name} decks; "
             "set the deck keys instead"
         )
-    initialize_distributed_runtime()
-    run_deck(args.input_file, output_dir=args.output_dir, case_name=args.case_name, quiet=args.quiet, overrides=overrides)
+    rank, _ = initialize_distributed_runtime()
+    if args.quiet or rank:
+        run_deck(args.input_file, output_dir=args.output_dir, case_name=args.case_name, quiet=args.quiet,
+                 overrides=overrides)
+        return 0
+    reconfigure = getattr(sys.stdout, "reconfigure", None)
+    if reconfigure is not None:  # progress reaches a log file line by line
+        try:
+            reconfigure(line_buffering=True)
+        except (OSError, ValueError):
+            pass
+    start = time.perf_counter()
+    _print_run_start(args.input_file, name, config, describe, args.output_dir)
+    try:
+        with _Heartbeat(start):
+            result = run_deck(args.input_file, output_dir=args.output_dir, case_name=args.case_name, quiet=False,
+                              overrides=overrides)
+    except BaseException as error:
+        print(f"[drbx] stopped after {time.perf_counter() - start:.1f} s: {type(error).__name__}: {error}",
+              file=sys.stderr)
+        raise
+    paths = [Path(p).resolve() for p in (result or {}).get("paths", [])]
+    written = f"; wrote {len(paths)} files:" if paths else "; this backend lists the files it wrote above"
+    print(f"[drbx] finished in {time.perf_counter() - start:.1f} s{written}")
+    for path in paths:
+        print(f"[drbx]   {path}")
     return 0
+
+
+_RUN_BUDGET_KEYS = ("steps", "max_steps", "dt", "timestep", "t_end", "frame_stride", "nout")
+
+
+def _print_run_start(input_file: Path, name: str, config: Mapping[str, Any], describe, output_dir: Path | None) -> None:
+    """Print the input, the resolved settings, the time-stepping budget and the devices before the run starts."""
+
+    import jax
+
+    from .deck import vars_of
+
+    print(f"[drbx] run {Path(input_file).resolve()} (backend {name})")
+    for line in describe(name, config).splitlines()[1:]:
+        print(f"[drbx]   {line}")
+    if output_dir is not None:
+        print(f"[drbx]   output.directory overridden by --output-dir {Path(output_dir).resolve()}")
+    budget = [f"{t}.{k} = {v!r}" for t, c in config.items() for k, v in vars_of(c).items() if k in _RUN_BUDGET_KEYS]
+    if budget:
+        print(f"[drbx] budget: {', '.join(budget)}")
+    precision = (config["runtime"].precision if "runtime" in config else None) or resolve_runtime_precision()
+    print(f"[drbx] jax {jax.__version__} on {jax.default_backend()}: {jax.device_count()} device(s) "
+          f"({', '.join(str(d) for d in jax.devices())}), precision {precision}")
+
+
+class _Heartbeat:
+    """While a run is silent for ``seconds``, write one elapsed-time line to stderr, then again after each quiet spell.
+
+    It watches writes to ``sys.stdout``, so normal progress lines suppress it;
+    output on stderr, through a logging handler bound to the old stream or from
+    native code does not. It reports only elapsed time, never a fraction done.
+    """
+
+    seconds = 30.0
+
+    def __init__(self, start: float) -> None:
+        import threading
+
+        self.start, self.last, self.stop = start, time.perf_counter(), threading.Event()
+        self.thread = threading.Thread(target=self._beat, daemon=True)
+
+    def __enter__(self) -> "_Heartbeat":
+        self.stdout, sys.stdout = sys.stdout, self
+        self.thread.start()
+        return self
+
+    def __exit__(self, *exc) -> None:
+        self.stop.set()
+        self.thread.join()
+        sys.stdout = self.stdout
+
+    def write(self, text: str) -> int:
+        self.last = time.perf_counter()
+        return self.stdout.write(text)
+
+    def writelines(self, lines) -> None:
+        self.last = time.perf_counter()
+        self.stdout.writelines(lines)
+
+    def __getattr__(self, name: str):
+        return getattr(self.stdout, name)
+
+    def _beat(self) -> None:
+        while not self.stop.wait(min(5.0, self.seconds)):
+            now = time.perf_counter()
+            if now - self.last >= self.seconds:
+                print(f"[drbx] still running: {now - self.start:.0f} s elapsed, no output for {now - self.last:.0f} s",
+                      file=sys.stderr)
+                self.last = now
 
 
 def _inspect_command(args: argparse.Namespace) -> int:

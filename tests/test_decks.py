@@ -129,3 +129,62 @@ def test_set_rejects_unknown_key_and_bad_syntax(tmp_path):
         drbx_main(["run", src, "--set", "run.bogus=1"])
     with pytest.raises(SystemExit, match="table.key=value"):
         drbx_main(["run", src, "--set", "oops"])
+
+
+def test_run_prints_settings_first_and_absolute_paths_last(tmp_path, capsys, monkeypatch):
+    import drbx.deck
+
+    example = INPUTS / "stellarator_turbulence.toml"
+    written = [tmp_path / "a_summary.json", tmp_path / "a_arrays.npz"]
+    monkeypatch.setattr(drbx.deck, "run_deck", lambda *a, **k: {"paths": [str(p) for p in written]})
+    assert drbx_main(["run", str(example), "--output-dir", str(tmp_path)]) == 0
+    lines = capsys.readouterr().out.splitlines()
+    assert lines[0] == f"[drbx] run {example.resolve()} (backend stellarator_turbulence)"
+    assert any(line.startswith("[drbx]   rotating_ellipse.shape = ") for line in lines)
+    assert "[drbx] budget: run.steps = 4, run.dt = 0.002, run.frame_stride = 2" in lines
+    assert f"[drbx]   output.directory overridden by --output-dir {tmp_path.resolve()}" in lines
+    assert any(line.startswith("[drbx] jax ") and "device(s)" in line for line in lines)
+    assert lines[-3].startswith("[drbx] finished in ") and lines[-3].endswith("; wrote 2 files:")
+    assert lines[-2:] == [f"[drbx]   {p}" for p in written] and all(p.is_absolute() for p in written)
+
+
+def test_run_reports_silence_on_stderr_and_a_failure_with_its_time(tmp_path, capsys, monkeypatch):
+    import sys
+    import time
+
+    import drbx.cli
+    import drbx.deck
+
+    example = str(INPUTS / "stellarator_turbulence.toml")
+    monkeypatch.setattr(drbx.cli._Heartbeat, "seconds", 0.2)
+    stdout = sys.stdout
+    monkeypatch.setattr(drbx.deck, "run_deck", lambda *a, **k: time.sleep(1.0))
+    assert drbx_main(["run", example]) == 0
+    captured = capsys.readouterr()
+    assert "still running" in captured.err and "%" not in captured.err and "still running" not in captured.out
+    assert sys.stdout is stdout and captured.out.splitlines()[-1].startswith("[drbx] finished in ")
+
+    def fail(*a, **k):
+        raise FloatingPointError("four-field run stopped at step 3")
+
+    monkeypatch.setattr(drbx.deck, "run_deck", fail)
+    with pytest.raises(FloatingPointError):
+        drbx_main(["run", example])
+    assert "[drbx] stopped after" in capsys.readouterr().err and sys.stdout is stdout
+
+
+def test_run_of_a_backend_that_writes_its_own_files_says_so(capsys, monkeypatch):
+    import drbx.deck
+
+    monkeypatch.setattr(drbx.deck, "run_deck", lambda *a, **k: None)
+    assert drbx_main(["run", str(INPUTS / "stellarator_turbulence.toml")]) == 0
+    assert capsys.readouterr().out.splitlines()[-1].endswith("; this backend lists the files it wrote above")
+
+
+def test_quiet_run_adds_no_report_lines(tmp_path, capsys, monkeypatch):
+    import drbx.deck
+
+    monkeypatch.setattr(drbx.deck, "run_deck", lambda *a, **k: {"paths": [str(tmp_path / "x.json")]})
+    assert drbx_main(["run", str(INPUTS / "stellarator_turbulence.toml"), "--quiet"]) == 0
+    captured = capsys.readouterr()
+    assert "[drbx]" not in captured.out + captured.err
