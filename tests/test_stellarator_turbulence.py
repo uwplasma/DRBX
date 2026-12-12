@@ -151,7 +151,8 @@ def test_plane_block_preconditioner_cuts_gmres_iterations(inverse: bool) -> None
     assert np.allclose(preconditioned.x, plain.x, rtol=0.0, atol=1e-6 * float(jnp.max(jnp.abs(plain.x))))
     true_residual = float(jnp.linalg.norm(apply(preconditioned.x) - rhs))
     assert true_residual <= 1.01e-8 * float(jnp.linalg.norm(rhs))
-    assert build_plane_block_preconditioner(lambda v: v, (64, 64, 32), max_factor_bytes=2.0e9) is None
+    with pytest.warns(RuntimeWarning, match="above max_factor_bytes"):
+        assert build_plane_block_preconditioner(lambda v: v, (64, 64, 32), max_factor_bytes=2.0e9) is None
 
 
 def _plane_diagonal_operator(blocks, shape):
@@ -172,7 +173,7 @@ class _FakeDevice:
         return f"{self.platform}:fake"
 
 
-def test_plane_block_cap_policy(monkeypatch, capsys) -> None:
+def test_plane_block_cap_policy(monkeypatch) -> None:
     from drbx.native import fci_operators as ops
 
     shape = (4, 5, 6)
@@ -181,19 +182,19 @@ def test_plane_block_cap_policy(monkeypatch, capsys) -> None:
     free = {"host": 0, "gpu": 0}
     monkeypatch.setattr(ops, "available_memory", lambda device=None: free["host" if device is None else "gpu"])
     assert ops.build_plane_block_preconditioner(apply, shape, max_factor_bytes=1.0e6) is not None
-    assert ops.build_plane_block_preconditioner(apply, shape, max_factor_bytes=1.0e3) is None
-    assert "above max_factor_bytes" in capsys.readouterr().out
+    with pytest.warns(RuntimeWarning, match="above max_factor_bytes"):
+        assert ops.build_plane_block_preconditioner(apply, shape, max_factor_bytes=1.0e3) is None
     # Without one, the build is skipped and announced when host memory is short.
-    assert ops.build_plane_block_preconditioner(apply, shape) is None
-    assert "free host memory" in capsys.readouterr().out
+    with pytest.warns(RuntimeWarning, match="free host memory"):
+        assert ops.build_plane_block_preconditioner(apply, shape) is None
     free["host"] = 10**9
     assert ops.build_plane_block_preconditioner(apply, shape) is not None
     # The budget is taken on the device new arrays land on, which is what _target_device returns.
     assert ops._target_device() == next(iter(jnp.zeros(()).devices()))
     gpu = _FakeDevice("gpu")
     monkeypatch.setattr(ops, "_target_device", lambda: gpu)
-    assert ops.build_plane_block_preconditioner(apply, shape) is None  # no free GPU memory
-    assert f"free on {gpu}" in capsys.readouterr().out
+    with pytest.warns(RuntimeWarning, match=f"free on {gpu}"):  # no free GPU memory
+        assert ops.build_plane_block_preconditioner(apply, shape) is None
     free["gpu"] = 1.5e6  # device free memory: limit less live bytes
     assert ops._plane_block_fits(shape, True, gpu)[0]
     free["gpu"] = 0.5e6
@@ -235,7 +236,7 @@ def test_plane_block_cap_policy(monkeypatch, capsys) -> None:
 
 @pytest.mark.parametrize("inverse", [True, False])
 @pytest.mark.parametrize("defect", ["zero", "rank_deficient", "condition_1e16", "non_finite"])
-def test_bad_plane_block_is_announced(inverse: bool, defect: str, capsys) -> None:
+def test_bad_plane_block_is_announced(inverse: bool, defect: str) -> None:
     from drbx.native.fci_operators import build_plane_block_preconditioner
 
     shape = (4, 5, 6)
@@ -246,9 +247,10 @@ def test_bad_plane_block_is_announced(inverse: bool, defect: str, capsys) -> Non
     blocks[3] = {"zero": np.zeros((20, 20)), "non_finite": np.full((20, 20), np.nan),
                  "rank_deficient": rng.standard_normal((20, 19)) @ rng.standard_normal((19, 20)),
                  "condition_1e16": left * np.geomspace(1.0, 1.0e-16, 20) @ right}[defect]
-    assert build_plane_block_preconditioner(_plane_diagonal_operator(blocks, shape), shape, inverse=inverse) is None
     expected = "non-finite values" if defect == "non_finite" else "singular or ill-conditioned"
-    assert expected in capsys.readouterr().out
+    with pytest.warns(RuntimeWarning, match=expected) as caught:
+        assert build_plane_block_preconditioner(_plane_diagonal_operator(blocks, shape), shape, inverse=inverse) is None
+    assert len(caught) == 1 and caught[0].filename == __file__  # once, attributed to the caller
 
 
 @pytest.mark.parametrize("inverse", [True, False])

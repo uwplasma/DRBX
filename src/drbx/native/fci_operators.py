@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import warnings
 from functools import partial
 
 import jax
@@ -2030,6 +2031,13 @@ def _plane_block_fits(shape: tuple[int, int, int], inverse: bool, device) -> tup
     return bool(fits), "; ".join(reasons)
 
 
+def _warn_skipped(reason: str) -> None:
+    """One warning for a dropped plane-block preconditioner, attributed to the code that asked for it."""
+
+    warnings.warn(f"plane-block preconditioner skipped, plain GMRES instead: {reason}", RuntimeWarning,
+                  stacklevel=3)
+
+
 def build_plane_block_preconditioner(
     apply_operator,
     shape: tuple[int, int, int],
@@ -2042,10 +2050,15 @@ def build_plane_block_preconditioner(
     The perpendicular Laplacian of a field-aligned grid couples cells within a
     toroidal (z) plane strongly and across planes only weakly, so the block
     diagonal of one dense inverse per plane is a near inverse (block Jacobi,
-    Saad, Iterative Methods for Sparse Linear Systems, 2nd ed., 2003): GMRES then needs 3-4
-    iterations independent of the grid. The blocks are probed once, colouring
-    planes with a stride that divides ``nz`` (at least 3, so only planes
-    k +- 1 can couple). By default the block inverses are stored and applied as
+    Saad, Iterative Methods for Sparse Linear Systems, 2nd ed., 2003). On the
+    rotating-ellipse turbulence grids from 12x16x8 to 64^3 GMRES took 3-6
+    iterations per solve; the count depends on the problem. The blocks are
+    probed once, colouring planes with a stride that divides ``nz``. The
+    operator reaches planes k +- 2 (the centred z-derivative of face-averaged
+    values on z-faces), so the stride is at least 3 when ``nz >= 3`` and
+    same-colour planes never couple. The same preconditioner serves the
+    transpose solve of reverse mode; on a non-symmetric operator that solve may
+    converge differently from the primal one. By default the block inverses are stored and applied as
     one batched matrix-vector product; ``inverse=False`` stores LU factors and
     applies two triangular solves per plane. Either takes 8 nz (nx ny)^2 bytes
     (24x32x16: 75 MB, 32^3: 268 MB, 64^3: 8.6 GB). With ``max_factor_bytes``
@@ -2055,7 +2068,7 @@ def build_plane_block_preconditioner(
     right-hand side; if one misses by more than 1e-3 (a singular block, or a
     condition number near 1e14, where the stored inverse and LU miss alike),
     or the operator returns non-finite values, it returns ``None``. Each
-    fallback prints one line. Jit the step with
+    fallback raises one ``RuntimeWarning`` with the reason, at build time. Jit the step with
     ``_jit_with_array_arguments`` so the blocks are passed as arguments
     instead of compiled in as constants.
     """
@@ -2069,7 +2082,7 @@ def build_plane_block_preconditioner(
     else:
         fits, where = _plane_block_fits((nx, ny, nz), inverse, _target_device())
     if not fits:
-        print(f"[plane-block preconditioner] skipped, plain GMRES instead: {where}")
+        _warn_skipped(where)
         return None
     stride = next(s for s in range(min(3, nz), nz + 1) if nz % s == 0)
     probe = jax.jit(jax.vmap(apply_operator))
@@ -2085,7 +2098,7 @@ def build_plane_block_preconditioner(
             for k in planes:
                 blocks[k][:, columns] = response[..., k].reshape(columns.size, plane).T
     if not all(np.isfinite(block).all() for block in blocks):  # one plane's mask at a time
-        print("[plane-block preconditioner] skipped, plain GMRES instead: the operator returned non-finite values")
+        _warn_skipped("the operator returned non-finite values")
         return None
     # A block solve that misses by more than this is singular or too ill-conditioned to precondition with.
     worst, limit = 0.0, 1.0e-3
@@ -2112,8 +2125,7 @@ def build_plane_block_preconditioner(
             worst = max(worst, _worst_plane_residual(
                 jnp.asarray(blocks[start:start + chunk]), lambda b: lu_solve(part, b)))  # noqa: B023
     if worst > limit:
-        print("[plane-block preconditioner] skipped, plain GMRES instead: a plane block is singular or "
-              f"ill-conditioned (block solve residual {worst:.1e})")
+        _warn_skipped(f"a plane block is singular or ill-conditioned (block solve residual {worst:.1e})")
         return None
 
     def precondition(flat: jnp.ndarray) -> jnp.ndarray:
@@ -2250,11 +2262,14 @@ class PerpLaplacianInverseSolver:
     def _gmres_flat(self, apply_A, rhs: jnp.ndarray, guess: jnp.ndarray) -> tuple[jnp.ndarray, jnp.ndarray]:
         """Restarted GMRES (solvax) on the flattened field.
 
-        Returns ``(solution_field, num_steps)``. solvax stops on the true
-        residual ``||b - A x|| <= max(atol, rtol * ||b||)`` with ``atol = rtol
-        = self.tol``.
-        The Krylov cycle length is capped at ``maxiter`` so the total iteration
-        budget matches the previous backend.
+        Returns ``(solution_field, num_steps)``. Each GMRES call stops on its
+        true residual ``||b - A x|| <= rtol ||b||`` with ``rtol = self.tol`` and
+        ``atol = 0``. ``maxiter`` counts restart cycles of ``restart``
+        iterations, so the budget is ``maxiter * restart`` iterations, with the
+        cycle length capped at 64. With ``require_converged`` every call (the
+        primal solve, the tangent solve of forward mode and the transpose solve
+        of reverse mode) returns NaN when it misses that tolerance, and 0 for a
+        zero right-hand side.
         """
 
         shape = rhs.shape
@@ -2288,7 +2303,7 @@ class PerpLaplacianInverseSolver:
                 atol=0.0,
                 max_restarts=max_restarts,
             )
-            x, converged = solution.x, solution.converged
+            x = solution.x
             if self.require_converged:
                 # Guard every call: the primal solve, the tangent solve of forward
                 # mode and the transpose solve of reverse mode all pass through
@@ -2296,9 +2311,8 @@ class PerpLaplacianInverseSolver:
                 # right-hand side has the exact solution 0 (its tolerance is 0,
                 # which a nonzero x0 cannot meet); a missed tolerance gives NaN.
                 zero = jnp.all(target == 0)
-                converged = converged | zero
-                x = jnp.where(zero, jnp.zeros_like(x), jnp.where(converged, x, jnp.nan))
-            return x, (jnp.asarray(solution.iterations, dtype=jnp.int32), converged)
+                x = jnp.where(zero, jnp.zeros_like(x), jnp.where(solution.converged, x, jnp.nan))
+            return x, jnp.asarray(solution.iterations, dtype=jnp.int32)
 
         # Implicit-function VJP: reverse mode costs one transposed Krylov solve
         # (same preconditioner) instead of differentiating the while_loop.
@@ -2309,7 +2323,7 @@ class PerpLaplacianInverseSolver:
             transpose_solver=lambda apply_t, b: krylov(apply_t, b, jnp.zeros_like(b)),
             has_aux=True,
         )
-        return jnp.reshape(x, shape), steps[0]
+        return jnp.reshape(x, shape), steps
 
     def _solve_fast_impl(
         self,
