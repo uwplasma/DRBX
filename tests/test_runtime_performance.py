@@ -195,3 +195,29 @@ def test_mpirun_inside_a_batch_step_uses_open_mpi_throughout(monkeypatch: pytest
     ompi = {"OMPI_COMM_WORLD_SIZE": "2", "OMPI_COMM_WORLD_LOCAL_RANK": "1"}
     assert _start(monkeypatch, {**batch, **ompi}) == [([1], "ompi")]
     assert _start(monkeypatch, batch) == []  # one Slurm task, nothing to join
+
+
+@pytest.mark.skipif(os.name != "posix", reason="Unix scratch permissions")
+def test_batch_cache_prefers_private_scratch_and_respects_overrides(tmp_path, monkeypatch):
+    from drbx.runtime.performance import _compilation_cache_dir
+
+    for name in ("DRBX_CACHE_DIR", "XDG_CACHE_HOME", "SLURM_JOB_ID"):
+        monkeypatch.delenv(name, raising=False)
+    local = _compilation_cache_dir()
+    scratch = tmp_path / "scratch"
+    scratch.mkdir(mode=0o700)
+    monkeypatch.setenv("SCRATCH", str(scratch))
+    monkeypatch.setenv("PSCRATCH", str(tmp_path / "missing"))
+    assert _compilation_cache_dir() == local
+    monkeypatch.setenv("SLURM_JOB_ID", "123")
+    suffix = Path("drbx/jax_compilation_cache")
+    assert _compilation_cache_dir() == scratch / ".cache" / suffix
+    scratch.chmod(0o777)
+    assert _compilation_cache_dir() == local
+    monkeypatch.setenv("PSCRATCH", str(tmp_path))
+    tmp_path.chmod(0o700)
+    assert _compilation_cache_dir() == tmp_path / ".cache" / suffix
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "xdg"))
+    assert _compilation_cache_dir() == tmp_path / "xdg" / suffix
+    monkeypatch.setenv("DRBX_CACHE_DIR", str(tmp_path / "override"))
+    assert _compilation_cache_dir() == tmp_path / "override"

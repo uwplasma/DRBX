@@ -3,6 +3,7 @@ from __future__ import annotations
 import os
 import platform
 import shlex
+import stat
 import sys
 from pathlib import Path
 from typing import Any
@@ -225,6 +226,19 @@ def _default_user_cache_root() -> Path:
     xdg = os.environ.get("XDG_CACHE_HOME")
     if xdg:
         return Path(xdg).expanduser()
+    if os.name == "posix" and os.environ.get("SLURM_JOB_ID"):
+        # JAX loads executable code from this directory. Never infer a shared cache.
+        for name in ("PSCRATCH", "SCRATCH"):
+            root = Path(os.environ.get(name, ""))
+            if not root.is_absolute():
+                continue
+            try:
+                info = root.stat()
+            except OSError:
+                continue
+            if (stat.S_ISDIR(info.st_mode) and stat.S_IMODE(info.st_mode) == 0o700
+                    and info.st_uid == os.getuid() and os.access(root, os.W_OK)):
+                return root / ".cache"
     if platform.system() == "Darwin":
         return Path.home() / "Library" / "Caches"
     return Path.home() / ".cache"

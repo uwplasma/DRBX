@@ -120,8 +120,14 @@ or the environment before JAX is imported:
 | `DRBX_HOST_DEVICE_COUNT` / `host_device_count=` | unset | Sets `--xla_force_host_platform_device_count=N` before JAX initializes for CPU `shard_map` runs |
 | `DRBX_DISTRIBUTED=1` | off | With several `srun`/`mpirun` tasks, `drbx run` calls `initialize_distributed_runtime()` and the first task writes the outputs. Stepping across processes is not validated |
 | `DRBX_PRECISION` / `--precision` | `float64` | Sets `float64` or `float32` across all ranks |
-| `DRBX_CACHE_DIR`, `DRBX_DISABLE_COMPILATION_CACHE` | user cache dir / off | Moves the persistent compilation cache to shared scratch (or disables it) |
+| `DRBX_CACHE_DIR`, `DRBX_DISABLE_COMPILATION_CACHE` | user cache dir / off | Sets the compilation cache directory or disables the cache |
 | `XLA_PYTHON_CLIENT_PREALLOCATE=false` | JAX preallocates | Lets several processes share a GPU |
+
+In a Slurm job, DRBX keeps compiled programs under `.cache/drbx/jax_compilation_cache`
+in the first writable, private scratch directory (`PSCRATCH`, then `SCRATCH`) owned
+by the user with mode `0700`. Otherwise it uses the usual user cache.
+`DRBX_CACHE_DIR` and then `XDG_CACHE_HOME` take precedence. Only use trusted
+directories because JAX loads executable code from the cache.
 
 ## Current Fast Native Lanes
 
