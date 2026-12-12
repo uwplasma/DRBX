@@ -117,7 +117,8 @@ def nested_task_tree(root):
 @pytest.mark.parametrize("tasks, share", [(2, 1000), (4, 625)])
 def test_nested_task_cgroup_through_solvax(host, tmp_path, tasks, share):
     parallel = pytest.importorskip("solvax.parallel")
-    if not hasattr(parallel, "_CGROUP_ROOT") or "local_tasks" not in inspect.signature(parallel.available_memory).parameters:
+    reader = getattr(parallel, "available_memory", None)
+    if reader is None or not hasattr(parallel, "_CGROUP_ROOT") or "local_tasks" not in inspect.signature(reader).parameters:
         pytest.skip("this SOLVAX does not split host memory among local tasks")
     nested_task_tree(tmp_path / "cgroup")
     proc = tmp_path / "proc" / "self"
