@@ -11,9 +11,11 @@ FILE = "wall_rows.npz"
 WIDTH = 10  # columns of the merged wall rows (RowBlocks(blocks, 10) in operator_build/parallel/merge.py)
 
 
-def wall_key(science, digests, fit_digest):
-    """Hash of every input the wall rows depend on: settings, sources and the fitted field."""
-    encoded = json.dumps([science, digests, fit_digest], sort_keys=True, separators=(",", ":"), default=str)
+def wall_key(science, digests, fit_digest, build_devices):
+    """Hash of every input the wall rows depend on: settings, sources, the fitted field and the build's
+    device count (the face selection, and so the rows, changes with it)."""
+    encoded = json.dumps([science, digests, fit_digest, int(build_devices)], sort_keys=True, separators=(",", ":"),
+                         default=str)
     return hashlib.sha256(encoded.encode()).hexdigest()
 
 

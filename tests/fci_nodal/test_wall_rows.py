@@ -26,11 +26,11 @@ def test_missing_stale_or_damaged_files_are_not_used(tmp_path):
 
 
 def test_key_changes_with_every_input():
-    base = w.wall_key({"polygon": {"merge_fraction": 0.5}}, {"makegrid": "a"}, "f")
-    assert base == w.wall_key({"polygon": {"merge_fraction": 0.5}}, {"makegrid": "a"}, "f")
-    assert len({base, w.wall_key({"polygon": {"merge_fraction": 0.6}}, {"makegrid": "a"}, "f"),
-                w.wall_key({"polygon": {"merge_fraction": 0.5}}, {"makegrid": "b"}, "f"),
-                w.wall_key({"polygon": {"merge_fraction": 0.5}}, {"makegrid": "a"}, "g")}) == 4
+    def key(polygon=0.5, makegrid="a", fit="f", devices=1):
+        return w.wall_key({"polygon": {"merge_fraction": polygon}}, {"makegrid": makegrid}, fit, devices)
+
+    assert key() == key()
+    assert len({key(), key(polygon=0.6), key(makegrid="b"), key(fit="g"), key(devices=2)}) == 5
 
 
 def test_blocks_stack_in_order_and_empty_walls_keep_their_width():

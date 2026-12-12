@@ -43,7 +43,7 @@ def mms_reference(options, directory, owner_ids):
     layout = build_zernike_core_ring_layout(meta["resolution"], n_eta=meta["eta_planes"])
     edges = tuple(meta["owner_plane_offsets"])
     reference = _ReferenceSlabs(options.perpendicular, layout, edges, fields.provider, tuple(owner_ids))
-    key = wall_key(science, digests, meta["fitted_field_sha256"])
+    key = wall_key(science, digests, meta["fitted_field_sha256"], options.build_devices)
     rows = load_wall_rows(directory / "tracing", key, layout.P * meta["eta_planes"])
     if rows is None:  # a case built before the rows were saved, or from other inputs: replay the trace
         _, wall = build_polygon(options.polygon, checkpoint_dir=directory/"tracing", metric_evaluator=fields.metric,

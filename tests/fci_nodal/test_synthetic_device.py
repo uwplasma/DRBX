@@ -154,6 +154,19 @@ def test_saved_wall_rows_give_the_replayed_owner_hits(device_case, tmp_path, mon
 
     monkeypatch.setattr(reference, "build_polygon", no_replay)
     loaded = hits(owners)  # from the file the build wrote, without replaying
+    replays = []
+
+    def counted(*args, **kwargs):
+        replays.append(1)
+        return replay(*args, **kwargs)
+
+    monkeypatch.setattr(reference, "build_polygon", counted)
+    from dataclasses import replace
+
+    other = replace(options, build_devices=options.build_devices + 1)
+    lookup = mms_reference(other, case, owners)[3]  # the rows depend on the build's device count: replay
+    assert replays == [1]
+    other_hits = {owner: lookup(owner) for owner in owners}
     monkeypatch.setattr(reference, "build_polygon", replay)
     saved.rename(tmp_path / "kept.npz")  # no file: the run replays the trace and writes it again
     replayed = hits(owners)
@@ -169,5 +182,5 @@ def test_saved_wall_rows_give_the_replayed_owner_hits(device_case, tmp_path, mon
         saved.parent.chmod(0o700)
     assert not saved.exists()
     for owner in owners:
-        for other in (replayed, after_stale, read_only, hits((owner,))):
+        for other in (other_hits, replayed, after_stale, read_only, hits((owner,))):
             assert all(a.dtype == b.dtype and a.tobytes() == b.tobytes() for a, b in zip(loaded[owner], other[owner]))
