@@ -29,15 +29,44 @@ def _cgroup_headroom():
                 continue
 
 
-def available_budget(requested=None):
+def local_tasks():
+    """Tasks of this run on this node (Open MPI or Slurm); each plans its own build."""
+    local = os.environ.get("OMPI_COMM_WORLD_LOCAL_SIZE", "")
+    if local.isdecimal() and int(local) > 0:
+        return int(local)
+    # Slurm lists tasks per node as "4(x2),2"; take the largest node.
+    counts = [entry.split("(")[0] for entry in os.environ.get("SLURM_STEP_TASKS_PER_NODE", "").split(",")]
+    return max([int(c) for c in counts if c.isdecimal() and int(c) > 0], default=1)
+
+
+def _solvax_free(tasks):
+    """SOLVAX's host figure for one of ``tasks`` local tasks, or None when it cannot be read."""
+    from inspect import signature
+
+    from solvax import available_memory
+
+    try:
+        if "local_tasks" in signature(available_memory).parameters:
+            return available_memory(local_tasks=tasks)
+        free = available_memory()
+        return None if free is None else free // tasks
+    except Exception:  # noqa: BLE001  (a cgroup or rlimit file that cannot be read)
+        return None
+
+
+def available_budget(requested=None, *, tasks=None):
+    """Four fifths of the host memory one local task may plan for, or ``requested`` if it fits."""
     if requested is not None and (type(requested) is not int or requested <= 0):
         raise ValueError("memory_budget_bytes must be a positive integer")
+    tasks = local_tasks() if tasks is None else tasks
     limits = [psutil.virtual_memory().available, *_cgroup_headroom()]
     mib = int(os.environ.get("SLURM_MEM_PER_NODE", 0)) or (
         int(os.environ.get("SLURM_MEM_PER_CPU", 0)) * int(os.environ.get("SLURM_CPUS_ON_NODE", 1)))
     if mib:
         limits.append(max(0, (mib << 20) - psutil.Process().memory_info().rss))
-    limit = min(limits)
+    limit = min(limits) // tasks
+    if (free := _solvax_free(tasks)) is not None:
+        limit = min(limit, free)
     if requested is not None and requested > limit:
         raise MemoryError(f"Requested {requested} build bytes, available {limit}")
     return requested or (4 * limit // 5)
