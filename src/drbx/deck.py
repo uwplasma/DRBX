@@ -404,7 +404,8 @@ def _turbulence(cfg: dict, say: Callable[[str], None]):
         geometry = g.essos_imported_geometry_to_fci(g.build_essos_imported_fci_geometry(**options), limiter_rho=limiter_rho)
     else:
         geometry = getattr(g, f"build_{kind}_geometry")(**vars_of(cfg[kind]))
-    run = run_stellarator_turbulence(geometry, **vars_of(cfg["run"]), **({"physics": cfg["physics"]} if "physics" in cfg else {}))
+    run = run_stellarator_turbulence(geometry, say=say, **vars_of(cfg["run"]),
+                                     **({"physics": cfg["physics"]} if "physics" in cfg else {}))
     say(f"{kind} {tuple(geometry.shape)}: {len(run.times)} frames")
     summary = {"geometry": kind, "shape": list(geometry.shape), "n_frames": len(run.times),
                "initial_particle_content": float(run.particle_content[0]),
@@ -485,7 +486,7 @@ def _turbulence_tables() -> dict[str, type]:
 
     return {**{k: _sig(k) for k in ("rotating_ellipse", "shifted_torus", "island_divertor", "essos")},
             "physics": _lazy(".native.electromagnetic", "EmPhysics"),
-            "run": from_signature("TurbulenceRun", run_stellarator_turbulence, exclude=("geometry", "physics"))}
+            "run": from_signature("TurbulenceRun", run_stellarator_turbulence, exclude=("geometry", "physics", "say"))}
 
 
 def _detachment_tables() -> dict[str, type]:
