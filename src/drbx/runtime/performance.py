@@ -71,6 +71,7 @@ def configure_jax_runtime(
     affected_release = release is not None and (0, 5, 0) <= tuple(map(int, release.groups())) < (0, 6, 1)
     if (
         affected_release
+        or not jax.config.jax_enable_compilation_cache
         or drbx_opt_out in {"1", "true", "yes", "on"}
         or jax_cache_flag in {"0", "false", "f", "no", "n", "off"}
     ):
@@ -79,6 +80,9 @@ def configure_jax_runtime(
 
     from jax.experimental.compilation_cache import compilation_cache as compilation_cache
 
+    current = jax.config.jax_compilation_cache_dir
+    if current and not os.environ.get("DRBX_CACHE_DIR"):
+        return None if "://" in str(current) else Path(current)
     cache_dir = _compilation_cache_dir()
     cache_dir.mkdir(parents=True, exist_ok=True)
     jax.config.update("jax_enable_compilation_cache", True)
@@ -132,13 +136,22 @@ def runtime_parallel_summary() -> dict[str, Any]:
     }
 
 
+def _cache_cpu_count() -> int:
+    """CPU executables can retain the parallelism of the compiling process."""
+    try:
+        return len(os.sched_getaffinity(0))
+    except (AttributeError, OSError, NotImplementedError):
+        return getattr(os, "process_cpu_count", os.cpu_count)() or 1
+
+
 def _compilation_cache_dir() -> Path:
     override = os.environ.get("DRBX_CACHE_DIR")
     if override:
         return Path(override).expanduser()
     # jax writes zstd entries when zstd is importable (stdlib from Python 3.14) and zlib otherwise,
     # under the same key, so interpreters sharing a directory cannot read each other's entries.
-    return _default_user_cache_root() / "drbx" / "jax_compilation_cache" / f"py{sys.version_info[0]}{sys.version_info[1]}"
+    root = _default_user_cache_root() / "drbx" / "jax_compilation_cache"
+    return root / f"py{sys.version_info[0]}{sys.version_info[1]}-cpu{_cache_cpu_count()}"
 
 
 def _default_user_cache_root() -> Path:
