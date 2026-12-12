@@ -203,7 +203,7 @@ def cache_paths(tmp_path, monkeypatch):
 
     for key in ("DRBX_CACHE_DIR", "XDG_CACHE_HOME", "SCRATCH", "PSCRATCH", "SLURM_JOB_ID"):
         monkeypatch.delenv(key, raising=False)
-    monkeypatch.setattr(performance, "user_cache_path", lambda *a, **kw: tmp_path / "os-cache")
+    monkeypatch.setattr(performance, "user_cache_dir", lambda *a, **kw: tmp_path / "os-cache")
     return performance._compilation_cache_dir
 
 

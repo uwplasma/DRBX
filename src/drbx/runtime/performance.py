@@ -7,7 +7,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from platformdirs import user_cache_path
+from platformdirs import user_cache_dir
 
 from ..config.boutinp import BoutConfig
 
@@ -232,7 +232,7 @@ def _compilation_cache_dir() -> Path | None:
         if override:
             cache = Path(override).expanduser()
         else:
-            base = Path(xdg).expanduser() / "drbx" if xdg else user_cache_path("drbx", appauthor=False)
+            base = Path(xdg).expanduser() / "drbx" if xdg else Path(user_cache_dir("drbx", appauthor=False))
             base.mkdir(mode=0o700, parents=True, exist_ok=True)
             if os.name == "posix" and not _trusted_directory(base):
                 return None
