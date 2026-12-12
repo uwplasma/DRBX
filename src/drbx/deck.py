@@ -613,13 +613,13 @@ def run_deck(path: str | Path | Mapping[str, Any], *, output_dir: Path | None = 
     result = BACKENDS[name].run(config, say)
     if result is None:
         return None
-    if isinstance(result, list):  # the backend wrote its own files
-        return {"case_name": case, "backend": name, "paths": [str(p) for p in result]}
-    summary, arrays = result
     import jax
 
     if jax.process_index():  # on a multi-process run the first task writes
         return None
+    if isinstance(result, list):  # the backend wrote its own files
+        return {"case_name": case, "backend": name, "paths": [str(p) for p in result]}
+    summary, arrays = result
     directory = Path(output_dir or output.directory or Path("output") / case)
     directory.mkdir(parents=True, exist_ok=True)
     payload = {"case_name": case, "backend": name, "results": summary,
