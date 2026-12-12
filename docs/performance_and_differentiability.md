@@ -123,17 +123,26 @@ or the environment before JAX is imported:
 | `DRBX_CACHE_DIR`, `DRBX_DISABLE_COMPILATION_CACHE` | user cache dir / off | Sets the compilation cache directory or disables the cache |
 | `XLA_PYTHON_CLIENT_PREALLOCATE=false` | JAX preallocates | Lets several processes share a GPU |
 
-In Slurm jobs, DRBX tries `$PSCRATCH/.drbx-jax-cache`, then
-`$SCRATCH/.drbx-jax-cache`. Both the scratch root and the cache must be
-writable directories owned by you with mode `0700`. DRBX skips symlinks
-and reports a fallback to the home cache at run startup unless quiet.
-`DRBX_CACHE_DIR`, then `XDG_CACHE_HOME`, take precedence. Use only trusted
-paths because JAX loads executable code from the cache.
+Run the same deck locally or on a cluster. No scheduler or directory setup is
+required. The startup report shows the active compilation cache. On POSIX
+systems DRBX tries the scratch locations advertised by `SCRATCH`, then
+`PSCRATCH`. It uses a private subdirectory only if both it and the scratch
+root are writable, owned by you, mode `0700` and neither is a symlink.
+Otherwise it uses the operating system’s user cache. If DRBX cannot prepare
+the directory, the solve can continue without a persistent cache.
 
-The first scratch run compiles from cold and leaves existing home entries
-untouched. To isolate concurrent writers, set `DRBX_CACHE_DIR` to a private
-directory per job. Cache entries can accumulate. Remove old entries only
-while no job is using that cache. Removed programs recompile on demand.
+For explicit control, set `DRBX_CACHE_DIR` to a trusted directory. It takes
+precedence over a configured JAX cache, followed by `XDG_CACHE_HOME`, then
+automatic discovery. Disable caching with `DRBX_DISABLE_COMPILATION_CACHE=1`
+or `JAX_ENABLE_COMPILATION_CACHE=false`. JAX loads executable code from the
+cache. Never give untrusted users write access.
+
+The first run in a new location compiles from cold. Existing entries stay
+in place. Reuse a persistent location across jobs for faster restarts, or
+choose a private directory per job to isolate concurrent writers. Remove
+old entries only while no job uses them. To reduce writes on a slow
+filesystem, raise `DRBX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS` from zero.
+This trades fewer writes for more compilation on later runs.
 
 ## Current Fast Native Lanes
 
@@ -227,7 +236,7 @@ They also answer the first CPU-parallelism question:
 
 ### Defaults And When To Change Them
 
-By default DRBX runs float64 on JAX's default device, with a persistent compilation cache under `~/.cache/drbx` (or `XDG_CACHE_HOME`; macOS uses `~/Library/Caches`).
+By default DRBX runs float64 on JAX's default device. The CLI reports the selected compilation cache at startup.
 
 | Setting | Default | Change it when |
 | --- | --- | --- |

@@ -197,65 +197,82 @@ def test_mpirun_inside_a_batch_step_uses_open_mpi_throughout(monkeypatch: pytest
     assert _start(monkeypatch, batch) == []  # one Slurm task, nothing to join
 
 
-@pytest.mark.skipif(os.name != "posix", reason="Unix scratch permissions")
-def test_batch_cache_prefers_private_scratch_and_respects_overrides(tmp_path, monkeypatch):
-    from drbx.runtime.performance import _compilation_cache_dir
+@pytest.fixture
+def cache_paths(tmp_path, monkeypatch):
+    from drbx.runtime import performance
 
-    for name in ("DRBX_CACHE_DIR", "XDG_CACHE_HOME", "SLURM_JOB_ID"):
-        monkeypatch.delenv(name, raising=False)
-    local = _compilation_cache_dir()
+    for key in ("DRBX_CACHE_DIR", "XDG_CACHE_HOME", "SCRATCH", "PSCRATCH", "SLURM_JOB_ID"):
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setattr(performance, "user_cache_path", lambda *a, **kw: tmp_path / "os-cache")
+    return performance._compilation_cache_dir
+
+
+def test_cache_defaults_and_overrides(cache_paths, tmp_path, monkeypatch):
+    assert cache_paths().parent == tmp_path / "os-cache"
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "xdg"))
+    assert cache_paths() == tmp_path / "xdg/drbx/jax_compilation_cache"
+    override = tmp_path / "explicit"
+    monkeypatch.setenv("DRBX_CACHE_DIR", str(override))
+    assert cache_paths() == override
+    override.rmdir()
+    override.touch()
+    assert cache_paths() is None
+
+
+@pytest.mark.skipif(os.name != "posix", reason="Unix scratch permissions")
+def test_scratch_selection_needs_no_scheduler(cache_paths, tmp_path, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+
+    local = cache_paths()
     scratch = tmp_path / "scratch"
     scratch.mkdir(mode=0o700)
     monkeypatch.setenv("SCRATCH", str(scratch))
-    monkeypatch.setenv("PSCRATCH", str(tmp_path / "missing"))
-    assert _compilation_cache_dir() == local
-    monkeypatch.setenv("SLURM_JOB_ID", "123")
-    suffix = Path("drbx/jax_compilation_cache")
-    from concurrent.futures import ThreadPoolExecutor
-
     cache = scratch / ".drbx-jax-cache"
     with ThreadPoolExecutor(4) as pool:
-        assert list(pool.map(lambda _: _compilation_cache_dir(), range(8))) == [cache] * 8
+        assert list(pool.map(lambda _: cache_paths(), range(8))) == [cache] * 8
     assert cache.stat().st_mode & 0o777 == 0o700
     scratch.chmod(0o777)
-    assert _compilation_cache_dir() == local
+    assert cache_paths() == local
     monkeypatch.setenv("PSCRATCH", str(tmp_path))
     tmp_path.chmod(0o700)
-    assert _compilation_cache_dir() == tmp_path / ".drbx-jax-cache"
+    assert cache_paths() == tmp_path / ".drbx-jax-cache"
     monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "xdg"))
-    assert _compilation_cache_dir() == tmp_path / "xdg" / suffix
-    monkeypatch.setenv("DRBX_CACHE_DIR", str(tmp_path / "override"))
-    assert _compilation_cache_dir() == tmp_path / "override"
+    assert cache_paths() == tmp_path / "xdg/drbx/jax_compilation_cache"
 
 
 @pytest.mark.skipif(os.name != "posix", reason="Unix scratch permissions")
-def test_batch_cache_rejects_unsafe_paths_and_reports_fallback(tmp_path, monkeypatch, capsys):
-    from drbx.cli import _report_cache_fallback
-    from drbx.runtime.performance import _compilation_cache_dir
-
-    for key in ("XDG_CACHE_HOME", "DRBX_CACHE_DIR"):
-        monkeypatch.delenv(key, raising=False)
-    monkeypatch.setenv("SLURM_JOB_ID", "123")
+def test_unsafe_cache_is_skipped_without_modifying_it(cache_paths, tmp_path, monkeypatch):
+    local = cache_paths()
     monkeypatch.setenv("SCRATCH", "relative")
     monkeypatch.setenv("PSCRATCH", str(tmp_path))
     tmp_path.chmod(0o700)
-    target = tmp_path / "other"
-    target.mkdir(mode=0o700)
     cache = tmp_path / ".drbx-jax-cache"
-    cache.symlink_to(target)
-    home = _compilation_cache_dir()
-    assert home.is_relative_to(Path.home())
-    _report_cache_fallback(home)
-    assert "DRBX_CACHE_DIR" in capsys.readouterr().err
+    cache.symlink_to(local)
+    assert cache_paths() == local
     cache.unlink()
     cache.mkdir()
     cache.chmod(0o770)
-    assert _compilation_cache_dir() == home
+    assert cache_paths() == local
     assert cache.stat().st_mode & 0o777 == 0o770
-    cache.chmod(0o700)
-    assert _compilation_cache_dir() == cache
-    _report_cache_fallback(cache)
-    _report_cache_fallback(None)
-    monkeypatch.setenv("DRBX_CACHE_DIR", str(home))
-    _report_cache_fallback(home)
-    assert not capsys.readouterr().err
+    local.chmod(0o770)
+    assert cache_paths() is None
+    local.chmod(0o700)
+    local.parent.chmod(0o777)
+    assert cache_paths() is None
+
+
+def test_existing_jax_cache_is_respected(cache_paths, tmp_path, monkeypatch):
+    monkeypatch.delenv("DRBX_DISABLE_COMPILATION_CACHE", raising=False)
+    monkeypatch.setenv("PYTHONPATH", str(Path(__file__).resolve().parents[1] / "src"))
+    env = dict(os.environ, JAX_COMPILATION_CACHE_DIR=str(tmp_path), JAX_ENABLE_COMPILATION_CACHE="true")
+    script = """
+import jax
+from drbx.cli import _report_cache
+from drbx.runtime import configure_jax_runtime
+_report_cache()
+jax.config.update("jax_enable_compilation_cache", False)
+assert configure_jax_runtime() is None
+_report_cache()
+"""
+    output = subprocess.check_output([sys.executable, "-c", script], env=env, text=True, timeout=60)
+    assert f"cache: {tmp_path}" in output and "cache: off" in output
