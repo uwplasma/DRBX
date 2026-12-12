@@ -31,9 +31,11 @@ def deck(tmp_path, body, name="deck.toml"):
 
 
 @pytest.mark.parametrize("example", REDUCED_DECKS, ids=lambda p: p.stem)
-def test_example_deck_runs_and_writes_the_documented_outputs(example, tmp_path):
+def test_example_deck_runs_and_writes_the_documented_outputs(example, tmp_path, capsys):
     backend, case = _backend(example), example.stem
     assert drbx_main(["run", str(example), "--output-dir", str(tmp_path), "--quiet"]) == 0
+    if backend == "stellarator_turbulence":
+        assert "[turbulence]" not in capsys.readouterr().out
     summary = json.loads((tmp_path / f"{case}_summary.json").read_text())
     assert summary["backend"] == backend and summary["case_name"] == case
     arrays_documented, results_documented = documented_outputs(backend)
@@ -129,3 +131,68 @@ def test_set_rejects_unknown_key_and_bad_syntax(tmp_path):
         drbx_main(["run", src, "--set", "run.bogus=1"])
     with pytest.raises(SystemExit, match="table.key=value"):
         drbx_main(["run", src, "--set", "oops"])
+
+
+def test_run_prints_settings_first_and_absolute_paths_last(tmp_path, capsys, monkeypatch):
+    import drbx.deck
+
+    example = INPUTS / "stellarator_turbulence.toml"
+    written = [tmp_path / "a_summary.json", tmp_path / "a_arrays.npz"]
+    monkeypatch.setattr(drbx.deck, "run_deck", lambda *a, **k: {"paths": [str(p) for p in written]})
+    assert drbx_main(["run", str(example), "--output-dir", str(tmp_path)]) == 0
+    lines = capsys.readouterr().out.splitlines()
+    assert lines[0] == f"[drbx] run {example.resolve()} (backend stellarator_turbulence)"
+    assert len([line for line in lines if line.startswith("[drbx]   rotating_ellipse:") and "shape=" in line]) == 1
+    assert "[drbx] budget: run.steps = 4, run.dt = 0.002, run.frame_stride = 2" in lines
+    assert f"[drbx]   output.directory overridden by --output-dir {tmp_path.resolve()}" in lines
+    assert any(line.startswith("[drbx] jax ") and "device(s)" in line for line in lines)
+    assert lines[-3].startswith("[drbx] finished in ") and lines[-3].endswith("; wrote 2 files:")
+    assert lines[-2:] == [f"[drbx]   {p}" for p in written] and all(p.is_absolute() for p in written)
+
+
+def test_run_reports_silence_on_stderr_and_a_failure_with_its_time(tmp_path, capsys, monkeypatch):
+    import sys
+    import time
+
+    import drbx.cli
+    import drbx.deck
+
+    example = str(INPUTS / "stellarator_turbulence.toml")
+    monkeypatch.setattr(drbx.cli._Heartbeat, "seconds", 0.2)
+    stdout = sys.stdout
+    monkeypatch.setattr(drbx.deck, "run_deck", lambda *a, **k: time.sleep(1.0))
+    assert drbx_main(["run", example]) == 0
+    captured = capsys.readouterr()
+    assert "still running" in captured.err and "%" not in captured.err and "still running" not in captured.out
+    assert sys.stdout is stdout and captured.out.splitlines()[-1].startswith("[drbx] finished in ")
+
+    def fail(*a, **k):
+        raise FloatingPointError("four-field run stopped at step 3")
+
+    monkeypatch.setattr(drbx.deck, "run_deck", fail)
+    with pytest.raises(FloatingPointError):
+        drbx_main(["run", example])
+    assert "[drbx] stopped after" in capsys.readouterr().err and sys.stdout is stdout
+
+
+def test_run_of_a_backend_that_writes_its_own_files_says_so(capsys, monkeypatch):
+    import drbx.deck
+
+    monkeypatch.setattr(drbx.deck, "run_deck", lambda *a, **k: None)
+    assert drbx_main(["run", str(INPUTS / "stellarator_turbulence.toml")]) == 0
+    assert capsys.readouterr().out.splitlines()[-1].endswith("; this backend lists the files it wrote above")
+
+
+@pytest.mark.parametrize("rank, flags", [(0, ["--quiet"]), (1, [])])
+def test_quiet_run_adds_no_report_lines(tmp_path, capsys, monkeypatch, rank, flags):
+    import drbx.deck
+
+    def run(*args, **kwargs):
+        assert kwargs["quiet"]
+        return {"paths": [str(tmp_path / "x.json")]}
+
+    monkeypatch.setattr("drbx.cli.initialize_distributed_runtime", lambda: (rank, 2))
+    monkeypatch.setattr(drbx.deck, "run_deck", run)
+    assert drbx_main(["run", str(INPUTS / "stellarator_turbulence.toml"), *flags]) == 0
+    captured = capsys.readouterr()
+    assert "[drbx]" not in captured.out + captured.err
