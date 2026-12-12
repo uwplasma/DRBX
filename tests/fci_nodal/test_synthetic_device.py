@@ -126,3 +126,31 @@ def test_published_case_is_deterministic(device_case):
     assert main(["build", str(deck), "--verify-only"]) == 0
     with CaseReader(case / "case.nc") as reader:
         assert reader.case_id == before
+
+
+def test_saved_wall_rows_give_the_replayed_owner_hits(device_case, tmp_path):
+    from drbx.deck import load_deck
+    from drbx.fci_nodal.case import _wall_rows
+    from drbx.fci_nodal.case.reference import mms_reference
+    from drbx.fci_nodal.deck import resolve_case_options
+
+    case, deck = device_case
+    options = resolve_case_options(load_deck(deck)[1])
+    saved = case / "tracing" / _wall_rows.FILE
+    assert saved.is_file()  # written by the build
+    with CaseReader(case / "case.nc") as reader:
+        owners = tuple(range(reader.metadata["owners"]))
+
+    def hits(owner_ids):
+        lookup = mms_reference(options, case, owner_ids)[3]
+        return {owner: lookup(owner) for owner in owner_ids}
+
+    loaded = hits(owners)
+    saved.rename(tmp_path / "kept.npz")  # no file: the run replays the trace and writes it again
+    replayed = hits(owners)
+    assert saved.is_file()
+    np.savez(saved, key=np.asarray("built from other inputs"), rows=np.zeros((1, 1)))
+    after_stale = hits(owners)
+    for owner in owners:
+        for other in (replayed, after_stale, hits((owner,))):
+            assert all(a.dtype == b.dtype and a.tobytes() == b.tobytes() for a, b in zip(loaded[owner], other[owner]))
