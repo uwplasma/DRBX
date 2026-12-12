@@ -14,7 +14,6 @@ from .operator import Plan
 from .owner_route_store import addressable, replicate
 from .rank_runtime import sbp_slices
 
-BETA_HAT = 19.29
 
 
 @dataclass(frozen=True)
@@ -116,21 +115,27 @@ def _load_limiter(reader, q, stiffness, *, group="limiter", matrix=None):
         request("forward"),request("reverse"),pack("interval_slots") if levels else None,levels)
 
 
-def load_case_resolution(reader, options, *, devices=None, mms=False, ampere_preconditioner=None):
-    """Place canonical data and rebuild templates using only addressable owner groups."""
-    from ..operators.parallel.case_sparse import load_matrix, path, read_csr
+def case_layout(md):
+    """The canonical nodal layout of a case."""
     from ..operator_build.perp.sbp_setup import _layout
-    from .wall_plan import OwnerWallGrid
-    from .walls import WallOps
-    from ..case._wall_data import CHI,D
 
-    md = reader.metadata
     identity = dict(n=md["resolution"],n_eta=md["eta_planes"])
     if "shape" in md:
         identity["shape"] = md["shape"]
     layout = _layout(identity)
     if layout.P!=md["nodes_per_plane"]:
         raise ValueError("Case node count differs from the canonical layout")
+    return layout
+
+
+def load_case_resolution(reader, options, *, devices=None, mms=False, ampere_preconditioner=None):
+    """Place canonical data and rebuild templates using only addressable owner groups."""
+    from ..operators.parallel.case_sparse import load_matrix, path, read_csr
+    from .wall_plan import OwnerWallGrid
+    from .walls import WallOps
+
+    md = reader.metadata
+    layout = case_layout(md)
     slabs = sbp.SlabLayout(layout.n_eta,options.owner_count)
     if tuple(md["owner_plane_offsets"])!=slabs.edges:
         raise ValueError("Case owner boundaries differ from the canonical partition")
@@ -147,7 +152,7 @@ def load_case_resolution(reader, options, *, devices=None, mms=False, ampere_pre
                for k in ("aee_h","ge_diag")}) for p in owners}
     q.p["B2"] = nodes.put({p:x["B"].ravel()**2 for p,x in metrics.items()},mesh,1)
     data = sbp_slices(mesh,slabs,metrics,setup)
-    shift = BETA_HAT * options.mu if ampere_preconditioner == "shifted" else None
+    shift = options.beta_hat * options.mu if ampere_preconditioner == "shifted" else None
     plans = {p: sbp.build_owner_plan(layout, slabs, p, data[p], c_kappa=opts.laplacian_c_kappa,
                                   shift=shift) for p in owners}
     H = nodes.put({p:v.nodal.Hp[:slabs.counts[p]].ravel()*layout.deta for p,v in plans.items()},mesh,1)
@@ -185,9 +190,10 @@ def load_case_resolution(reader, options, *, devices=None, mms=False, ampere_pre
     heat_rows = {i:read_csr(reader,"endpoint/heat",i,nodes.n) for i in owners}
     heat = load_matrix(reader,mesh,"endpoint/heat",nodes,nodes,matrices=heat_rows)
     electron = _load_limiter(reader,q,heat_rows,group="electron_limiter",matrix=heat)
-    par = NodalPerpendicularParams(replicate(mesh,.00045),replicate(mesh,options.tau),replicate(mesh,D))
+    par = NodalPerpendicularParams(replicate(mesh,options.rho_star),replicate(mesh,options.tau),
+        replicate(mesh,np.asarray(options.D)))
     plan = Plan(_put_plans(list(plans.values()),mesh),par,q.p,
-        replicate(mesh,CHI),q.p["H"]/H,replicate(mesh,.0027),replicate(mesh,BETA_HAT),opts,q.params,
+        replicate(mesh,np.asarray(options.chi)),q.p["H"]/H,replicate(mesh,options.nu),replicate(mesh,options.beta_hat),opts,q.params,
         wall_ops=WallOps(**wall),afc=graph,electron_afc=electron,endpoint=endpoint,runtime_options=options)
     def active(layout):
         return layout.put({p:v>=0 for p,v in layout.ids_by_owner.items()},mesh)

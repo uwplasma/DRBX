@@ -28,10 +28,10 @@ def _solver_scalars(aux):
 
 def _with_root_recovery(action, recover):
     """Discard the optimistic evaluation before inspecting its solver status if roots failed."""
-    def evaluate(*args):
-        result, aux = action(*args)
+    def evaluate(*args, **kwargs):
+        result, aux = action(*args, **kwargs)
         if bool(_local(aux["needs_root_recovery"])):
-            return recover(*args)
+            return recover(*args, **kwargs)
         return result, aux
     return evaluate
 

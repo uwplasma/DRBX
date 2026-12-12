@@ -42,6 +42,7 @@ Most example decks run in under a minute. Reduced-model decks use `drbx run` and
 | [`fci_differentiable.toml`](../examples/inputs/fci_differentiable.toml) | Autodiff versus finite difference through an FCI rollout | 12 s | gradient and finite difference agree to about 1e-10 |
 | [`restartable_diffusion.toml`](../examples/inputs/restartable_diffusion.toml) | Restart (BOUT-style deck) | 5 s | summary, arrays and a restart file; `--restart-in` continues it |
 | [`fci_nodal_mms.toml`](../examples/inputs/fci_nodal_mms.toml) | N16 HSX manufactured solution | Separate case build | `case.nc`, final nodal state and optional static RHS |
+| [`fci_nodal_blob.toml`](../examples/inputs/fci_nodal_blob.toml) | N16 HSX seeded density filament | Separate case build | Final nodal state, particle content per step |
 | [`fci_nodal_movie_case.toml`](../examples/inputs/fci_nodal_movie_case.toml) | N32 HSX density-blob movie | Separate case build and GPU rollout | Case and wall data for the movie data generator |
 
 The Hasegawa-Wakatani deck in full:
@@ -381,8 +382,8 @@ Two-field shifted-torus rollout: reverse-mode gradient in the initial amplitude 
 
 `[model] backend = "fci_nodal"`
 
-Build one NetCDF case and run the selected manufactured solution.
-The example is `examples/inputs/fci_nodal_mms.toml`. See [FCI nodal manufactured solutions](fci_nodal.md).
+Build one NetCDF case and run the selected manufactured solution or a seeded blob.
+The examples are `examples/inputs/fci_nodal_mms.toml` and `examples/inputs/fci_nodal_blob.toml`. See [FCI nodal manufactured solutions](fci_nodal.md).
 
 | Key | Type | Default | Meaning |
 | --- | --- | --- | --- |
@@ -426,6 +427,21 @@ The example is `examples/inputs/fci_nodal_mms.toml`. See [FCI nodal manufactured
 | `mms.device` | `str` | `'auto'` | `auto` advances on the first GPU that JAX finds with local launch and one owner, and on CPU otherwise. Set `cpu` or `gpu` to choose. Explicit `gpu` requires local launch, a GPU-enabled JAX installation and one visible GPU per owner. |
 | `mms.ampere_rtol` | `float` | `2e-13` | Relative residual of the Ampère solve. |
 | `mms.ampere_preconditioner` | `str` | `'shifted'` | `shifted` applies the plane factors of the shifted Ampère operator at unit density (built once per run; 9-10 iterations at resolutions 16-48); `plane` applies those of the Laplacian (33-37 iterations at beta_hat = 1 and 119-141 at the manufactured 19.29). |
+| `physics.tau` | `float` | `1.0` | Ion to electron temperature ratio. Recorded in the case at build time. |
+| `physics.mu` | `float` | `1836.0` | Ion to electron mass ratio. Recorded in the case at build time. |
+| `physics.rho_star` | `float` | `0.00045` | Normalized sound gyroradius. |
+| `physics.beta_hat` | `float` | `19.29` | Normalized plasma beta in Ampère's law. |
+| `physics.nu` | `float` | `0.0027` | Normalized parallel resistivity. |
+| `physics.chi` | `tuple[float, ...]` | `[0.01, 400.0, 11.0, 5.6, 180.0, 0.06]` | Parallel diffusion of n, Te, Ti, Vi, Ve and vorticity. |
+| `physics.D` | `tuple[float, ...]` | `[1e-05, 1.2e-05, 1.4e-05, 0.0, 0.0, 8.000000000000001e-06]` | Perpendicular diffusion of the same six fields. |
+| `physical.center` | `tuple[float, float]` | `required` | Seed center as logical radius u and poloidal angle theta. A `[physical]` table selects the physical run. |
+| `physical.width` | `float` | `required` | Gaussian width on the logical disk. |
+| `physical.amplitude` | `tuple[float, float, float]` | `[0.5, 0.0, 0.0]` | Seed amplitude of n, Te and Ti. |
+| `physical.background` | `tuple[float, float, float]` | `[1.0, 1.0, 1.0]` | Uniform n, Te and Ti, also the exterior state at the wall. |
+| `physical.steps` | `int | None` | `None` | Number of steps. Give exactly one of `steps` and `end_time`. |
+| `physical.end_time` | `float | None` | `None` | Final normalized time; the last step is shortened to reach it. |
+| `physical.wall_law` | `str` | `'floating_wall'` | `floating_wall`, or `conducting_wall` with the default tau, mu and background. |
+| `physical.device` | `str` | `'cpu'` | `cpu`, or `gpu` for one owner on the first visible GPU. |
 
 With scheduler launch, run the driver outside a scheduler step on the host where
 task 0 will run. The command starts exactly one task per owner, forwards the

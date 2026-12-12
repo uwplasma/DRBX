@@ -113,12 +113,12 @@ def _settings(name, *, device, stage_threads=2, host_cpu_devices=1):
         "CUDA_VISIBLE_DEVICES": "",
         "XLA_FLAGS": f"--xla_force_host_platform_device_count={host_cpu_devices}",
     }
-    if name == "mms_run" and device == "gpu":
+    if name in ("mms_run", "physical_run") and device == "gpu":
         # cuSPARSE products replace the scatter-add lowering of the owner CSR products.
         settings.update(JAX_PLATFORMS="cuda,cpu", XLA_PYTHON_CLIENT_PREALLOCATE="false",
                         JAX_BCOO_CUSPARSE_LOWERING="true")
         settings.pop("CUDA_VISIBLE_DEVICES")
-    if name == "mms_run":
+    if name in ("mms_run", "physical_run"):
         settings["XLA_FLAGS"] = f"{os.environ.get('XLA_FLAGS', '')} {settings['XLA_FLAGS']}".lstrip()
         if tuple(map(int, version("jaxlib").split(".")[:2])) >= (0, 10):
             del settings["JAX_ENABLE_COMPILATION_CACHE"], settings["DRBX_DISABLE_COMPILATION_CACHE"]
@@ -188,6 +188,7 @@ def run_mms(case_dir, mms_options, *, stage_threads=2, build_options=None, refer
     if launch == "local" and any(options.get(k) is not None for k in ("rank_rss_limit_bytes","run_timeout_seconds")):
         raise ValueError("Owner rank RSS and timeout options require launch_mode=per_owner")
     controls = segment_controls(options)
+    options["runtime"].check_manufactured()
     with _case_lock(directory):
         case = directory/"case.nc"
         with CaseReader(case) as reader:
@@ -223,3 +224,31 @@ def run_mms(case_dir, mms_options, *, stage_threads=2, build_options=None, refer
         if parts == 1:
             options["checkpoint"] = dict(controls=controls, options=scientific, case_id=case_id)
         return _execute("mms_run", options, run_dir, inputs, env)
+
+
+def run_physical(case_dir, physical_options, *, stage_threads=2):
+    """Advance a seeded initial state on a built case with the local launch."""
+    from ..options import validate_mms_device
+    from .storage import CaseReader
+
+    directory = Path(case_dir).resolve()
+    options = dict(physical_options)
+    device = options.get("device", "cpu")
+    validate_mms_device(device, "local")
+    if type(stage_threads) is not int or stage_threads < 1:
+        raise ValueError("stage_threads must be a positive integer")
+    with _case_lock(directory):
+        with CaseReader(directory/"case.nc") as reader:
+            parts, case_id = reader.metadata["owners"], reader.case_id
+        runtime = options["runtime"]
+        if runtime.owner_count not in (1, parts) or runtime.cpu_device_count not in (1, parts):
+            raise ValueError("Requested runtime owner layout differs from the built case")
+        if device == "gpu" and parts != 1:
+            raise ValueError("[physical] GPU runs require exactly one owner")
+        options["runtime"] = replace(runtime, owner_count=parts, cpu_device_count=parts)
+        scientific = dict(options, runtime=asdict(options["runtime"]))
+        signature = hashlib.sha256(json.dumps([case_id, scientific], sort_keys=True, default=str).encode()).hexdigest()[:20]
+        run_dir = directory/"physical_run"/signature
+        run_dir.mkdir(parents=True, exist_ok=True)
+        env = _settings("physical_run", stage_threads=stage_threads, host_cpu_devices=parts, device=device)
+        return _execute("physical_run", options, run_dir, dict(case=directory/"case.nc", case_id=case_id), env)

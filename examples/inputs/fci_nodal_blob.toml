@@ -1,0 +1,39 @@
+# Seeded density filament on the HSX case that fci_nodal_mms.toml builds (same device settings, same case_dir).
+#   drbx build examples/inputs/fci_nodal_blob.toml
+#   drbx run examples/inputs/fci_nodal_blob.toml
+[model]
+backend = "fci_nodal"
+
+[fci_nodal]
+case_dir = "../../output/nodal_mms_example"
+resolution = 16
+symmetry = "nfp"
+field_periods = 4
+
+[geometry]
+makegrid_path = "hsx/mgrid_res2p5cm_180pln.nc"
+vessel_path = "hsx/vessel_hsx_flare.txt"
+makegrid_currents = [10722.0, 10722.0, 10722.0, 10722.0, 10722.0, 10722.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+rings = 9
+resolution = [16, 16, 16]
+
+[field_filter]
+max_harmonic_per_period = 3
+samples_per_period = 64
+table_grid = [257, 256, 1.02]
+
+# Normalized coefficients; omitted keys (chi, D) take the manufactured-case values.
+[physics]
+tau = 1.0
+mu = 1836.0
+rho_star = 0.00045
+beta_hat = 19.29
+nu = 0.0027
+
+[physical]
+center = [0.5, 0.0]
+width = 0.15
+amplitude = [0.5, 0.0, 0.0]
+background = [1.0, 1.0, 1.0]
+steps = 300
+wall_law = "floating_wall"

@@ -115,6 +115,7 @@ Use a TOML deck with `[model] backend = "fci_nodal"`. The
 | `[fci_nodal]` | `case_dir` holds build and run products. `resolution` sets the nodal resolution and number of eta planes. `symmetry` and `field_periods` set the geometry layout. `owners` sets the number of owner slabs and defaults to one. `threads` is a positive integer and defaults to two. |
 | `[geometry]` | Device paths and currents, polygon `rings` and `polygon_trace_substeps`, dense metric `resolution`, fixed map and fit settings. |
 | `[field_filter]` | `max_harmonic_per_period`, `samples_per_period` and `table_grid` set the shared field table. |
+| `[physics]`, `[physical]` | `[physical]` replaces the manufactured run with a seeded initial-value run; `[physics]` sets its coefficients. See [Physical runs](#physical-runs). |
 | `[mms]` | `wall_law` selects `conducting_wall` or `floating_wall`. `field_profile` selects `wall_flat_temperature` or `prescribed_wall_heat_flux`. `max_steps` caps the advance. `capture_static_rhs` records the initial RHS. The owner launch and device settings select how the advance runs. |
 
 Set the MAKEGRID and vessel paths in `examples/inputs/fci_nodal_mms.toml`.
@@ -312,6 +313,44 @@ deck limits unset. The worker guard and coordinator lifecycle limits still apply
 At resolution 16, two owners in one process (`local`) agree with one owner
 to 2.3e-14 relative after eight steps.
 
+## Physical runs
+
+A `[physical]` table replaces the manufactured run with an initial-value run
+from a seeded state, `examples/inputs/fci_nodal_blob.toml`. `drbx run`
+advances it with the manufactured run's SSPRK3 owner step, AFC limiter,
+polarization and Ampère solves and wall laws, without sources. The time step is
+0.9 of the step bound that `owner_timestep` returns. Give `steps` or `end_time`.
+
+The seed for (n, Te, Ti) is `background + amplitude * exp(-r**2 / width**2)`,
+where r is the distance to `center = [u, theta]` on the logical disk
+x = u cos(theta), y = u sin(theta), and u = 1 is the wall. Flows, the canonical
+electron momentum and the vorticity start at zero. The seed is uniform in
+eta, so it is a filament along the toroidal planes, not along the field: it
+starts with parallel gradients that sound waves and parallel conduction
+remove. The background is also the exterior state of the perpendicular wall
+flux. With `floating_wall`, ions leave at the sound speed or faster, the
+wall carries no current and the wall potential is the floating value.
+
+`[physics]` sets tau, mu, rho_star, beta_hat (Ampère's law), nu (parallel
+resistivity) and the parallel (`chi`) and perpendicular (`D`) diffusion
+coefficients of (n, Te, Ti, Vi, Ve, vorticity). The defaults are the
+manufactured-case values, and the manufactured run requires them.
+`conducting_wall` is linearized about n = Te = Ti = 1 with tau = 1 and
+mu = 1836, so a physical run with it requires those values. A built case
+serves any rho_star, beta_hat, nu, chi and D. tau and mu are recorded in the
+case, so changing them needs a new build.
+
+The run writes the final state to `physical_run/<signature>/owners/` and
+`result.json` with the time, step count, time step, wall time per step,
+the particle content (the Hp-weighted sum of n) after each step and the
+iterations of each polarization and Ampère solve. Runs use the local launch,
+on CPU with any owner count or on one GPU with one owner.
+
+The physical model lacks sheath heat transmission (the floating wall
+removes no gamma n T c_s heat flux), Spitzer-Härm conduction (chi is
+constant), implicit parallel conduction (the explicit bound sets the step),
+neutrals and recycling, sources, and magnetic flutter.
+
 ## Accuracy
 
 The following convergence measurements used the operator before the endpoint change.
@@ -338,11 +377,11 @@ give the same errors to 3 digits, and halving it at N = 16 changes none of them.
 
 ## Known limits
 
-- Only the manufactured-solution run exists on this branch. Physical initial
-  states, physical time evolution and their restart are not implemented;
-  setting `fci_nodal.initial_state` reports the missing physical-state loader.
-  There is no physical sheath with current closure, no IMEX stepping and no
-  coupled neutrals.
+- A physical run starts from the seeded state of `[physical]`. Loading an initial
+  state from a file is not implemented: setting `fci_nodal.initial_state` reports
+  the missing physical-state loader. Restart and snapshots of physical runs,
+  per-owner and scheduler launches of physical runs, a physical sheath with
+  current closure, IMEX stepping and coupled neutrals are not implemented.
 - In parallel transport, the volume sum of the electron particle divergence in
   \(H_p\) equals the signed surface flux. The full particle budget also includes
   face dissipation, perpendicular terms, boundary loads and any manufactured source.

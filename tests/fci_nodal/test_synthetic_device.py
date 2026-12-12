@@ -126,3 +126,75 @@ def test_published_case_is_deterministic(device_case):
     assert main(["build", str(deck), "--verify-only"]) == 0
     with CaseReader(case / "case.nc") as reader:
         assert reader.case_id == before
+
+
+PHYSICAL = dict(center=(.5, 0.), width=.15, amplitude=(.5, 0., 0.), background=(1., 1., 1.), wall_law="floating_wall")
+
+
+@pytest.fixture(scope="module")
+def blob_case(device_case):
+    import jax
+    jax.config.update("jax_enable_x64", True)
+    from drbx.fci_nodal.case._physical_run import setup
+    from drbx.fci_nodal.drb.owner_operator import owner_timestep
+
+    runtime = RuntimeOptions(resolution=16, symmetry="nfp", field_periods=8)
+    inputs = dict(case=device_case[0] / "case.nc")
+    resolution, force, _, project, stage, u = setup(dict(runtime=runtime, physical=PHYSICAL), inputs)
+    options = dict(runtime=runtime, physical=dict(PHYSICAL, amplitude=(0., 0., 0.)))
+    background = setup(options, inputs)[-1]
+    return resolution, force, project, stage, u, background, float(owner_timestep(resolution)[1])
+
+
+def advance(case, u, steps, plan=None):
+    from drbx.fci_nodal.drb.owner_operator import owner_step
+
+    resolution, force, project, stage, *_, dt = case
+    plan = resolution.plan if plan is None else plan
+    for _ in range(steps):
+        u = owner_step(lambda v, m: (force(v, m, plan=plan)[0], None), u, 0., dt, prepare=lambda _: stage,
+                       project=lambda v, m: project(v, m, plan=plan), observe=lambda _: None, m0=stage)[0]
+    return u
+
+
+def weighted(case, values):
+    import jax.numpy as jnp
+
+    resolution = case[0]
+    return jnp.sum(jnp.where(resolution.node_active, resolution.plan.wall_ops.H * values, 0.))
+
+
+def test_deck_runs_a_seeded_blob(device_case):
+    case, deck = device_case
+    physical = deck.parent / "physical.toml"
+    physical.write_text(deck.read_text().replace("[mms]\nstop_after_first = true\n", "")
+                        + "\n[physical]\ncenter = [0.5, 0.0]\nwidth = 0.15\nsteps = 3\n")
+    assert main(["run", str(physical)]) == 0
+    (result,) = (case / "physical_run").glob("*/result.json")
+    summary = json.loads(result.read_text())
+    assert summary["steps"] == len(summary["step_seconds"]) == 3 and len(summary["particles"]) == 4
+    assert summary["dt"] > 0 and np.isfinite(summary["particles"]).all()
+    assert (result.parent / "owners" / "owner0000" / "nodal_state.npy").is_file()
+
+
+def test_blob_run_is_deterministic(blob_case):
+    first, second = (np.asarray(advance(blob_case, blob_case[4], 2)) for _ in range(2))
+    assert np.isfinite(first).all()
+    np.testing.assert_array_equal(first, second)
+
+
+def test_resistivity_tangent_matches_central_difference(blob_case):
+    import jax
+    import jax.numpy as jnp
+    from dataclasses import replace
+
+    plan, u = blob_case[0].plan, blob_case[4]
+
+    def objective(nu):
+        return weighted(blob_case, advance(blob_case, u, 2, replace(plan, nu=nu))[:, 4] ** 2)
+
+    _, tangent = jax.jvp(objective, (plan.nu,), (jnp.ones_like(plan.nu),))
+    h = 1e-3 * plan.nu
+    difference = (objective(plan.nu + h) - objective(plan.nu - h)) / (2 * h)
+    assert jnp.isfinite(tangent) and tangent != 0
+    assert abs(tangent - difference) <= 1e-6 * abs(tangent), (float(tangent), float(difference))
