@@ -1,0 +1,101 @@
+"""Opt-in toroidal sharding of the four-field turbulence step."""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+from drbx.native import stellarator_turbulence as st
+
+ROOT = Path(__file__).resolve().parents[1]
+
+# Runs in a fresh interpreter: the host device count is fixed before JAX starts.
+CASE = r"""
+import json, sys
+import jax
+import numpy as np
+from drbx.geometry import build_rotating_ellipse_geometry
+from drbx.native import fci_operators, stellarator_turbulence as st
+from drbx.native.electromagnetic import EmPhysics
+
+assert jax.local_device_count() == 2
+geometry = build_rotating_ellipse_geometry((6, 8, 4), limiter_radius=0.6)
+physics = EmPhysics(electromagnetic=sys.argv[1] == "electromagnetic")
+if sys.argv[1] == "drop":
+    fci_operators._plane_block_fits = lambda *a, **k: (False, "forced off in the test")
+states, advance = [], st.advance_checked
+
+def keep_states(*args, **kwargs):
+    out = advance(*args, **kwargs)
+    states.append({name: np.asarray(value, dtype=np.float64) for name, value in out[0].field_items()})
+    return out
+
+st.advance_checked = keep_states
+said, runs = [], {}
+for mode in (False, True):
+    runs[mode] = st.run_stellarator_turbulence(geometry, steps=3, dt=2.0e-3, seed=1, sheath_sink=True,
+                                               physics=physics, shard_toroidal=mode, say=said.append)
+half = len(states) // 2
+fields = [f for f in ("density_frames", "omega_frames", "times", "particle_content", "target_flux",
+                      "apar_frames", "energies") if getattr(runs[False], f) is not None]
+print(json.dumps({
+    "state": max(float(np.max(np.abs(a[n] - b[n])) / max(np.max(np.abs(a[n])), 1e-300))
+                 for a, b in zip(states[:half], states[half:]) for n in a),
+    "outputs": max(float(np.max(np.abs(getattr(runs[False], f) - getattr(runs[True], f)))
+                         / max(np.max(np.abs(getattr(runs[False], f))), 1e-300)) for f in fields),
+    "split": sum("split over 2 devices" in line for line in said),
+    "steps": half,
+}))
+"""
+
+
+def _two_device_run(preconditioner: str) -> dict:
+    env = dict(os.environ)
+    env["XLA_FLAGS"] = f"{env.get('XLA_FLAGS', '')} --xla_force_host_platform_device_count=2".strip()
+    env.pop("DRBX_HOST_DEVICE_COUNT", None)
+    env["PYTHONPATH"] = os.pathsep.join([str(ROOT / "src"), env.get("PYTHONPATH", "")])
+    done = subprocess.run([sys.executable, "-c", CASE, preconditioner], capture_output=True, text=True,
+                          env=env, timeout=600, check=False)
+    assert done.returncode == 0, done.stderr[-4000:]
+    return {**json.loads(done.stdout.strip().splitlines()[-1]),
+            "dropped": "plane-block preconditioner skipped" in done.stderr}
+
+
+@pytest.mark.parametrize("preconditioner", ["plane_blocks", "drop", "electromagnetic"])
+def test_split_step_matches_the_single_device_step(preconditioner):
+    # Partitioned sums reorder the additions, so the split run agrees to a few ulp, not bit for bit.
+    result = _two_device_run(preconditioner)
+    assert result["split"] == 1 and result["steps"] == 3
+    assert result["dropped"] == (preconditioner == "drop")
+    assert result["state"] <= 1e-14 and result["outputs"] <= 1e-14, result
+
+
+class _Device:
+    platform = "cpu"
+
+
+@pytest.mark.parametrize("count, mode, shape, expected", [
+    (1, True, (64, 64, 64), None),        # one device: nothing to split
+    (2, False, (64, 64, 64), None),       # off by default
+    (2, True, (6, 8, 4), 2),              # on: any size
+    (2, "auto", (6, 8, 4), None),         # auto: below the threshold
+    (2, "auto", (48, 48, 48), 2),         # auto: at the threshold
+    (4, "auto", (48, 48, 50), None),      # auto: planes do not divide
+])
+def test_device_choice(monkeypatch, count, mode, shape, expected):
+    monkeypatch.setattr(st.jax, "local_devices", lambda: [_Device()] * count)
+    devices = st.toroidal_devices(shape, mode)
+    assert (None if devices is None else len(devices)) == expected
+
+
+def test_planes_that_do_not_divide_are_refused(monkeypatch):
+    monkeypatch.setattr(st.jax, "local_devices", lambda: [_Device()] * 2)
+    with pytest.raises(ValueError, match="3 toroidal planes do not divide among 2 devices"):
+        st.toroidal_devices((6, 8, 3), True)
+    with pytest.raises(ValueError, match="shard_toroidal must be"):
+        st.toroidal_devices((6, 8, 4), "yes")

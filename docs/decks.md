@@ -329,6 +329,7 @@ Density, vorticity and parallel velocities with a GMRES potential inversion on a
 | `run.seed` | `int` | `0` | RNG seed of the initial noise (Hasegawa-Wakatani) or of the seeded mode phases (turbulence). |
 | `run.sheath_sink` | `bool` | `False` | Drain the open (SOL) endpoints with the Bohm sheath sink each step. |
 | `run.frame_stride` | `int` | `1` | Record a frame every this many steps (the last step is always recorded). (steps) |
+| `run.shard_toroidal` | `bool | str` | `False` | Split the state and the plane-block preconditioner over the local devices along the toroidal axis: `true` (the toroidal size must divide by the device count), `"auto"` (only from 48^3 cells, a provisional threshold) or `false`. |
 | `runtime.precision` | `str` | `'float64'` | `float64` or `float32` floating-point precision for the whole run. |
 | `output.directory` | `Path | None` | `None` | Directory for the two result files. Default `./output/<case_name>`; relative paths resolve against the deck file. |
 | `output.case_name` | `str | None` | `None` | File prefix. Default: the deck file name without `.toml`. `--case-name` overrides. |

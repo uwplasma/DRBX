@@ -321,7 +321,7 @@ def four_field_step_limit(
     )
 
 
-def _jit_with_array_arguments(fn, *example_args, min_size: int = 1024):
+def _jit_with_array_arguments(fn, *example_args, min_size: int = 1024, place: Callable | None = None):
     """``jax.jit(fn)`` with the floating-point arrays ``fn`` closes over passed as runtime arguments.
 
     Plain ``jax.jit`` compiles the arrays a closure captures (geometry, metric
@@ -329,7 +329,8 @@ def _jit_with_array_arguments(fn, *example_args, min_size: int = 1024):
     for the four-field step at 24x32x16. Tracing once with ``example_args``
     and evaluating that jaxpr under ``jax.jit`` makes the floating-point ones
     with at least ``min_size`` entries arguments instead. Returns a
-    ``functools.partial`` of the jitted function over those arrays.
+    ``functools.partial`` of the jitted function over those arrays, each
+    passed through ``place`` (a device placement) when it is given.
     """
 
     closed, out_shape = jax.make_jaxpr(fn, return_shape=True)(*example_args)
@@ -338,6 +339,8 @@ def _jit_with_array_arguments(fn, *example_args, min_size: int = 1024):
     # passing them as arguments made the CPU step 1.6x slower at 24x32x16.
     hoist = [jnp.issubdtype(jnp.result_type(c), jnp.floating) and jnp.size(c) >= min_size for c in closed.consts]
     hoisted = [c for c, h in zip(closed.consts, hoist) if h]
+    if place is not None:
+        hoisted = [place(c) for c in hoisted]
 
     def evaluate(values, *args):
         values = iter(values)
@@ -457,6 +460,61 @@ def multi_mode_state(
                           v_ion_parallel=zeros, v_electron_parallel=zeros)
 
 
+# Provisional: on 4 A100 at 64^3 the sharded step took 66 ms against 95 ms on one
+# (identical checksums) and at 32^3 it lost (24.8 ms against 7.7 ms); the
+# crossover between them is not measured yet.
+SHARD_MIN_CELLS = 48 ** 3
+
+
+def toroidal_devices(shape: tuple[int, int, int], shard_toroidal: bool | str) -> tuple | None:
+    """The local devices to split the toroidal axis over, or None to run on one device.
+
+    ``shard_toroidal`` is False (one device), True (every local device; the
+    toroidal size must divide by their count) or "auto" (every local device
+    when there are several, the count divides the toroidal size and the grid
+    has at least ``SHARD_MIN_CELLS`` cells).
+    """
+
+    if shard_toroidal not in (False, True, "auto"):
+        raise ValueError(f"shard_toroidal must be False, True or 'auto', not {shard_toroidal!r}")
+    devices = tuple(jax.local_devices())
+    if shard_toroidal is False or len(devices) < 2:
+        return None
+    nz = int(shape[2])
+    if nz % len(devices):
+        if shard_toroidal is True:
+            raise ValueError(f"shard_toroidal: {nz} toroidal planes do not divide among {len(devices)} devices")
+        return None
+    if shard_toroidal == "auto" and int(np.prod(shape)) < SHARD_MIN_CELLS:
+        return None
+    return devices
+
+
+def toroidal_placement(shape: tuple[int, int, int], devices: tuple) -> Callable:
+    """Place an array on ``devices``: split along its toroidal axis, replicated otherwise.
+
+    Fields of shape (nx, ny, nz, ...) split their third axis and the stacked
+    plane blocks (nz, nx*ny, nx*ny) their first; XLA partitions the step from these placements.
+    """
+
+    from jax.sharding import Mesh, NamedSharding, PartitionSpec
+
+    nx, ny, nz = (int(v) for v in shape)
+    mesh = Mesh(np.asarray(devices), ("z",))
+
+    def place(value):
+        value_shape = jnp.shape(value)
+        if value_shape[:3] == (nx, ny, nz):
+            spec = PartitionSpec(None, None, "z")
+        elif len(value_shape) == 3 and value_shape == (nz, nx * ny, nx * ny):
+            spec = PartitionSpec("z")
+        else:
+            spec = PartitionSpec()
+        return jax.device_put(value, NamedSharding(mesh, spec))
+
+    return lambda tree: jax.tree.map(place, tree)
+
+
 class TurbulenceRun(NamedTuple):
     """Density/vorticity frames plus particle-content and sheath-flux traces."""
 
@@ -472,7 +530,8 @@ class TurbulenceRun(NamedTuple):
 def run_stellarator_turbulence(geometry: FciGeometry3D, *, steps: int, dt: float,
                                amplitude: float = 0.08, seed: int = 0,
                                sheath_sink: bool = False, frame_stride: int = 1,
-                               physics: EmPhysics = EmPhysics(), say: Callable[[str], None] = console_status) -> TurbulenceRun:
+                               physics: EmPhysics = EmPhysics(), shard_toroidal: bool | str = False,
+                               say: Callable[[str], None] = console_status) -> TurbulenceRun:
     """Advance the seeded four-field state; optionally drain open endpoints.
 
     ``dt`` is the largest step: before every chunk of ``frame_stride`` steps it
@@ -480,6 +539,8 @@ def run_stellarator_turbulence(geometry: FciGeometry3D, *, steps: int, dt: float
     line reports each change), so ``times`` holds the actual frame times.
     ``physics.electromagnetic`` adds A_par, magnetic flutter and electron inertia (the evolved
     ``v_electron_parallel`` is then the canonical momentum); the default leaves the electrostatic run unchanged.
+    ``shard_toroidal`` splits the state and the plane blocks over the local
+    devices along the toroidal axis (see :func:`toroidal_devices`); off by default.
     """
 
     parameters = Fci4FieldBlobParameters(rho_star=1.0, mi_over_me=physics.mi_over_me, phi_inversion_tol=5.0e-5,
@@ -501,6 +562,11 @@ def run_stellarator_turbulence(geometry: FciGeometry3D, *, steps: int, dt: float
     jacobian = np.asarray(geometry.cell_metric.J)
     state = multi_mode_state(geometry, amplitude=amplitude, seed=seed)
     phi_guess = jnp.zeros(geometry.shape, dtype=jnp.float64)
+    place = None
+    if devices := toroidal_devices(geometry.shape, shard_toroidal):
+        place = toroidal_placement(geometry.shape, devices)
+        state, phi_guess = place(state), place(phi_guess)
+        say(f"[turbulence] toroidal axis split over {len(devices)} devices ({devices[0].platform})")
     density_frames, omega_frames, times, content, flux = [], [], [], [], []
 
     def step(current, guess, step_dt):
@@ -521,6 +587,7 @@ def run_stellarator_turbulence(geometry: FciGeometry3D, *, steps: int, dt: float
     # passed as arguments, not compiled in as constants.
     advance = _jit_with_array_arguments(
         checked_step(step), (jnp.zeros((), dtype=jnp.int32), state, phi_guess, jnp.asarray(True)), dt,
+        place=place,
     )
     step_limit = jax.jit(lambda current, guess: four_field_step_limit(
         current, guess, geometry=geometry, parameters=parameters, stencil_builder=stencil_builder,
@@ -564,7 +631,7 @@ def run_stellarator_turbulence(geometry: FciGeometry3D, *, steps: int, dt: float
         if int(done) < count:
             # Rerun the failed step with the same hoisting as the loop, so the
             # stored plane blocks stay arguments instead of compiled constants.
-            rerun = _jit_with_array_arguments(step, state_next, phi_next, step_dt)
+            rerun = _jit_with_array_arguments(step, state_next, phi_next, step_dt, place=place)
             failed, failed_phi = rerun(state_next, phi_next, step_dt)
             raise FloatingPointError(_invalid_step_message(state_next, failed, failed_phi, step_index + int(done) + 1,
                                                            time_value + (int(done) + 1) * step_dt, step_dt))
