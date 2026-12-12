@@ -230,6 +230,7 @@ def test_wall_build_routes_saved_cubic_values_and_can_release_them(monkeypatch, 
     layout = SimpleNamespace(P=2, nodes=4)
     rows = np.zeros((4, 10))
     rows[:, 0] = [2, 0, 3, 1]
+    rows[:, 1:4] = np.arange(12).reshape(4, 3) / 13
     rows[:, 4] = [.12, .25, .34, .49]
     rows[:, 6:9] = 1.
     planes = rows[:, 0].astype(int) // layout.P
@@ -261,6 +262,9 @@ def test_wall_build_routes_saved_cubic_values_and_can_release_them(monkeypatch, 
                              require=lambda size, stage, retained: None)
     result = memory._walls(geometry, table, layout, None, 0, 2, planes, jnp.ones(4), budget, 0)
     np.testing.assert_array_equal(result["wall_ids"], np.arange(4))
+    np.testing.assert_array_equal(result["endpoint_hits"], rows[:, 1:4])
+    np.testing.assert_array_equal(result["launch_nodes"], rows[:, 0])
+    assert result["launch_nodes"].dtype == np.int32
     assert seen == [(0, True), (1, True)] + ([(1, False)] if fallback else [])
     assert len(evaluations) == (2 if fallback else 1)
 

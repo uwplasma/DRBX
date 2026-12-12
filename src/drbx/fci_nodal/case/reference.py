@@ -1,60 +1,47 @@
-"""Regenerate the selected MMS fixtures from the deck and committed traces."""
+"""Prepare the manufactured reference from the fitted field and published wall geometry."""
+
 import numpy as np
 
-from ._wall_rows import load_wall_rows, try_save_wall_rows, wall_key, wall_rows
 from .budget import BuildBudget, available_budget
 from .case import _flow
 from .fields import checkpoint_fields
-from .pipeline import field_identity, settings, source_hashes
-from .storage import CaseReader
+from .pipeline import field_identity, source_hashes
 from ..operators.nodal.nodal_layout_specs import build_zernike_core_ring_layout
-from ..operator_build.parallel.driver import build_polygon
 from ..operator_build.perp.memory import sample_perpendicular_slab
+from ..operators.parallel.case_sparse import path
 
 
-class _ReferenceSlabs:
-    def __init__(self, options, layout, edges, provider, owners):
-        self.options, self.layout, self.provider = options, layout, provider
-        self.edges = edges
-        self.parts = len(edges) - 1
-        self.owners = owners
-        self.manifest = dict(N=layout.n, n_eta=layout.n_eta, P=layout.P)
+def wall_geometry(case, owner):
+    """Read only this owner's merged hits, in the order of its wall trace rows."""
+    prefix = path(owner, "parallel/wall_hits/")
+    points = case.read(prefix + "points")
+    launches = case.read(prefix + "launch_nodes")
+    count = case.metadata["hit_counts"][owner]
+    if points.shape != (count, 3) or launches.shape != (count,):
+        raise ValueError("Wall geometry differs from the owner's hit count")
+    if points.dtype.kind != "f" or not np.isfinite(points).all():
+        raise ValueError("Expected finite wall hit coordinates")
+    lo, hi = case.metadata["owner_plane_offsets"][owner:owner+2]
+    width = case.metadata["nodes_per_plane"]
+    if launches.dtype.kind not in "iu" or np.any(launches < lo*width) or np.any(launches >= hi*width):
+        raise ValueError("Expected integer wall launch nodes within the addressable owner")
+    return points, launches
 
-    def read(self, owner, *, leaves):
-        if owner not in self.owners:
-            raise ValueError("MMS requested a nonlocal owner")
-        begin, end = self.edges[owner:owner + 2]
-        slab = sample_perpendicular_slab(self.options, self.layout, begin, end, self.provider)
-        return {name:slab[name] for name in leaves}
 
-
-def mms_reference(options, directory, owner_ids):
-    with CaseReader(directory/"case.nc") as case:
-        meta = case.metadata
-    science, digests = settings(options), source_hashes(options)
-    if science != meta["scientific_settings"] or digests != meta["sources"]:
-        raise ValueError("MMS reference geometry or device inputs differ from the built case")
-    identity = field_identity(science, digests)
+def mms_reference(options, directory, case):
+    meta = case.metadata
+    digests = source_hashes(options)
+    if digests != meta["sources"]:
+        raise ValueError("MMS device inputs differ from the built case")
+    identity = field_identity(meta["scientific_settings"], digests)
     budget = BuildBudget(available_budget(options.memory_budget_bytes))
     fields = checkpoint_fields(options.metric, identity, directory / "tracing", budget,
                                expected_digest=meta["fitted_field_sha256"])
     if fields is None:
         raise FileNotFoundError("MMS requires the fitted evaluator from the case tracing checkpoint")
     layout = build_zernike_core_ring_layout(meta["resolution"], n_eta=meta["eta_planes"])
-    edges = tuple(meta["owner_plane_offsets"])
-    reference = _ReferenceSlabs(options.perpendicular, layout, edges, fields.provider, tuple(owner_ids))
-    key = wall_key(science, digests, meta["fitted_field_sha256"], options.build_devices)
-    rows = load_wall_rows(directory / "tracing", key, layout.P * meta["eta_planes"])
-    if rows is None:  # a case built before the rows were saved, or from other inputs: replay the trace
-        _, wall = build_polygon(options.polygon, checkpoint_dir=directory/"tracing", metric_evaluator=fields.metric,
-                    field_table=fields.table, input_identity=identity, replay_only=True,
-                    memory_budget_bytes=budget.remaining("polygon"), log=lambda *_: None)
-        rows = wall_rows(wall)
-        try_save_wall_rows(directory / "tracing", key, rows)
-    launches = np.asarray(rows[:, 0], dtype=np.int64) // layout.P
-    owner_hits = {}
-    for owner in reference.owners:
-        begin, end = edges[owner:owner + 2]
-        at = np.flatnonzero((launches >= begin) & (launches < end))
-        owner_hits[owner] = (at, rows[at])
-    return fields.evaluator, _flow(), reference, owner_hits.__getitem__
+
+    def slab(begin, end):
+        return sample_perpendicular_slab(options.perpendicular, layout, begin, end, fields.provider)
+
+    return fields.evaluator, _flow(), layout, slab

@@ -113,16 +113,16 @@ def run(options, out, inputs, *, rank=None):
         resolution = load_case_resolution(
             reader, runtime, devices=devices, mms=True, ampere_preconditioner=preconditioner,
         )
-    if (selection := inputs.get("device_selection")) is not None and (rank is None or rank["owner"] == 0):
-        emit_mms_resources(resolution.q.mesh, parts, selection, ranked=rank is not None)
-    log("MMS operators ready", flush=True)
-    max_steps = options.get("max_steps")
-    if max_steps is not None and max_steps<0:
-        raise ValueError("max_steps must be nonnegative")
-    wall_law = options["wall_law"]
-    log("MMS prepare manufactured data", flush=True)
-    data, launches = prepare_case_rows(resolution,inputs["mms_reference"],wall_law=wall_law,
-        field_profile=options["field_profile"],chi=CHI,diffusion=D)
+        if (selection := inputs.get("device_selection")) is not None and (rank is None or rank["owner"] == 0):
+            emit_mms_resources(resolution.q.mesh, parts, selection, ranked=rank is not None)
+        log("MMS operators ready", flush=True)
+        max_steps = options.get("max_steps")
+        if max_steps is not None and max_steps<0:
+            raise ValueError("max_steps must be nonnegative")
+        wall_law = options["wall_law"]
+        log("MMS prepare manufactured data", flush=True)
+        data, launches = prepare_case_rows(resolution,reader,inputs["mms_reference"],wall_law=wall_law,
+            field_profile=options["field_profile"],chi=CHI,diffusion=D)
     if rank is not None:
         from ..drb.rank_runtime import verify_replicas
         verify_replicas(resolution.q.mesh,(resolution.plan,resolution.q.arrays(),data),
@@ -220,6 +220,7 @@ def run(options, out, inputs, *, rank=None):
         guesses = (restored_rows[:, -2], restored_rows[:, -1])
         stats["stages"] = progress["stages"]
         report.update(targets=progress["targets"], seconds=progress["seconds"])
+    observe(u)  # Initial or restored state. The stepper checks each new stage and accepted state.
     start_step = steps
     longest = max(report["seconds"], default=0.)
     interval = controls.get("checkpoint_interval_seconds", 600.)

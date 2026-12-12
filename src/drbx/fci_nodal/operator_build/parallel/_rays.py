@@ -51,12 +51,11 @@ def merge_extrema(ev, extrema):
 class RayCache:
     """Record dense traces in per-plane frames and replay the committed call prefix."""
 
-    def __init__(self, root, options, tracer, *, identity, replay_only=False, check_memory=None, trace_mesh=None, make_fit=None):
+    def __init__(self, root, options, tracer, *, identity, check_memory=None, trace_mesh=None, make_fit=None):
         self.root = root
         self.options = options
         self.check_memory = check_memory
         self.tracer = tracer
-        self.replay_only = replay_only
         self.trace_mesh = trace_mesh
         self.entries = {}
         self._plane_archive = None
@@ -65,7 +64,7 @@ class RayCache:
         self.ledger = dict(new_rays=0, cap=options.max_rays, calls=[],
                            identity=json.loads(json.dumps(identity, allow_nan=False)))
         header = dict(identity=self.ledger['identity'], cap=options.max_rays)
-        self._journal = RayJournal(root, header, replay_only, check_memory, make_fit)
+        self._journal = RayJournal(root, header, check_memory, make_fit)
         # Replay exposes exactly the keys visible at the original call boundary.
         self._replay = self._journal.calls
 
@@ -95,7 +94,7 @@ class RayCache:
         self._frame_reader.close()
 
     def _append_call(self, call):
-        if self.replay_only or self._replay:
+        if self._replay:
             raise RuntimeError('Cannot extend this ray checkpoint')
         self._journal.append(len(self.ledger['calls']), call)
         self.ledger['calls'].append(call)
@@ -253,8 +252,6 @@ class RayCache:
             found.update(replayed)
             missing = []
         if missing:
-            if self.replay_only:
-                raise ValueError(f'Polygon replay has no committed rays for {label!r}')
             if self._plane_archive is None:
                 raise RuntimeError('A tracing call must belong to a polygon plane')
             self.check_call_budget(len(missing))

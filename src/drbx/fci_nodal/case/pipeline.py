@@ -86,9 +86,6 @@ def _assemble(options, directory):
     print("Building indexed geometry", flush=True)
     indexed = build_indexed_geometry(options.geometry, evaluator=fields.evaluator,
             polygon_faces=faces, polygon_wall=wall, memory_budget_bytes=budget.remaining("geometry"))
-    from ._wall_rows import save_wall_rows, wall_key, wall_rows
-    save_wall_rows(tracing, wall_key(science, digests, RayJournal.fit_digest_at(tracing), options.build_devices),
-                   wall_rows(wall))
     del faces, wall
     print("Constructing parallel operators", flush=True)
     parallel = build_parallel(options.parallel, indexed, fields.evaluator, edges,

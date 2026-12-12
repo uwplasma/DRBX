@@ -19,6 +19,14 @@ def test_supported_operator_options(runtime_module):
                 replace(options, **{name: value})
 
 
+def test_ssprk3_observes_each_new_state_once(runtime_module):
+    step = runtime_module("drb.stepper").ssprk3_step
+    seen = []
+    u, _, _ = step(lambda u, t: (1., None), 1., 0., 1., prepare=lambda t: t,
+                   project=lambda u, t: u, observe=seen.append, m0=0.)
+    assert seen == [2., 1.5, u]
+
+
 def test_ssprk3_scalar_third_order(runtime_module):
     import math
 

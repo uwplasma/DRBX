@@ -18,9 +18,8 @@ def test_previous_trace_requires_a_fresh_build(tmp_path):
 
     with pytest.raises(ValueError, match="Start a fresh trace"):
         RayJournal.read_fit(tmp_path, "same inputs")
-    for replay_only in (False, True):
-        with pytest.raises(ValueError, match="Start a fresh trace"):
-            RayJournal(tmp_path, header, replay_only, None)
+    with pytest.raises(ValueError, match="Start a fresh trace"):
+        RayJournal(tmp_path, header, None)
     assert path.read_bytes() == original
 
 
@@ -29,7 +28,7 @@ def test_journal_authenticates_fit_and_recovers_truncated_call(tmp_path):
     payload = bytes(range(256)) * 64
     pending = tmp_path / "calls.journal.tmp"
     pending.write_bytes(b"interrupted initial checkpoint")
-    journal = RayJournal(tmp_path, header, False, None, lambda: payload)
+    journal = RayJournal(tmp_path, header, None, lambda: payload)
     assert not pending.exists()
     assert RayJournal.read_fit(tmp_path, "original inputs", journal.fit_digest) == payload
     with pytest.raises(ValueError, match="inputs differ"):
@@ -46,11 +45,11 @@ def test_journal_authenticates_fit_and_recovers_truncated_call(tmp_path):
     with journal.path.open("ab") as stream:
         stream.write(b"partial call")
     checks = []
-    resumed = RayJournal(tmp_path, header, False, lambda count, _: checks.append(count))
+    resumed = RayJournal(tmp_path, header, lambda count, _: checks.append(count))
     assert list(resumed.calls) == [{"rays": 2}]
     assert 0 < checks[0] < len(payload)
     resumed.append(1, {"rays": 3})
-    assert list(RayJournal(tmp_path, header, True, None).calls) == [{"rays": 2}, {"rays": 3}]
+    assert list(RayJournal(tmp_path, header, None).calls) == [{"rays": 2}, {"rays": 3}]
     with journal.path.open("r+b") as stream:
         stream.readline()
         stream.write(b"!")

@@ -200,7 +200,7 @@ def _bind_stages(context):
 
 
 def build_polygon(options, *, checkpoint_dir, metric_evaluator, field_table, input_identity, memory_budget_bytes=None,
-                  replay_only=False, log=print, make_fit=None):
+                  log=print, make_fit=None):
     """Build repaired face and merged physical wall rows on the coordinating process."""
     root = PurePosixPath()
     metric_payload = metric_evaluator.to_cache_payload()
@@ -212,7 +212,7 @@ def build_polygon(options, *, checkpoint_dir, metric_evaluator, field_table, inp
     identity = dict(input=input_identity, polygon=polygon,
                     field_filter=field_table.spec.as_dict(), dense_steps=steps,
                     trace_scheme_revision=TRACE_SCHEME_REVISION)
-    rays = RayCache(Path(checkpoint_dir), options, partial(_polygon_kernels.trace, checkpoint_wave=True), identity=identity, replay_only=replay_only,
+    rays = RayCache(Path(checkpoint_dir), options, partial(_polygon_kernels.trace, checkpoint_wave=True), identity=identity,
                     check_memory=state.require if memory_budget_bytes is not None else None, trace_mesh=mesh, make_fit=make_fit)
     try:
         stages = _bind_stages(_context(state, ev, options, rays, log))

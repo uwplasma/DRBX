@@ -232,6 +232,8 @@ def write_operators(writer, *, options, layout, edges, parallel, perp, evaluator
                 writer.write_chunks(path(owner,key), raw.shape, raw.dtype, raw.chunks)
             else:
                 write(key,raw)
+        write("parallel/wall_hits/points", q["endpoint_hits"])
+        write("parallel/wall_hits/launch_nodes", q["launch_nodes"])
         for name, blocks in q["wall_fields"].items():
             writer.write_chunks(path(owner, "parallel/wall_hits/"+name),
                                 (len(q["wall_ids"]),), np.float64, blocks)

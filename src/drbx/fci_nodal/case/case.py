@@ -189,7 +189,14 @@ def run_mms(case_dir, mms_options, *, stage_threads=2, build_options=None, refer
     controls = segment_controls(options)
     with _case_lock(directory):
         case = directory/"case.nc"
+        if not case.is_file():
+            raise ValueError(f"No published case at {directory}. Run drbx build with this deck first.")
         with CaseReader(case) as reader:
+            if build_options is not None:
+                from .pipeline import settings
+
+                if reader.metadata["scientific_settings"] != settings(build_options):
+                    raise ValueError("Built case scientific settings differ from the deck")
             parts = reader.metadata["owners"]
             case_id = reader.case_id
         runtime = options["runtime"]

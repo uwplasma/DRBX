@@ -5,7 +5,7 @@ import pytest
 from drbx.fci_nodal.case.storage import CaseReader, CaseWriter
 
 
-@pytest.mark.parametrize("version", [1, 2])
+@pytest.mark.parametrize("version", [1, 2, 3])
 def test_previous_case_requires_a_fresh_build(tmp_path, monkeypatch, version):
     from drbx.fci_nodal.case import storage
 
@@ -14,7 +14,7 @@ def test_previous_case_requires_a_fresh_build(tmp_path, monkeypatch, version):
         previous.setattr(storage, "SCHEMA", f"drbx.fci_nodal.case.v{version}")
         with CaseWriter(path) as writer:
             writer.write("value", 1)
-    with pytest.raises(ValueError, match="new case directory"):
+    with pytest.raises(ValueError, match="Run drbx build"):
         CaseReader(path)
 
 
@@ -88,3 +88,22 @@ def test_owner_checksums_cover_non_mass_arrays(tmp_path):
         np.testing.assert_array_equal(reader.read("owners/0001/mass/parallel"), [1., 2.])
         with pytest.raises(ValueError, match="checksum.*layout/hit_ids"):
             reader.read("owners/0001/layout/hit_ids")
+
+
+def test_wall_geometry_reads_only_the_requested_owner_in_hit_order(tmp_path):
+    from drbx.fci_nodal.case.reference import wall_geometry
+    from drbx.fci_nodal.operators.parallel.case_sparse import path
+
+    points = np.arange(9).reshape(3, 3) / 11
+    launches = np.array([19, 16, 19], np.int32)
+    metadata = dict(hit_counts=[7, 3, 0], owner_plane_offsets=[0, 4, 8, 12], nodes_per_plane=4)
+    with CaseWriter(tmp_path / "case.nc", metadata) as writer:
+        # Owner zero is deliberately absent, as on a rank that cannot read its rows.
+        for owner, count in ((1, 3), (2, 0)):
+            writer.write(path(owner, "parallel/wall_hits/points"), points[:count])
+            writer.write(path(owner, "parallel/wall_hits/launch_nodes"), launches[:count])
+    with CaseReader(tmp_path / "case.nc") as reader:
+        for owner, count in ((1, 3), (2, 0)):
+            hits, nodes = wall_geometry(reader, owner)
+            np.testing.assert_array_equal(hits, points[:count])
+            np.testing.assert_array_equal(nodes, launches[:count])

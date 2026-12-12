@@ -310,7 +310,12 @@ def _build_records(geometry, layout, table, by_plane, first_plane, cache, budget
 def _walls(geometry, table, layout, evaluator, a, b, planes, h0, budget, retained):
     ids = np.flatnonzero((planes>=a)&(planes<b))
     h,blocks,windows = [],[],[]
+    # Keep the final merged geometry in the same order as the wall trace rows.
+    geometry_bytes = len(ids) * (3 * 8 + 4)
+    budget.require(geometry_bytes, "Wall hit geometry", retained=retained)
+    retained += geometry_bytes
     endpoint_hits = np.empty((len(ids),3))
+    launch_nodes = np.empty(len(ids), np.int32)
     fields = {name:[] for name in ("flux","leg","area_ratio")}
     per_row = 224*table.width + 4096
     budget.require(per_row, "One wall observation", retained=retained)
@@ -325,7 +330,9 @@ def _walls(geometry, table, layout, evaluator, a, b, planes, h0, budget, retaine
         at = ids[start:start+chunk]
         f = take_columns(geometry,'wall',at,tuple(range(10)))
         owners = f[:len(at),0]
-        endpoint_hits[start:start+len(at)] = np.asarray(f[:len(at),1:4])
+        geometry_rows = np.asarray(f[:len(at), :4])
+        launch_nodes[start:start+len(at)] = geometry_rows[:, 0]
+        endpoint_hits[start:start+len(at)] = geometry_rows[:, 1:]
         prepared = evaluate_rows(table,owners,f[:len(at),4:6])
         windows.extend(_stencil_windows(prepared,owners,start,False))
         if cubic is not None:
@@ -368,7 +375,8 @@ def _walls(geometry, table, layout, evaluator, a, b, planes, h0, budget, retaine
             blocks.append((active+(p-a)*layout.P,lu,piv))
             retained += active.nbytes+lu.nbytes+piv.nbytes
     return dict(H=DeviceVector(h), wall_ids=ids, blocks=blocks, wall_fields=fields,
-                endpoint_hits=endpoint_hits, Rwall=RowCSR((len(ids),layout.nodes),windows),dirichlet_grams=grams)
+                endpoint_hits=endpoint_hits, launch_nodes=launch_nodes,
+                Rwall=RowCSR((len(ids),layout.nodes),windows),dirichlet_grams=grams)
 
 
 def build_parallel(options, geometry, evaluator, edges, *, memory_budget_bytes):

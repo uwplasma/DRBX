@@ -165,7 +165,7 @@ def resolve_case_options(config):
     return options
 
 
-def _check_publication(case_dir, options, *, verify_only=False):
+def _verify_publication(case_dir, options):
     from .case.pipeline import settings
     from .case.storage import CaseReader
 
@@ -175,8 +175,7 @@ def _check_publication(case_dir, options, *, verify_only=False):
     with CaseReader(path) as reader:
         if reader.metadata["scientific_settings"] != settings(options):
             raise ValueError("Built case scientific settings differ from the deck")
-        if verify_only:
-            reader.verify_all()
+        reader.verify_all()
     return path
 
 
@@ -187,7 +186,7 @@ def build(config, say, *, verify_only=False):
     case_dir = config["fci_nodal"].case_dir.resolve()
     options = resolve_case_options(config)
     if verify_only:
-        manifest = _check_publication(case_dir, options, verify_only=True)
+        manifest = _verify_publication(case_dir, options)
         say(f"verified {manifest}")
         return manifest
     for path in (options.metric.makegrid_path, options.metric.vessel_path):
@@ -211,7 +210,6 @@ def run(config, say):
 
     case_dir = config["fci_nodal"].case_dir.resolve()
     options = resolve_case_options(config)
-    _check_publication(case_dir, options)
     mms = config["mms"]
     run_options = dict(runtime=options.runtime, field_profile=mms.field_profile, wall_law=mms.wall_law,
                        max_steps=mms.max_steps, stop_after_first=mms.stop_after_first,

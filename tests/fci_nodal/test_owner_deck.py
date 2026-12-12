@@ -77,8 +77,9 @@ def test_polygon_trace_substeps_are_independent_and_bind_the_case(tmp_path):
     assert custom.polygon.numerical_options() == selected.polygon.numerical_options()
     assert settings(custom) == settings(selected)
     assert main(["build", str(deck), "--verify-only", "--set", "geometry.polygon_trace_batch_size=256"]) == 0
-    with pytest.raises(SystemExit, match="scientific settings differ"):
-        main(["build", str(deck), "--verify-only", "--set", "geometry.polygon_trace_substeps=16"])
+    for command in (["build", str(deck), "--verify-only"], ["run", str(deck)]):
+        with pytest.raises(SystemExit, match="scientific settings differ"):
+            main([*command, "--set", "geometry.polygon_trace_substeps=16"])
 
 
 @pytest.mark.parametrize("value", ["0", "-1", "1.5", "true"])
@@ -236,10 +237,6 @@ def test_deck_forwards_run_settings_and_device_selection(tmp_path, monkeypatch, 
                                                         visible, expected, selection):
     deck = write_deck(tmp_path, owner_setting, tables=f"[mms]\n{settings}")
     _, config = load_deck(deck)
-    publication = tmp_path / "case/case.nc"
-    publication.parent.mkdir(parents=True)
-    publication.touch()
-    monkeypatch.setattr(nodal_deck, "_check_publication", lambda *_: None)
     monkeypatch.setattr(nodal_deck, "gpu_visible", lambda: visible)
 
     def run_mms(directory, options, *, stage_threads, build_options):
@@ -285,10 +282,6 @@ def test_verify_only_without_a_case(tmp_path):
 def test_deck_forwards_ampere_solve_settings(tmp_path, monkeypatch):
     deck = write_deck(tmp_path, tables='[mms]\nampere_preconditioner = "plane"\nampere_rtol = 1e-12')
     _, config = load_deck(deck)
-    publication = tmp_path / "case/owner_inputs/receipt.json"
-    publication.parent.mkdir(parents=True)
-    publication.touch()
-    monkeypatch.setattr(nodal_deck, "_check_publication", lambda *_: None)
     seen = {}
     monkeypatch.setattr(case, "run_mms", lambda _, options, **__: seen.update(options) or {"steps": 1, "time": .001})
     nodal_deck.run(config, lambda _: None)

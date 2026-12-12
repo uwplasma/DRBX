@@ -11,7 +11,7 @@ from netCDF4 import Dataset
 import numpy as np
 
 
-SCHEMA = "drbx.fci_nodal.case.v3"
+SCHEMA = "drbx.fci_nodal.case.v4"
 
 
 def _json(value):
@@ -238,7 +238,7 @@ class CaseReader:
                 raise ValueError("Case manifest checksum mismatch")
             data = json.loads(manifest)
             if data["schema"] != SCHEMA:
-                raise ValueError(f"Unsupported case schema {data['schema']}. Run drbx build in a new case directory.")
+                raise ValueError(f"Unsupported case schema {data['schema']}. Run drbx build to regenerate case.nc.")
             self.entries = data["arrays"]
             self.metadata = {k:v for values in sections.values() for k,v in values.items()}
         except BaseException:

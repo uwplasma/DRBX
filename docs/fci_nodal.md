@@ -151,7 +151,7 @@ settings, device-input digests and stored operator contents.
 In Python, `build_case(options, case_dir)` returns the published NetCDF path.
 `run_mms(case_dir, mms_options, build_options=options)` uses that file and
 regenerates the requested manufactured profile from the original device inputs
-and tracing checkpoints. It returns the owner state directory and summary fields.
+and fitted field checkpoint. It returns the owner state directory and summary fields.
 
 Set `[field_filter].filter_map = true` only for filtered verification
 geometry. It keeps the field filter’s eta harmonics in the solved map’s
@@ -172,7 +172,7 @@ operator assembly in memory.
 | `case.nc:/grid` | Resolution, symmetry, period count `nfp` and owner plane boundaries |
 | `case.nc:/shared` | Model parameters, reference magnetic field and perpendicular penalties |
 | `owners/<id>/layout` | Record and wall-hit ownership |
-| `owners/<id>/parallel/{nodal,faces,wall_hits,mass_solve}` | Sparse weak forms, face quadrature, interpolation, wall observations and local mass factors |
+| `owners/<id>/parallel/{nodal,faces,wall_hits,mass_solve}` | Sparse weak forms, face quadrature, interpolation, wall observations, merged hit coordinates, launch node IDs and local mass factors |
 | `owners/<id>/endpoint` | Weak mapped gradient, surface trace, wall traction and heat transfer, quadrature weights and electron heat stiffness |
 | `owners/<id>/{perpendicular,mass,wall,limiter,electron_limiter}` | Metric and SBP coefficients, parallel mass, boundary maps and flux-correction connectivity |
 
@@ -182,15 +182,18 @@ same weak gradient and wall trace. Wall fluxes use a 4 × 4 surface rule per
 angular cell. Electron heat diffusion includes the traced cut-segment energy
 and its prescribed surface load. Algebraic flux correction uses the stiffness
 of each scalar, and the step size is 0.9 times the smallest scalar positivity
-bound. This operator layout requires a v3 case and a fresh trace. For the first
-build after upgrading, point the deck's `case_dir` at a new directory and run
-`drbx build`. Subsequent builds can resume from the new tracing checkpoints.
+bound. The v4 case stores the wall geometry needed for MMS. Rebuild older
+`case.nc` files with `drbx build`. Matching v3 tracing checkpoints can be
+reused. For earlier trace formats, start in a new case directory.
 Each owner also stores its rows of the nodal transposes `CT` and `BT`.
 The Dirichlet stiffness includes the wall contribution. The velocity update
 combines the prescribed wall load and stiffness action before dividing by
 the perpendicular mass.
-MMS restores the fitted continuous field and replays the ray checkpoints to recover
-physical wall hit points before advancing the selected wall law.
+MMS restores the fitted continuous field from the header of `tracing/calls.journal`.
+Each rank reads `points` (three logical coordinates) and `launch_nodes` (global
+node indices) for its owners in the same order as the wall trace rows.
+The manufactured field and wall fluxes are evaluated for the selected profile.
+MMS does not read ray frames or reassemble polygons.
 
 Polygon construction keeps its meshes, quadrature, wall rows and repaired
 geometry in the build process. Dense ray checkpoints live in the case's
@@ -200,8 +203,8 @@ metric, sampled field table, interpolation coefficients and magnetic-field
 normalization once. Its SHA-256 digest binds this fit to `case.nc`. After
 flushing a complete call, the controller appends its seed keys, byte ranges
 and checksums. A restart restores the same fitted field, recomputes the
-polygons and replays the committed rays in their original order. A read-only
-replay checks the original inputs and fit identity.
+polygons and replays the committed rays in their original order. The build
+checks the original inputs and fit identity before resuming.
 
 Before wall refinement, the builder selects in-scope cell sides with more than
 1% unresolved flux and no positive plane-seeded wall flux. It replaces those

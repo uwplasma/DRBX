@@ -211,5 +211,5 @@ def owner_timestep(resolution):
 
 
 def owner_step(rhs,U,t,h,*,prepare,project,observe,m0):
-    """Advance the owner state with the same SSPRK3 stage and projection order."""
+    """Advance an already validated owner state and observe each newly projected state."""
     return ssprk3_step(rhs,U,t,h,prepare=prepare,project=project,observe=observe,m0=m0)

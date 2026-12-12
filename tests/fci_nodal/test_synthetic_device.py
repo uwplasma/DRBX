@@ -128,59 +128,17 @@ def test_published_case_is_deterministic(device_case):
         assert reader.case_id == before
 
 
-def test_saved_wall_rows_give_the_replayed_owner_hits(device_case, tmp_path, monkeypatch):
-    from drbx.deck import load_deck
-    from drbx.fci_nodal.case import _wall_rows
-    from drbx.fci_nodal.case.reference import mms_reference
-    from drbx.fci_nodal.deck import resolve_case_options
+def test_published_hits_follow_the_wall_trace_planes(device_case):
+    from drbx.fci_nodal.case.reference import wall_geometry
 
-    case, deck = device_case
-    options = resolve_case_options(load_deck(deck)[1])
-    saved = case / "tracing" / _wall_rows.FILE
-    assert saved.is_file()  # written by the build
+    case, _ = device_case
+    assert not (case / "tracing" / "wall_rows.npz").exists()
     with CaseReader(case / "case.nc") as reader:
-        owners = tuple(range(reader.metadata["owners"]))
-
-    def hits(owner_ids):
-        lookup = mms_reference(options, case, owner_ids)[3]
-        return {owner: lookup(owner) for owner in owner_ids}
-
-    from drbx.fci_nodal.case import reference
-
-    replay = reference.build_polygon
-
-    def no_replay(*args, **kwargs):
-        raise AssertionError("the saved rows were rejected")
-
-    monkeypatch.setattr(reference, "build_polygon", no_replay)
-    loaded = hits(owners)  # from the file the build wrote, without replaying
-    replays = []
-
-    def counted(*args, **kwargs):
-        replays.append(1)
-        return replay(*args, **kwargs)
-
-    monkeypatch.setattr(reference, "build_polygon", counted)
-    from dataclasses import replace
-
-    other = replace(options, build_devices=options.build_devices + 1)
-    lookup = mms_reference(other, case, owners)[3]  # the rows depend on the build's device count: replay
-    assert replays == [1]
-    other_hits = {owner: lookup(owner) for owner in owners}
-    monkeypatch.setattr(reference, "build_polygon", replay)
-    saved.rename(tmp_path / "kept.npz")  # no file: the run replays the trace and writes it again
-    replayed = hits(owners)
-    assert saved.is_file()
-    np.savez(saved, key=np.asarray("built from other inputs"), rows=np.zeros((1, 1)))
-    after_stale = hits(owners)
-    saved.unlink()  # a read-only case built before the rows were saved: replay, warn, do not fail
-    saved.parent.chmod(0o500)
-    try:
-        with pytest.warns(RuntimeWarning, match="later runs will replay"):
-            read_only = hits(owners)
-    finally:
-        saved.parent.chmod(0o700)
-    assert not saved.exists()
-    for owner in owners:
-        for other in (other_hits, replayed, after_stale, read_only, hits((owner,))):
-            assert all(a.dtype == b.dtype and a.tobytes() == b.tobytes() for a, b in zip(loaded[owner], other[owner]))
+        width = reader.metadata["nodes_per_plane"]
+        nodes = width * reader.metadata["eta_planes"]
+        for owner in range(reader.metadata["owners"]):
+            points, launches = wall_geometry(reader, owner)
+            trace = read_csr(reader, "parallel/wall_hits/trace", owner, nodes)
+            assert trace.shape[0] == len(points) == len(launches)
+            np.testing.assert_array_equal(trace.indices // width,
+                                          np.repeat(launches // width, np.diff(trace.indptr)))

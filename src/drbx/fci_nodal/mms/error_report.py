@@ -26,8 +26,6 @@ def owner_masks(resolution, launches):
     masks = {}
     for p,ids in resolution.q.nodes.ids_by_owner.items():
         indices = launches[p]-ids[0]
-        if np.any(indices<0) or np.any(indices>=np.count_nonzero(ids>=0)):
-            raise ValueError("Wall launch outside the addressable owner")
         touch = touched[p].copy()
         touch[indices] = True
         masks[p] = (ids>=0,touch)
