@@ -476,6 +476,16 @@ def toroidal_devices(shape: tuple[int, int, int], shard_toroidal: bool | Literal
     nz = int(shape[2])
     if nz % len(devices):
         raise ValueError(f"shard_toroidal: {nz} toroidal planes do not divide among {len(devices)} devices")
+    # A cached Gloo collective on one rank and a fresh compile on another
+    # can hang on replay. Do not change process-wide JAX settings here.
+    if (shard_toroidal == "global" and devices[0].platform == "cpu"
+            and jax.process_count() > 1 and jax.__version__ == "0.12.1"
+            and jax.config.jax_enable_compilation_cache and jax.config.jax_compilation_cache_dir):
+        raise RuntimeError(
+            "JAX 0.12.1 can hang on cached multi-process CPU collectives. "
+            "Set DRBX_DISABLE_COMPILATION_CACHE=1 and JAX_ENABLE_COMPILATION_CACHE=false "
+            "before starting every rank."
+        )
     return devices
 
 

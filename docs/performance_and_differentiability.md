@@ -111,6 +111,18 @@ from different machines can coexist in the same output directory.
 
 ### HPC and multi-node runtime settings
 
+For the electrostatic four-field Python driver, initialize JAX distributed
+before creating arrays and pass `shard_toroidal="global"` on every rank.
+Use identical inputs, a toroidal cell count divisible by the global device
+count and one output writer. The deck switch only selects local devices.
+
+On JAX 0.12.1, a second multi-process CPU run can hang when one rank
+loads a cached collective and another compiles it. Set
+`DRBX_DISABLE_COMPILATION_CACHE=1` and `JAX_ENABLE_COMPILATION_CACHE=false`
+on every rank before starting Python. The driver checks this combination
+before building the global preconditioner. Single-process runs can keep
+their cache.
+
 One process steps over the devices it sees, the GPUs of a node or the CPU
 devices of `host_device_count`. Set these through `configure_jax_runtime(...)`
 or the environment before JAX is imported:

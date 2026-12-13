@@ -184,3 +184,23 @@ def test_global_placement_is_explicit_and_electrostatic(monkeypatch):
     with pytest.raises(ValueError, match="electrostatic"):
         st.run_stellarator_turbulence(None, steps=1, dt=1.e-3, shard_toroidal="global",
                                      physics=st.EmPhysics(electromagnetic=True))
+
+
+def test_cached_cpu_collective_preflight(monkeypatch):
+    from types import SimpleNamespace
+
+    devices = (_Device(), _Device())
+    config = SimpleNamespace(jax_enable_compilation_cache=True, jax_compilation_cache_dir="cache")
+    runtime = SimpleNamespace(devices=lambda: devices, local_devices=lambda: devices,
+                              process_count=lambda: 2, config=config, __version__="0.12.1")
+    monkeypatch.setattr(st, "jax", runtime)
+    shape = (6, 8, 4)
+    with pytest.raises(RuntimeError, match="DRBX_DISABLE_COMPILATION_CACHE"):
+        st.toroidal_devices(shape, "global")
+    assert config.jax_enable_compilation_cache
+    assert st.toroidal_devices(shape, True) == devices
+    config.jax_enable_compilation_cache = False
+    assert st.toroidal_devices(shape, "global") == devices
+    config.jax_enable_compilation_cache = True
+    runtime.process_count = lambda: 1
+    assert st.toroidal_devices(shape, "global") == devices
