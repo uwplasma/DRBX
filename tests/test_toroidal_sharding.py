@@ -163,3 +163,16 @@ def test_deck_union_keys_take_the_first_type_the_value_fits(tmp_path):
     assert _coerce(bool | str, "auto", "key", tmp_path) == "auto"
     with pytest.raises(ValueError):
         _coerce(bool | int, "text", "key", tmp_path)
+
+
+def test_global_placement_is_explicit_and_electrostatic(monkeypatch):
+    devices = (_Device(), _Device())
+    monkeypatch.setattr(st.jax, "local_devices", lambda: devices[:1])
+    monkeypatch.setattr(st.jax, "devices", lambda: devices)
+    assert st.toroidal_devices((6, 8, 4), True) is None
+    assert st.toroidal_devices((6, 8, 4), "global") == devices
+    with pytest.raises(ValueError, match="do not divide"):
+        st.toroidal_devices((6, 8, 3), "global")
+    with pytest.raises(ValueError, match="electrostatic"):
+        st.run_stellarator_turbulence(None, steps=1, dt=1.e-3, shard_toroidal="global",
+                                     physics=st.EmPhysics(electromagnetic=True))
