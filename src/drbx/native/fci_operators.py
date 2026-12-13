@@ -2046,6 +2046,7 @@ def build_plane_block_preconditioner(
     inverse: bool = True,
     place=None,
     mesh=None,
+    global_blocks=False,
 ):
     """Exact solves of the toroidal-plane blocks of a linear operator, as a flat preconditioner.
 
@@ -2082,9 +2083,23 @@ def build_plane_block_preconditioner(
     if max_factor_bytes is not None:
         fits = size <= max_factor_bytes
         where = f"{size / 1e9:.1f} GB of blocks above max_factor_bytes = {max_factor_bytes / 1e9:.1f} GB"
-    else:
+    elif mesh is None:
         fits, where = _plane_block_fits((nx, ny, nz), inverse, _target_device())
-    if mesh is not None and mesh.is_multi_process:
+    else:
+        from solvax import block_jacobi_bytes
+
+        storage = block_jacobi_bytes(shape, 2, inverse=inverse, devices=mesh.size, columns=32)
+        peak = storage["peak"]
+        local = mesh.local_devices
+        if local[0].platform == "cpu":
+            available = _free_bytes(None)
+            peak *= len(local) * _local_tasks()
+        else:
+            budgets = [_free_bytes(device) for device in local]
+            available = None if None in budgets else min(budgets)
+        fits = peak <= (2e9 if available is None else 0.5 * available)
+        where = f"estimated plane-block peak {peak / 1e9:.2f} GB exceeds memory budget"
+    if (global_blocks and jax.process_count() > 1) or (mesh is not None and mesh.is_multi_process):
         from jax.experimental.multihost_utils import process_allgather
 
         # All ranks must take the same branch before probing the operator.

@@ -146,6 +146,7 @@ def build_four_field_phi_solver(
     use_plane_blocks: bool = False,
     place: Callable | None = None,
     block_mesh=None,
+    global_blocks: bool = False,
 ) -> PerpLaplacianInverseSolver:
     """Build the GMRES inverter for the perpendicular Laplacian.
 
@@ -182,7 +183,7 @@ def build_four_field_phi_solver(
         face_bc = radial_dirichlet_face_bc(geometry)
         solver.plane_preconditioner = build_plane_block_preconditioner(
             lambda phi: solver._apply_A(phi, face_bc, CutWallBC3D.empty(), False),
-            geometry.shape, place=place, mesh=block_mesh,
+            geometry.shape, place=place, mesh=block_mesh, global_blocks=global_blocks,
         )
     return solver
 
@@ -548,7 +549,7 @@ def run_stellarator_turbulence(geometry: FciGeometry3D, *, steps: int, dt: float
     Only one process should write them to a shared file.
     With at least two devices, set ``distributed_blocks=True`` to build
     the plane inverses on their owning devices using SOLVAX. This requires
-    the slab block Jacobi API. The existing memory cap remains conservative.
+    the slab block Jacobi API. The memory estimate excludes temporary arrays inside the operator.
     """
 
     if shard_toroidal == "global" and physics.electromagnetic:
@@ -572,7 +573,7 @@ def run_stellarator_turbulence(geometry: FciGeometry3D, *, steps: int, dt: float
     phi_solver = build_four_field_phi_solver(
         geometry, parameters,
         conservative_stencil_builder=conservative_builder, face_projectors=projectors,
-        use_plane_blocks=True, place=place, block_mesh=block_mesh,
+        use_plane_blocks=True, place=place, block_mesh=block_mesh, global_blocks=shard_toroidal == "global",
     )
 
     closure = build_fci_em_closure(geometry, physics, conservative_stencil_builder=conservative_builder,

@@ -210,3 +210,18 @@ def test_cached_cpu_collective_preflight(monkeypatch):
     config.jax_enable_compilation_cache = True
     runtime.process_count = lambda: 1
     assert st.toroidal_devices(shape, "global") == devices
+
+
+def test_global_plane_budget_agrees_before_probing(monkeypatch):
+    import numpy as np
+    from jax.experimental import multihost_utils
+
+    from drbx.native import fci_operators as ops
+
+    monkeypatch.setattr(ops.jax, "process_count", lambda: 2)
+    monkeypatch.setattr(multihost_utils, "process_allgather", lambda fits: np.array([fits, False]))
+    with pytest.warns(RuntimeWarning, match="at least one rank"):
+        assert ops.build_plane_block_preconditioner(
+            lambda x: pytest.fail("probe after peer declined"), (4, 4, 4),
+            global_blocks=True, max_factor_bytes=1e6,
+        ) is None
