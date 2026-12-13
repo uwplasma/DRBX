@@ -2099,15 +2099,17 @@ def build_plane_block_preconditioner(
             available = None if None in budgets else min(budgets)
         fits = peak <= (2e9 if available is None else 0.5 * available)
         where = f"estimated plane-block peak {peak / 1e9:.2f} GB exceeds memory budget"
-    if (global_blocks and jax.process_count() > 1) or (mesh is not None and mesh.is_multi_process):
+
+    def all_accept(valid):
+        # Agree before probing, placing factors or entering a different GMRES path.
+        if not ((global_blocks and jax.process_count() > 1) or (mesh is not None and mesh.is_multi_process)):
+            return valid
         from jax.experimental.multihost_utils import process_allgather
 
-        # All ranks must take the same branch before probing the operator.
-        if not np.all(process_allgather(np.asarray(fits))):
-            _warn_skipped("insufficient plane-block budget on at least one rank")
-            return None
-    if not fits:
-        _warn_skipped(where)
+        return np.all(process_allgather(np.asarray(valid)))
+
+    if not all_accept(fits):
+        _warn_skipped("insufficient plane-block budget on at least one rank" if fits else where)
         return None
     if mesh is not None:
         from solvax import block_jacobi_from_operator
@@ -2115,7 +2117,10 @@ def build_plane_block_preconditioner(
         pre = block_jacobi_from_operator(
             apply_operator, shape, 2, reach=2, mesh=mesh, inverse=inverse, columns=32,
         )
-        if not (pre.finite and pre.worst_residual <= 1e-3 and pre.extraction_error <= 1e-9):
+        # Independent probes sum in a different order from the block product.
+        dtype = (pre.blocks if inverse else pre.blocks[0]).dtype
+        extraction_tol = max(1e-9, 32 * np.finfo(dtype).eps)
+        if not all_accept(pre.finite and pre.worst_residual <= 1e-3 and pre.extraction_error <= extraction_tol):
             _warn_skipped(f"residual {pre.worst_residual}, extraction error {pre.extraction_error}")
             return None
         return pre
@@ -2132,7 +2137,7 @@ def build_plane_block_preconditioner(
             response = np.asarray(probe(jnp.asarray(basis)))
             for k in planes:
                 blocks[k][:, columns] = response[..., k].reshape(columns.size, plane).T
-    if not all(np.isfinite(block).all() for block in blocks):  # one plane's mask at a time
+    if not all_accept(all(np.isfinite(block).all() for block in blocks)):
         _warn_skipped("the operator returned non-finite values")
         return None
     # A block solve that misses by more than this is singular or too ill-conditioned to precondition with.
@@ -2148,10 +2153,6 @@ def build_plane_block_preconditioner(
                 part, lambda b: jnp.einsum("kij,kj->ki", inverse_part, b)))  # noqa: B023
             blocks[start:start + chunk] = np.asarray(inverse_part)
             del part, inverse_part
-        # ``place`` puts the stored inverses straight from the host onto their devices (split runs), so no
-        # full-size copy stays on the default device.
-        inverses = (jnp.asarray(blocks) if place is None else place(blocks)) if worst <= limit else None
-        solve_planes = lambda planes_first: jnp.einsum("kij,kj->ki", inverses, planes_first)  # noqa: E731
     else:
         factors = jax.vmap(jax.scipy.linalg.lu_factor)(jnp.asarray(blocks))
         lu_solve = jax.vmap(jax.scipy.linalg.lu_solve, in_axes=((0, 0), 0))
@@ -2161,9 +2162,15 @@ def build_plane_block_preconditioner(
             part = (factors[0][start:start + chunk], factors[1][start:start + chunk])
             worst = max(worst, _worst_plane_residual(
                 jnp.asarray(blocks[start:start + chunk]), lambda b: lu_solve(part, b)))  # noqa: B023
-    if worst > limit:
-        _warn_skipped(f"a plane block is singular or ill-conditioned (block solve residual {worst:.1e})")
+    if not all_accept(worst <= limit):
+        _warn_skipped(f"a plane block is singular or ill-conditioned (local block solve residual {worst:.1e})")
         return None
+
+    if inverse:
+        # ``place`` puts the stored inverses straight from the host onto their devices (split runs), so no
+        # full-size copy stays on the default device.
+        inverses = jnp.asarray(blocks) if place is None else place(blocks)
+        solve_planes = lambda planes_first: jnp.einsum("kij,kj->ki", inverses, planes_first)  # noqa: E731
 
     def precondition(flat: jnp.ndarray) -> jnp.ndarray:
         planes_first = jnp.moveaxis(jnp.reshape(flat, shape), 2, 0).reshape(nz, plane)

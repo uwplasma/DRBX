@@ -225,3 +225,47 @@ def test_global_plane_budget_agrees_before_probing(monkeypatch):
             lambda x: pytest.fail("probe after peer declined"), (4, 4, 4),
             global_blocks=True, max_factor_bytes=1e6,
         ) is None
+
+
+def test_float32_plane_extraction():
+    import jax
+    import jax.numpy as jnp
+    import numpy as np
+    import solvax
+
+    from drbx.native import fci_operators as ops
+
+    if not hasattr(solvax, "block_jacobi_from_operator"):
+        pytest.skip("requires the SOLVAX block builder")
+    mesh = jax.sharding.Mesh(np.asarray(jax.devices()[:2]), ("z",))
+
+    def apply(x):
+        x = x.astype(jnp.float32)
+        return 3.1 * x - jnp.roll(x, 1, axis=0) - 0.3 * jnp.roll(x, 1, axis=2)
+
+    pre = ops.build_plane_block_preconditioner(apply, (4, 4, 8), mesh=mesh, max_factor_bytes=1e6)
+    assert pre is not None
+    assert pre.blocks.dtype == jnp.float32
+
+
+@pytest.mark.parametrize("decline", [2, 3])
+def test_global_plane_validation_before_placement(monkeypatch, decline):
+    import numpy as np
+    from jax.experimental import multihost_utils
+
+    from drbx.native import fci_operators as ops
+
+    votes = []
+
+    def gather(valid):
+        votes.append(bool(valid))
+        return np.array([valid, len(votes) != decline])
+
+    monkeypatch.setattr(ops.jax, "process_count", lambda: 2)
+    monkeypatch.setattr(multihost_utils, "process_allgather", gather)
+    with pytest.warns(RuntimeWarning):
+        assert ops.build_plane_block_preconditioner(
+            lambda x: x, (2, 2, 4), global_blocks=True, max_factor_bytes=1e6,
+            place=lambda _: pytest.fail("placement after peer rejected a block"),
+        ) is None
+    assert votes == [True] * decline
