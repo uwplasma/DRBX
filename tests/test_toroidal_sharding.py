@@ -51,7 +51,8 @@ st.advance_checked = keep_states
 said, runs = [], {}
 for mode in (False, True):
     runs[mode] = st.run_stellarator_turbulence(geometry, steps=3, dt=2.0e-3, seed=1, sheath_sink=True,
-                                               physics=physics, shard_toroidal=mode, say=said.append)
+                                               physics=physics, shard_toroidal=mode, say=said.append,
+                                               distributed_blocks=mode and sys.argv[1] == "distributed")
 half = len(states) // 2
 fields = [f for f in ("density_frames", "omega_frames", "times", "particle_content", "target_flux",
                       "apar_frames", "energies") if getattr(runs[False], f) is not None]
@@ -79,9 +80,14 @@ def _two_device_run(preconditioner: str) -> dict:
             "dropped": "plane-block preconditioner skipped" in done.stderr}
 
 
-@pytest.mark.parametrize("preconditioner", ["plane_blocks", "drop", "electromagnetic"])
+@pytest.mark.parametrize("preconditioner", ["plane_blocks", "drop", "electromagnetic", "distributed"])
 def test_split_step_matches_the_single_device_step(preconditioner):
     # Partitioned sums reorder the additions, so the split run agrees to a few ulp, not bit for bit.
+    if preconditioner == "distributed":
+        import solvax
+
+        if not hasattr(solvax, "block_jacobi_from_operator"):
+            pytest.skip("requires SOLVAX slab block Jacobi")
     result = _two_device_run(preconditioner)
     assert result["split"] == 1 and result["steps"] == 3
     assert result["dropped"] == (preconditioner == "drop")

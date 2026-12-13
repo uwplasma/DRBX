@@ -145,6 +145,7 @@ def build_four_field_phi_solver(
     face_projectors: tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray] | None,
     use_plane_blocks: bool = False,
     place: Callable | None = None,
+    block_mesh=None,
 ) -> PerpLaplacianInverseSolver:
     """Build the GMRES inverter for the perpendicular Laplacian.
 
@@ -181,7 +182,7 @@ def build_four_field_phi_solver(
         face_bc = radial_dirichlet_face_bc(geometry)
         solver.plane_preconditioner = build_plane_block_preconditioner(
             lambda phi: solver._apply_A(phi, face_bc, CutWallBC3D.empty(), False),
-            geometry.shape, place=place,
+            geometry.shape, place=place, mesh=block_mesh,
         )
     return solver
 
@@ -530,6 +531,7 @@ def run_stellarator_turbulence(geometry: FciGeometry3D, *, steps: int, dt: float
                                amplitude: float = 0.08, seed: int = 0,
                                sheath_sink: bool = False, frame_stride: int = 1,
                                physics: EmPhysics = EmPhysics(), shard_toroidal: bool | Literal["global"] = False,
+                               distributed_blocks: bool = False,
                                say: Callable[[str], None] = console_status) -> TurbulenceRun:
     """Advance the seeded four-field state; optionally drain open endpoints.
 
@@ -544,6 +546,9 @@ def run_stellarator_turbulence(geometry: FciGeometry3D, *, steps: int, dt: float
     after initializing JAX distributed. All processes must supply identical
     inputs and run the same collectives. Each receives the full output frames.
     Only one process should write them to a shared file.
+    With at least two devices, set ``distributed_blocks=True`` to build
+    the plane inverses on their owning devices using SOLVAX. This requires
+    the slab block Jacobi API. The existing memory cap remains conservative.
     """
 
     if shard_toroidal == "global" and physics.electromagnetic:
@@ -556,11 +561,18 @@ def run_stellarator_turbulence(geometry: FciGeometry3D, *, steps: int, dt: float
     curvature = build_curvature_coefficients(geometry, periodic_axes=(False, True, True))
     projectors = build_perp_laplacian_face_projectors(geometry)
     devices = toroidal_devices(geometry.shape, shard_toroidal)
+    block_mesh = None
+    if distributed_blocks:
+        if not devices:
+            raise ValueError("distributed_blocks requires toroidal sharding on multiple devices")
+        from jax.sharding import Mesh
+
+        block_mesh = Mesh(np.asarray(devices), ("z",))
     place = toroidal_placement(geometry.shape, devices) if devices else None
     phi_solver = build_four_field_phi_solver(
         geometry, parameters,
         conservative_stencil_builder=conservative_builder, face_projectors=projectors,
-        use_plane_blocks=True, place=place,
+        use_plane_blocks=True, place=place, block_mesh=block_mesh,
     )
 
     closure = build_fci_em_closure(geometry, physics, conservative_stencil_builder=conservative_builder,

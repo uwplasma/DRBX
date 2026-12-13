@@ -2045,6 +2045,7 @@ def build_plane_block_preconditioner(
     max_factor_bytes: float | None = None,
     inverse: bool = True,
     place=None,
+    mesh=None,
 ):
     """Exact solves of the toroidal-plane blocks of a linear operator, as a flat preconditioner.
 
@@ -2054,6 +2055,7 @@ def build_plane_block_preconditioner(
     Saad, Iterative Methods for Sparse Linear Systems, 2nd ed., 2003). On the
     rotating-ellipse turbulence grids from 12x16x8 to 64^3 GMRES took 3-6
     iterations per solve; the count depends on the problem. The blocks are
+    built on the supplied mesh with SOLVAX when given. Otherwise the blocks are
     probed once, colouring planes with a stride that divides ``nz``. The
     operator reaches planes k +- 2 (the centred z-derivative of face-averaged
     values on z-faces), so the stride is at least 3 when ``nz >= 3`` and
@@ -2082,9 +2084,26 @@ def build_plane_block_preconditioner(
         where = f"{size / 1e9:.1f} GB of blocks above max_factor_bytes = {max_factor_bytes / 1e9:.1f} GB"
     else:
         fits, where = _plane_block_fits((nx, ny, nz), inverse, _target_device())
+    if mesh is not None and mesh.is_multi_process:
+        from jax.experimental.multihost_utils import process_allgather
+
+        # All ranks must take the same branch before probing the operator.
+        if not np.all(process_allgather(np.asarray(fits))):
+            _warn_skipped("insufficient plane-block budget on at least one rank")
+            return None
     if not fits:
         _warn_skipped(where)
         return None
+    if mesh is not None:
+        from solvax import block_jacobi_from_operator
+
+        pre = block_jacobi_from_operator(
+            apply_operator, shape, 2, reach=2, mesh=mesh, inverse=inverse, columns=32,
+        )
+        if not (pre.finite and pre.worst_residual <= 1e-3 and pre.extraction_error <= 1e-9):
+            _warn_skipped(f"residual {pre.worst_residual}, extraction error {pre.extraction_error}")
+            return None
+        return pre
     stride = next(s for s in range(min(3, nz), nz + 1) if nz % s == 0)
     probe = jax.jit(jax.vmap(apply_operator))
     blocks = np.zeros((nz, plane, plane))
