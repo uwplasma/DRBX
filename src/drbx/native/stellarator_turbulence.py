@@ -179,6 +179,7 @@ def build_four_field_phi_solver(
         check_residual=False,
         require_converged=True,
     )
+    solver.plane_major = place is not None
     if use_plane_blocks:
         face_bc = radial_dirichlet_face_bc(geometry)
         solver.plane_preconditioner = build_plane_block_preconditioner(

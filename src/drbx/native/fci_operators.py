@@ -2253,6 +2253,7 @@ class PerpLaplacianInverseSolver:
         # Optional right preconditioner on the flattened field (see
         # build_plane_block_preconditioner); set it before the first solve.
         self.plane_preconditioner = None
+        self.plane_major = False
         self.gmres_debug = bool(gmres_debug)
         self.check_residual = bool(check_residual)
         # With require_converged every GMRES call that misses its tolerance returns NaN:
@@ -2319,10 +2320,26 @@ class PerpLaplacianInverseSolver:
 
         shape = rhs.shape
 
+        # Contiguous z slabs must stay contiguous in Arnoldi vectors. In
+        # C order the z indices interleave and XLA can gather every matvec.
+        def pack(field):
+            return jnp.ravel(jnp.moveaxis(field, 2, 0) if self.plane_major else field)
+
+        def unpack(vector):
+            if self.plane_major:
+                return jnp.moveaxis(vector.reshape(shape[2], *shape[:2]), 0, 2)
+            return vector.reshape(shape)
+
         def matvec(flat: jnp.ndarray) -> jnp.ndarray:
-            return jnp.ravel(apply_A(jnp.reshape(flat, shape)))
+            return pack(apply_A(unpack(flat)))
 
         precond = self.plane_preconditioner
+        if self.plane_major and precond is not None:
+            # The existing preconditioner API uses flattened (x, y, z).
+            original = precond
+
+            def precond(vector):
+                return pack(original(unpack(vector).ravel()).reshape(shape))
 
         # ``maxiter`` counts restart cycles (the semantics of the previous
         # backend, whose ``max_steps`` was outer cycles of length ``restart``),
@@ -2363,12 +2380,12 @@ class PerpLaplacianInverseSolver:
         # (same preconditioner) instead of differentiating the while_loop.
         x, steps = solvax_linear_solve(
             matvec,
-            jnp.ravel(rhs),
-            lambda apply, b: krylov(apply, b, jax.lax.stop_gradient(jnp.ravel(guess))),
+            pack(rhs),
+            lambda apply, b: krylov(apply, b, jax.lax.stop_gradient(pack(guess))),
             transpose_solver=lambda apply_t, b: krylov(apply_t, b, jnp.zeros_like(b)),
             has_aux=True,
         )
-        return jnp.reshape(x, shape), steps
+        return unpack(x), steps
 
     def _solve_fast_impl(
         self,

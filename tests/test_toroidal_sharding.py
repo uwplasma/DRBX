@@ -280,3 +280,37 @@ def test_global_plane_validation_before_placement(monkeypatch, decline):
             place=lambda _: pytest.fail("placement after peer rejected a block"),
         ) is None
     assert votes == [True] * decline
+
+
+def test_plane_major_krylov_layout_and_adjoint(monkeypatch):
+    from types import SimpleNamespace
+
+    import jax
+    import jax.numpy as jnp
+    import numpy as np
+
+    from drbx.native import fci_operators as ops
+
+    rhs = jnp.arange(1., 25., dtype=jnp.float64).reshape(2, 3, 4)
+    weights = 1. + rhs / 24
+    solver = SimpleNamespace(plane_major=True, plane_preconditioner=lambda x: x / weights.ravel(),
+                             maxiter=3, restart=12, tol=1e-11, require_converged=True)
+
+    def solve(b):
+        def apply(x):
+            return weights * x + 0.05 * jnp.roll(x, 1, axis=2)
+
+        return ops.PerpLaplacianInverseSolver._gmres_flat(solver, apply, b, 0.1 * rhs)[0]
+
+    original = ops.solvax_linear_solve
+
+    def check_layout(op, b, *args, **kwargs):
+        np.testing.assert_array_equal(b, jnp.moveaxis(rhs, 2, 0).ravel())
+        return original(op, b, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(ops, "solvax_linear_solve", check_layout)
+        x = solve(rhs)
+    assert np.linalg.norm(weights * x + 0.05 * jnp.roll(x, 1, axis=2) - rhs) <= solver.tol * np.linalg.norm(rhs)
+    y = jax.grad(lambda b: jnp.sum(solve(b) * rhs))(rhs)
+    assert np.linalg.norm(weights * y + 0.05 * jnp.roll(y, -1, axis=2) - rhs) <= solver.tol * np.linalg.norm(rhs)
