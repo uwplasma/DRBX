@@ -192,13 +192,15 @@ def test_global_placement_is_explicit_and_electrostatic(monkeypatch):
                                      physics=st.EmPhysics(electromagnetic=True))
 
 
-def test_cached_cpu_collective_preflight(monkeypatch):
+@pytest.mark.parametrize("version", [(0, 12, 1), (0, 12, 2), (0, 13, 0), (1, 0, 0)])
+def test_cached_cpu_collective_preflight(monkeypatch, version):
     from types import SimpleNamespace
 
     devices = (_Device(), _Device())
     config = SimpleNamespace(jax_enable_compilation_cache=True, jax_compilation_cache_dir="cache")
     runtime = SimpleNamespace(devices=lambda: devices, local_devices=lambda: devices,
-                              process_count=lambda: 2, config=config, __version__="0.12.1")
+                              process_count=lambda: 2, config=config, __version_info__=version,
+                              __version__=".".join(map(str, version)))
     monkeypatch.setattr(st, "jax", runtime)
     shape = (6, 8, 4)
     with pytest.raises(RuntimeError, match="DRBX_DISABLE_COMPILATION_CACHE"):
@@ -208,6 +210,15 @@ def test_cached_cpu_collective_preflight(monkeypatch):
     config.jax_enable_compilation_cache = False
     assert st.toroidal_devices(shape, "global") == devices
     config.jax_enable_compilation_cache = True
+    config.jax_compilation_cache_dir = None
+    assert st.toroidal_devices(shape, "global") == devices
+    config.jax_compilation_cache_dir = "cache"
+    runtime.__version_info__, runtime.__version__ = (0, 11, 2), "0.11.2"
+    assert st.toroidal_devices(shape, "global") == devices
+    runtime.__version_info__, runtime.__version__ = version, ".".join(map(str, version))
+    monkeypatch.setattr(_Device, "platform", "gpu")
+    assert st.toroidal_devices(shape, "global") == devices
+    monkeypatch.setattr(_Device, "platform", "cpu")
     runtime.process_count = lambda: 1
     assert st.toroidal_devices(shape, "global") == devices
 
