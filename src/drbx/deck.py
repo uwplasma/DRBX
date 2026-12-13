@@ -25,7 +25,7 @@ from .config.boutinp import tomllib
 HSX_INPUTS = Path(__file__).resolve().parents[2] / "examples" / "inputs" / "hsx"
 
 
-def from_signature(name: str, *functions: Callable, exclude: tuple[str, ...] = ()) -> type:
+def from_signature(name: str, *functions: Callable, exclude: tuple[str, ...] = (), **deck_types: type) -> type:
     """Dataclass whose fields are the parameters of ``functions`` (annotations, defaults)."""
 
     items = []
@@ -34,7 +34,7 @@ def from_signature(name: str, *functions: Callable, exclude: tuple[str, ...] = (
         for p in inspect.signature(function).parameters.values():
             if p.name not in exclude:
                 spec = dataclasses.field() if p.default is p.empty else dataclasses.field(default=p.default)
-                items.append((p.name, hints[p.name], spec))
+                items.append((p.name, deck_types.get(p.name, hints[p.name]), spec))
     items.sort(key=lambda item: item[2].default is not dataclasses.MISSING)  # required first
     return dataclasses.make_dataclass(name, items, frozen=True)
 
@@ -493,7 +493,8 @@ def _turbulence_tables() -> dict[str, type]:
 
     return {**{k: _sig(k) for k in ("rotating_ellipse", "shifted_torus", "island_divertor", "essos")},
             "physics": _lazy(".native.electromagnetic", "EmPhysics"),
-            "run": from_signature("TurbulenceRun", run_stellarator_turbulence, exclude=("geometry", "physics", "say"))}
+            "run": from_signature("TurbulenceRun", run_stellarator_turbulence, exclude=("geometry", "physics", "say"),
+                                  shard_toroidal=bool)}  # Only Python callers initialize distributed JAX.
 
 
 def _detachment_tables() -> dict[str, type]:

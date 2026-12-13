@@ -126,6 +126,14 @@ def test_deck_accepts_each_switch_value(tmp_path, value, expected):
     assert load_deck(deck)[1]["run"].shard_toroidal == expected
 
 
+def test_global_sharding_requires_a_python_caller():
+    from drbx.deck import load_deck
+
+    with pytest.raises(ValueError, match="shard_toroidal"):
+        load_deck({"model": {"backend": "stellarator_turbulence"}, "rotating_ellipse": {"shape": [6, 8, 4]},
+                   "run": {"steps": 1, "dt": 1e-3, "shard_toroidal": "global"}})
+
+
 # The solver built for a split run holds only the split plane blocks: no full copy on the first device.
 SOLVER = r"""
 import json
