@@ -346,3 +346,89 @@ def test_lu_plane_storage_and_placement(monkeypatch):
     if jax.device_count() >= 2:
         assert len(compiled.args[0]) == 2
     np.testing.assert_allclose(compiled(x.ravel()), (jnp.flip(x, 0) / 2).ravel())
+
+
+def test_plane_major_lu_primal_and_adjoint_on_two_cpu_devices():
+    """Force real slab ownership even when the parent test process has one device."""
+    env = dict(os.environ, JAX_PLATFORMS="cpu", JAX_NUM_CPU_DEVICES="2",
+               JAX_ENABLE_X64="true", JAX_ENABLE_COMPILATION_CACHE="false")
+    env.pop("DRBX_HOST_DEVICE_COUNT", None)
+    env["PYTHONPATH"] = os.pathsep.join([str(ROOT / "src"), env.get("PYTHONPATH", "")])
+    case = r"""
+from types import SimpleNamespace
+
+import jax
+import jax.numpy as jnp
+import numpy as np
+
+from drbx.native import fci_operators as ops, stellarator_turbulence as st
+
+assert jax.local_device_count() == 2
+shape = (2, 3, 4)
+place = st.toroidal_placement(shape, tuple(jax.devices()))
+index = np.arange(24.0).reshape(shape)
+rhs = place(np.sin(index + 0.2))
+assert not rhs.is_fully_replicated and rhs.sharding.spec[2] == "z"
+seed = place(np.cos(index * 0.7))
+weights = 2 + index / 24
+
+
+def plane(x):
+    return weights * jnp.flip(x, 0) + 0.1 * jnp.roll(x, 1, axis=1)
+
+
+def apply(x):
+    return plane(x) + 0.05 * jnp.roll(x, 1, axis=2)
+
+
+pre = ops.build_plane_block_preconditioner(
+    plane, shape, inverse=False, place=place, max_factor_bytes=100000
+)
+assert all(a.sharding.spec[0] == "z" for a in pre.blocks)
+assert np.any(np.asarray(pre.blocks[1])[:, 0] != 0)
+solver = SimpleNamespace(
+    plane_major=True,
+    plane_preconditioner=pre,
+    maxiter=5,
+    restart=16,
+    tol=1e-11,
+    require_converged=True,
+)
+
+
+def solve(b):
+    return ops.PerpLaplacianInverseSolver._gmres_flat(
+        solver, apply, b, jnp.zeros_like(b)
+    )[0]
+
+
+run = st._jit_with_array_arguments(solve, rhs, place=place)
+for block in pre.blocks:
+    assert any(
+        a.shape == block.shape
+        and a.dtype == block.dtype
+        and a.sharding.is_equivalent_to(block.sharding, block.ndim)
+        for a in run.args[0]
+    )
+x = run(rhs)
+y = jax.grad(lambda b: jnp.vdot(seed, run(b)))(rhs)
+for a in (x, y):
+    assert a.sharding.is_equivalent_to(rhs.sharding, 3)
+basis = np.eye(24).reshape(24, *shape)
+matrix = (
+    (
+        weights * np.flip(basis, 1)
+        + 0.1 * np.roll(basis, 1, 2)
+        + 0.05 * np.roll(basis, 1, 3)
+    )
+    .reshape(24, 24)
+    .T
+)
+for a, op, b in ((x, matrix, rhs), (y, matrix.T, seed)):
+    ref = np.linalg.solve(op, np.asarray(b).ravel())
+    np.testing.assert_allclose(a.ravel(), ref, atol=1e-10, rtol=1e-10)
+d = place(np.cos(0.3 * index))
+fd = jnp.vdot(seed, run(rhs + 1e-4 * d) - run(rhs - 1e-4 * d)) / 2e-4
+np.testing.assert_allclose(jnp.vdot(y, d), fd, atol=1e-8, rtol=1e-8)
+"""
+    subprocess.run([sys.executable, "-c", case], env=env, timeout=120, check=True)
