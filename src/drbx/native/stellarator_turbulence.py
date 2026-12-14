@@ -326,22 +326,27 @@ def four_field_step_limit(
 
 
 def _jit_with_array_arguments(fn, *example_args, min_size: int = 1024, place: Callable | None = None):
-    """``jax.jit(fn)`` with the floating-point arrays ``fn`` closes over passed as runtime arguments.
+    """``jax.jit(fn)`` with distributed and large floating-point arrays ``fn`` closes over passed as runtime arguments.
 
     Plain ``jax.jit`` compiles the arrays a closure captures (geometry, metric
     and solver data) into the program as constants: 19 M characters of HLO
     for the four-field step at 24x32x16. Tracing once with ``example_args``
     and evaluating that jaxpr under ``jax.jit`` makes the floating-point ones
-    with at least ``min_size`` entries arguments instead. Returns a
+    with at least ``min_size`` entries arguments. Split and remote arrays
+    always travel as arguments, including small integer pivot tables. Returns a
     ``functools.partial`` of the jitted function over those arrays, each
     passed through ``place`` (a device placement) when it is given.
     """
 
     closed, out_shape = jax.make_jaxpr(fn, return_shape=True)(*example_args)
     out_tree = jax.tree.structure(out_shape)
-    # Integer and boolean tables (stencil indices, masks) stay constants:
+    # Local integer and boolean tables (stencil indices, masks) stay constants:
     # passing them as arguments made the CPU step 1.6x slower at 24x32x16.
-    hoist = [jnp.issubdtype(jnp.result_type(c), jnp.floating) and jnp.size(c) >= min_size for c in closed.consts]
+    hoist = [
+        (isinstance(c, jax.Array) and (not c.is_fully_addressable or not c.is_fully_replicated))
+        or (jnp.issubdtype(jnp.result_type(c), jnp.floating) and jnp.size(c) >= min_size)
+        for c in closed.consts
+    ]
     hoisted = [c for c, h in zip(closed.consts, hoist) if h]
     if place is not None:
         hoisted = [place(c) for c in hoisted]
@@ -498,7 +503,7 @@ def toroidal_placement(shape: tuple[int, int, int], devices: tuple) -> Callable:
     """Place an array on ``devices``: split along its toroidal axis, replicated otherwise.
 
     Fields of shape (nx, ny, nz, ...) split their third axis and the stacked
-    plane blocks (nz, nx*ny, nx*ny) their first; XLA partitions the step from these placements.
+    plane blocks and LU pivots their first; XLA partitions the step from these placements.
     """
 
     from jax.sharding import Mesh, NamedSharding, PartitionSpec
@@ -510,7 +515,7 @@ def toroidal_placement(shape: tuple[int, int, int], devices: tuple) -> Callable:
         value_shape = jnp.shape(value)
         if value_shape[:3] == (nx, ny, nz):
             spec = PartitionSpec(None, None, "z")
-        elif len(value_shape) == 3 and value_shape == (nz, nx * ny, nx * ny):
+        elif value_shape in ((nz, nx * ny, nx * ny), (nz, nx * ny)):
             spec = PartitionSpec("z")
         else:
             spec = PartitionSpec()

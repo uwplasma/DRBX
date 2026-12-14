@@ -314,3 +314,35 @@ def test_plane_major_krylov_layout_and_adjoint(monkeypatch):
     assert np.linalg.norm(weights * x + 0.05 * jnp.roll(x, 1, axis=2) - rhs) <= solver.tol * np.linalg.norm(rhs)
     y = jax.grad(lambda b: jnp.sum(solve(b) * rhs))(rhs)
     assert np.linalg.norm(weights * y + 0.05 * jnp.roll(y, -1, axis=2) - rhs) <= solver.tol * np.linalg.norm(rhs)
+
+
+def test_lu_plane_storage_and_placement(monkeypatch):
+    import jax
+    import jax.numpy as jnp
+    import numpy as np
+
+    from drbx.native import fci_operators as ops
+
+    shape = (2, 3, 4)
+    place = st.toroidal_placement(shape, tuple(jax.devices()[:2]))
+    build = ops.build_plane_block_preconditioner
+    matrix_bytes = 8 * 4 * 6**2
+    with pytest.warns(RuntimeWarning, match="max_factor_bytes"):
+        assert build(lambda x: x, shape, inverse=False, max_factor_bytes=matrix_bytes) is None
+
+    monkeypatch.setattr(ops, "_INVERSE_CHUNK_BYTES", matrix_bytes // 4)
+    factor = jax.scipy.linalg.lu_factor
+
+    def checked(a):
+        assert a.shape[0] == 1
+        return factor(a)
+
+    monkeypatch.setattr(jax.scipy.linalg, "lu_factor", checked)
+    pre = build(lambda x: jnp.flip(x, 0) * 2, shape, inverse=False, place=place,
+                max_factor_bytes=matrix_bytes + 4 * 4 * 6)
+    assert all(a.sharding.spec[0] == "z" for a in pre.blocks)
+    x = jnp.arange(24.0).reshape(shape)
+    compiled = st._jit_with_array_arguments(pre, x.ravel(), place=place)
+    if jax.device_count() >= 2:
+        assert len(compiled.args[0]) == 2
+    np.testing.assert_allclose(compiled(x.ravel()), (jnp.flip(x, 0) / 2).ravel())
