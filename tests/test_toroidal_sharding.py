@@ -126,6 +126,14 @@ def test_deck_accepts_each_switch_value(tmp_path, value, expected):
     assert load_deck(deck)[1]["run"].shard_toroidal == expected
 
 
+def test_global_sharding_requires_a_python_caller():
+    from drbx.deck import load_deck
+
+    with pytest.raises(ValueError, match="shard_toroidal"):
+        load_deck({"model": {"backend": "stellarator_turbulence"}, "rotating_ellipse": {"shape": [6, 8, 4]},
+                   "run": {"steps": 1, "dt": 1e-3, "shard_toroidal": "global"}})
+
+
 # The solver built for a split run holds only the split plane blocks: no full copy on the first device.
 SOLVER = r"""
 import json
@@ -163,3 +171,47 @@ def test_deck_union_keys_take_the_first_type_the_value_fits(tmp_path):
     assert _coerce(bool | str, "auto", "key", tmp_path) == "auto"
     with pytest.raises(ValueError):
         _coerce(bool | int, "text", "key", tmp_path)
+
+
+def test_global_placement_is_explicit_and_electrostatic(monkeypatch):
+    devices = (_Device(), _Device())
+    monkeypatch.setattr(st.jax, "local_devices", lambda: devices[:1])
+    monkeypatch.setattr(st.jax, "devices", lambda: devices)
+    assert st.toroidal_devices((6, 8, 4), True) is None
+    assert st.toroidal_devices((6, 8, 4), "global") == devices
+    with pytest.raises(ValueError, match="do not divide"):
+        st.toroidal_devices((6, 8, 3), "global")
+    with pytest.raises(ValueError, match="electrostatic"):
+        st.run_stellarator_turbulence(None, steps=1, dt=1.e-3, shard_toroidal="global",
+                                     physics=st.EmPhysics(electromagnetic=True))
+
+
+@pytest.mark.parametrize("version", [(0, 12, 1), (0, 12, 2), (0, 13, 0), (1, 0, 0)])
+def test_cached_cpu_collective_preflight(monkeypatch, version):
+    from types import SimpleNamespace
+
+    devices = (_Device(), _Device())
+    config = SimpleNamespace(jax_enable_compilation_cache=True, jax_compilation_cache_dir="cache")
+    runtime = SimpleNamespace(devices=lambda: devices, local_devices=lambda: devices,
+                              process_count=lambda: 2, config=config, __version_info__=version,
+                              __version__=".".join(map(str, version)))
+    monkeypatch.setattr(st, "jax", runtime)
+    shape = (6, 8, 4)
+    with pytest.raises(RuntimeError, match="DRBX_DISABLE_COMPILATION_CACHE"):
+        st.toroidal_devices(shape, "global")
+    assert config.jax_enable_compilation_cache
+    assert st.toroidal_devices(shape, True) == devices
+    config.jax_enable_compilation_cache = False
+    assert st.toroidal_devices(shape, "global") == devices
+    config.jax_enable_compilation_cache = True
+    config.jax_compilation_cache_dir = None
+    assert st.toroidal_devices(shape, "global") == devices
+    config.jax_compilation_cache_dir = "cache"
+    runtime.__version_info__, runtime.__version__ = (0, 11, 2), "0.11.2"
+    assert st.toroidal_devices(shape, "global") == devices
+    runtime.__version_info__, runtime.__version__ = version, ".".join(map(str, version))
+    monkeypatch.setattr(_Device, "platform", "gpu")
+    assert st.toroidal_devices(shape, "global") == devices
+    monkeypatch.setattr(_Device, "platform", "cpu")
+    runtime.process_count = lambda: 1
+    assert st.toroidal_devices(shape, "global") == devices

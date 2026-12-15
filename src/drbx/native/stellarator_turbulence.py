@@ -29,7 +29,7 @@ from __future__ import annotations
 
 import time
 from functools import partial
-from typing import Callable, NamedTuple
+from typing import Callable, Literal, NamedTuple
 
 import jax
 import jax.numpy as jnp
@@ -461,21 +461,33 @@ def multi_mode_state(
                           v_ion_parallel=zeros, v_electron_parallel=zeros)
 
 
-def toroidal_devices(shape: tuple[int, int, int], shard_toroidal: bool) -> tuple | None:
-    """The local devices to split the toroidal axis over, or None to run on one device.
+def toroidal_devices(shape: tuple[int, int, int], shard_toroidal: bool | Literal["global"]) -> tuple | None:
+    """The devices to split the toroidal axis over, or None to run on one device.
 
-    ``shard_toroidal`` is False (one device) or True (every local device; the
-    toroidal size must divide by their count).
+    ``shard_toroidal`` is False (one device), True (all local devices), or "global"
+    (all devices in the initialized JAX job). Each device holds the same number of planes.
     """
 
-    if shard_toroidal not in (False, True):
-        raise ValueError(f"shard_toroidal must be True or False, not {shard_toroidal!r}")
-    devices = tuple(jax.local_devices())
+    if type(shard_toroidal) is not bool and shard_toroidal != "global":
+        raise ValueError(f"shard_toroidal must be True, False or 'global', got {shard_toroidal!r}")
+    devices = tuple(jax.devices() if shard_toroidal == "global" else jax.local_devices())
     if shard_toroidal is False or len(devices) < 2:
         return None
     nz = int(shape[2])
     if nz % len(devices):
         raise ValueError(f"shard_toroidal: {nz} toroidal planes do not divide among {len(devices)} devices")
+    # A cached Gloo collective on one rank and a fresh compile on another
+    # can hang on replay (jax-ml/jax#42734). Keep the guard on later versions
+    # until warm replay is verified. Do not change process-wide JAX settings.
+    if (shard_toroidal == "global" and devices[0].platform == "cpu"
+            and jax.process_count() > 1 and jax.__version_info__[:3] >= (0, 12, 1)
+            and jax.config.jax_enable_compilation_cache and jax.config.jax_compilation_cache_dir):
+        raise RuntimeError(
+            "Cached multi-process CPU collectives can hang on JAX 0.12.1. "
+            "DRBX also guards later versions pending verification. "
+            "Set DRBX_DISABLE_COMPILATION_CACHE=1 and JAX_ENABLE_COMPILATION_CACHE=false "
+            "before starting every rank."
+        )
     return devices
 
 
@@ -519,7 +531,7 @@ class TurbulenceRun(NamedTuple):
 def run_stellarator_turbulence(geometry: FciGeometry3D, *, steps: int, dt: float,
                                amplitude: float = 0.08, seed: int = 0,
                                sheath_sink: bool = False, frame_stride: int = 1,
-                               physics: EmPhysics = EmPhysics(), shard_toroidal: bool = False,
+                               physics: EmPhysics = EmPhysics(), shard_toroidal: bool | Literal["global"] = False,
                                say: Callable[[str], None] = console_status) -> TurbulenceRun:
     """Advance the seeded four-field state; optionally drain open endpoints.
 
@@ -530,8 +542,14 @@ def run_stellarator_turbulence(geometry: FciGeometry3D, *, steps: int, dt: float
     ``v_electron_parallel`` is then the canonical momentum); the default leaves the electrostatic run unchanged.
     ``shard_toroidal`` splits the state and the plane blocks over the local
     devices along the toroidal axis (see :func:`toroidal_devices`); off by default.
+    For electrostatic runs, pass ``shard_toroidal="global"`` on every process
+    after initializing JAX distributed. All processes must supply identical
+    inputs and run the same collectives. Each receives the full output frames.
+    Only one process should write them to a shared file.
     """
 
+    if shard_toroidal == "global" and physics.electromagnetic:
+        raise ValueError("global toroidal sharding requires electrostatic physics")
     parameters = Fci4FieldBlobParameters(rho_star=1.0, mi_over_me=physics.mi_over_me, phi_inversion_tol=5.0e-5,
                                          phi_inversion_maxiter=100, phi_inversion_restart=200)
     stencil_builder = LocalStencilBuilder(build_local_stencil_from_field.build_fn)
@@ -584,13 +602,17 @@ def run_stellarator_turbulence(geometry: FciGeometry3D, *, steps: int, dt: float
     apar_frames, energies = [], []
 
     def record(time_value, current):
-        density = np.asarray(current.density, dtype=np.float32)
-        density_frames.append(density)
-        omega_frames.append(np.asarray(current.omega, dtype=np.float32))
+        n, omega = current.density, current.omega
+        if shard_toroidal == "global" and jax.process_count() > 1:
+            from jax.experimental.multihost_utils import process_allgather
+            n = process_allgather(n, tiled=True)
+            omega = process_allgather(omega, tiled=True)
+        density_frames.append(np.asarray(n, dtype=np.float32))
+        omega_frames.append(np.asarray(omega, dtype=np.float32))
         times.append(time_value)
-        content.append(float(np.sum(np.asarray(current.density, dtype=np.float64) * jacobian)))
+        content.append(float(np.sum(np.asarray(n, dtype=np.float64) * jacobian)))
         if sheath_sink:
-            sheath = compute_fci_sheath_recycling(current.density, temperature, temperature, geometry.maps)
+            sheath = compute_fci_sheath_recycling(jnp.asarray(n), temperature, temperature, geometry.maps)
             flux.append(float(sheath.total_ion_particle_loss))
         else:
             flux.append(0.0)
