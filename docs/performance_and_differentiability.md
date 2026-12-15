@@ -120,8 +120,35 @@ or the environment before JAX is imported:
 | `DRBX_HOST_DEVICE_COUNT` / `host_device_count=` | unset | Sets `--xla_force_host_platform_device_count=N` before JAX initializes for CPU `shard_map` runs |
 | `DRBX_DISTRIBUTED=1` | off | With several `srun`/`mpirun` tasks, `drbx run` calls `initialize_distributed_runtime()` and the first task writes the outputs. Stepping across processes is not validated |
 | `DRBX_PRECISION` / `--precision` | `float64` | Sets `float64` or `float32` across all ranks |
-| `DRBX_CACHE_DIR`, `DRBX_DISABLE_COMPILATION_CACHE` | user cache dir / off | Moves the persistent compilation cache to shared scratch (or disables it) |
+| `DRBX_CACHE_DIR`, `DRBX_DISABLE_COMPILATION_CACHE` | user cache dir / off | Sets the compilation cache directory or disables the cache |
 | `XLA_PYTHON_CLIENT_PREALLOCATE=false` | JAX preallocates | Lets several processes share a GPU |
+
+Run the same deck locally or on a cluster. No scheduler or directory setup is
+required. The startup report shows the active compilation cache. On POSIX
+systems DRBX tries the scratch locations advertised by `SCRATCH`, then
+`PSCRATCH`. It uses a private subdirectory only if both it and the scratch
+root are writable, owned by you, mode `0700` and neither is a symlink.
+Otherwise it uses the operating system’s user cache. If DRBX cannot prepare
+the directory, the solve can continue without a persistent cache.
+
+Automatic cache names include the number of CPUs available through process
+affinity, falling back to the OS CPU count. A run pinned to one CPU can
+otherwise leave a serial executable for a later parallel run. A new CPU count
+starts cold and can also duplicate GPU entries. Explicit DRBX and JAX paths
+stay unchanged, so choose separate paths when varying CPU allocations.
+
+For explicit control, set `DRBX_CACHE_DIR` to a trusted directory. It takes
+precedence over a configured JAX cache, followed by `XDG_CACHE_HOME`, then
+automatic discovery. Disable caching with `DRBX_DISABLE_COMPILATION_CACHE=1`
+or `JAX_ENABLE_COMPILATION_CACHE=false`. JAX loads executable code from the
+cache. Never give untrusted users write access.
+
+The first run in a new location compiles from cold. Existing entries stay
+in place. Reuse a persistent location across jobs for faster restarts, or
+choose a private directory per job to isolate concurrent writers. Remove
+old entries only while no job uses them. To reduce writes on a slow
+filesystem, raise `DRBX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS` from zero.
+This trades fewer writes for more compilation on later runs.
 
 With Slurm, check each task's `CUDA_VISIBLE_DEVICES` before a distributed run.
 A task that sees only its assigned GPUs uses their local indices. With a shared
@@ -220,7 +247,7 @@ They also answer the first CPU-parallelism question:
 
 ### Defaults And When To Change Them
 
-By default DRBX runs float64 on JAX's default device, with a persistent compilation cache under `~/.cache/drbx` (or `XDG_CACHE_HOME`; macOS uses `~/Library/Caches`).
+By default DRBX runs float64 on JAX's default device. The CLI reports the selected compilation cache at startup.
 
 | Setting | Default | Change it when |
 | --- | --- | --- |

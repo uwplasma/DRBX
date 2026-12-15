@@ -1,11 +1,13 @@
 from __future__ import annotations
 
 import os
-import platform
 import shlex
+import stat
 import sys
 from pathlib import Path
 from typing import Any
+
+from platformdirs import user_cache_dir
 
 from ..config.boutinp import BoutConfig
 
@@ -152,30 +154,27 @@ def configure_jax_runtime(
     if resolved_host_device_count is not None:
         os.environ["DRBX_HOST_DEVICE_COUNT"] = str(resolved_host_device_count)
         _configure_host_device_count_xla_flags(resolved_host_device_count)
-    if os.environ.get("DRBX_DISABLE_COMPILATION_CACHE", "").strip().lower() in {"1", "true", "yes", "on"}:
-        cache_dir = None
-    else:
-        cache_dir = _compilation_cache_dir()
-        cache_dir.mkdir(parents=True, exist_ok=True)
-
     import jax
-    jax.config.update("jax_enable_x64", resolved_precision == "float64")
-    if cache_dir is not None:
-        from jax.experimental.compilation_cache import compilation_cache as compilation_cache
 
-        jax.config.update("jax_enable_compilation_cache", True)
-        jax.config.update("jax_compilation_cache_dir", str(cache_dir))
-        if "DRBX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS" in os.environ:
-            min_compile_time = float(os.environ["DRBX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS"])
-        else:
-            min_compile_time = 0.0
-        if "DRBX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES" in os.environ:
-            min_entry_size = int(os.environ["DRBX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES"])
-        else:
-            min_entry_size = 0
-        jax.config.update("jax_persistent_cache_min_compile_time_secs", min_compile_time)
-        jax.config.update("jax_persistent_cache_min_entry_size_bytes", min_entry_size)
-        compilation_cache.set_cache_dir(str(cache_dir))
+    jax.config.update("jax_enable_x64", resolved_precision == "float64")
+    if os.environ.get("DRBX_DISABLE_COMPILATION_CACHE", "").strip().lower() in {"1", "true", "yes", "on"}:
+        jax.config.update("jax_enable_compilation_cache", False)
+    if not jax.config.jax_enable_compilation_cache:
+        return None
+    # Respect a preconfigured JAX cache, including a remote storage backend.
+    current = jax.config.jax_compilation_cache_dir
+    if current and not os.environ.get("DRBX_CACHE_DIR"):
+        return None if "://" in str(current) else Path(current)
+
+    cache_dir = _compilation_cache_dir()
+    if cache_dir is None:
+        return None
+    jax.config.update("jax_compilation_cache_dir", str(cache_dir))
+    for setting, cast in (("persistent_cache_min_compile_time_secs", float),
+                          ("persistent_cache_min_entry_size_bytes", int)):
+        value = os.environ.get("DRBX_" + setting.upper())
+        if value is not None or "JAX_" + setting.upper() not in os.environ:
+            jax.config.update("jax_" + setting, cast(value or 0))
     return cache_dir
 
 
@@ -214,20 +213,56 @@ def runtime_parallel_summary() -> dict[str, Any]:
     }
 
 
-def _compilation_cache_dir() -> Path:
+def _cache_cpu_count() -> int:
+    """CPU executables can retain the parallelism of the compiling process."""
+    try:
+        return len(os.sched_getaffinity(0))
+    except (AttributeError, OSError, NotImplementedError):
+        return getattr(os, "process_cpu_count", os.cpu_count)() or 1
+
+
+def _compilation_cache_dir() -> Path | None:
+    """Prefer explicit paths, then private scratch, then the OS user cache."""
     override = os.environ.get("DRBX_CACHE_DIR")
-    if override:
-        return Path(override).expanduser()
-    return _default_user_cache_root() / "drbx" / "jax_compilation_cache"
-
-
-def _default_user_cache_root() -> Path:
     xdg = os.environ.get("XDG_CACHE_HOME")
-    if xdg:
-        return Path(xdg).expanduser()
-    if platform.system() == "Darwin":
-        return Path.home() / "Library" / "Caches"
-    return Path.home() / ".cache"
+    if not override and not xdg and os.name == "posix":
+        for name in ("SCRATCH", "PSCRATCH"):
+            root = Path(os.environ.get(name, ""))
+            try:
+                if root.is_absolute() and _trusted_directory(root, private=True):
+                    cache = root / f".drbx-jax-cache-cpu{_cache_cpu_count()}"
+                    cache.mkdir(mode=0o700, exist_ok=True)
+                    if _trusted_directory(cache, private=True):
+                        return cache
+            except OSError:
+                continue
+    try:
+        if override:
+            cache = Path(override).expanduser()
+        else:
+            base = Path(xdg).expanduser() / "drbx" if xdg else Path(user_cache_dir("drbx", appauthor=False))
+            base.mkdir(mode=0o700, parents=True, exist_ok=True)
+            if os.name == "posix" and not _trusted_directory(base):
+                return None
+            cache = base / f"jax_compilation_cache-cpu{_cache_cpu_count()}"
+        cache.mkdir(mode=0o700, parents=True, exist_ok=True)
+        if not override and os.name == "posix":
+            return cache if _trusted_directory(cache) else None
+        if os.access(cache, os.W_OK | os.X_OK):
+            return cache
+    except (OSError, RuntimeError):
+        pass  # A read-only filesystem or unavailable home must not prevent a solve.
+    return None
+
+
+def _trusted_directory(path: Path, *, private: bool = False) -> bool:
+    info = path.lstat()
+    return (
+        stat.S_ISDIR(info.st_mode)
+        and (stat.S_IMODE(info.st_mode) == 0o700 if private else not info.st_mode & 0o022)
+        and info.st_uid == os.getuid()
+        and os.access(path, os.R_OK | os.W_OK | os.X_OK)
+    )
 
 
 def _configure_host_device_count_xla_flags(host_device_count: int) -> None:

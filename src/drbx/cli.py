@@ -202,6 +202,14 @@ def _backend_deck_command(args: argparse.Namespace, *, inspect_only: bool) -> in
 _RUN_BUDGET_KEYS = ("steps", "max_steps", "dt", "timestep", "t_end", "frame_stride", "nout")
 
 
+def _report_cache() -> None:
+    import jax
+
+    path = jax.config.jax_compilation_cache_dir if jax.config.jax_enable_compilation_cache else None
+    location = "remote" if "://" in str(path) else path or "off"
+    print(f"[drbx] compilation cache: {location} (DRBX_CACHE_DIR)")
+
+
 def _print_run_start(input_file: Path, name: str, config: Mapping[str, Any], output_dir: Path | None) -> None:
     """Print the input, the resolved settings, the time-stepping budget and the devices before the run starts."""
 
@@ -210,6 +218,7 @@ def _print_run_start(input_file: Path, name: str, config: Mapping[str, Any], out
     from .deck import vars_of
 
     print(f"[drbx] run {Path(input_file).resolve()} (backend {name})")
+    _report_cache()
     budget = []
     for table, settings in config.items():
         values = []
@@ -365,6 +374,8 @@ def _run_command(args: argparse.Namespace) -> int:
     if args.verbose:
         logging_verbosity = "detailed"
     emit_terminal_log = not args.quiet and not logging_quiet
+    if emit_terminal_log:
+        _report_cache()
     write_summary = _config_bool(config, "output", "write_summary", default=True)
     write_arrays = _config_bool(config, "output", "write_arrays", default=True)
     write_restart = _config_bool(config, "output", "write_restart", default=True)
