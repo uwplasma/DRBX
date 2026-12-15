@@ -108,8 +108,6 @@ def _settings(name, *, device, stage_threads=2, host_cpu_devices=1):
         "TF_NUM_INTEROP_THREADS": "1",
         "JAX_PLATFORMS": "cpu",
         "JAX_ENABLE_X64": "true",
-        "JAX_ENABLE_COMPILATION_CACHE": "false",
-        "DRBX_DISABLE_COMPILATION_CACHE": "1",
         "CUDA_VISIBLE_DEVICES": "",
         "XLA_FLAGS": f"--xla_force_host_platform_device_count={host_cpu_devices}",
     }
@@ -120,8 +118,9 @@ def _settings(name, *, device, stage_threads=2, host_cpu_devices=1):
         settings.pop("CUDA_VISIBLE_DEVICES")
     if name == "mms_run":
         settings["XLA_FLAGS"] = f"{os.environ.get('XLA_FLAGS', '')} {settings['XLA_FLAGS']}".lstrip()
-        if tuple(map(int, version("jaxlib").split(".")[:2])) >= (0, 10):
-            del settings["JAX_ENABLE_COMPILATION_CACHE"], settings["DRBX_DISABLE_COMPILATION_CACHE"]
+    # Both workers inherit the parent process cache policy on supported runtimes.
+    if tuple(map(int, version("jaxlib").split(".")[:2])) < (0, 10):
+        settings.update(JAX_ENABLE_COMPILATION_CACHE="false", DRBX_DISABLE_COMPILATION_CACHE="1")
     return settings
 
 
