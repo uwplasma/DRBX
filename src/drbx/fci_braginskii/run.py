@@ -3576,6 +3576,22 @@ class HsxPhysics:
             raise ValueError("[physics] beta must be positive when electromagnetic")
 
 
+def sharded_solver_notices(shard_counts, args) -> list[str]:
+    """What a run on several shards does differently from one shard, one line each."""
+
+    shards = int(np.prod(shard_counts))
+    if shards == 1:
+        return []
+    notices = []
+    if args.gmres_preconditioner == "auto":
+        notices.append(f"[solver] {shards} shards: gmres_preconditioner 'auto' is line-u (line-uy-pardiag runs "
+                       "only on one shard); results agree with one shard to the GMRES tolerance")
+    if args.implicit_current_phi_pair:
+        notices.append(f"[solver] {shards} shards: the implicit current-phi pair is applied matrix-free "
+                       "(its sparse rows are assembled only on one shard)")
+    return notices
+
+
 @dataclass(frozen=True)
 class HsxBlobConfig:
     """One HSX FCI blob run.
@@ -3821,6 +3837,8 @@ def run(
         f"[geometry] preparing shard-local geometry inputs "
         f"(shards={shard_counts}, halo_width={int(args.halo_width)})",
     )
+    for notice in sharded_solver_notices(shard_counts, args):
+        say(notice)
     sharded_geometry = build_local_fci_geometries(
         global_geometry,
         shard_counts,
