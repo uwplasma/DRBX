@@ -228,7 +228,10 @@ retry uses the same inputs as the first attempt.
 
 Polarization applies the SBP energy form directly to both the current wall
 lift and the projected field. The strong wall condition still fixes the
-trace. The stored perpendicular stiffness remains in use for diffusion.
+trace. Perpendicular diffusion applies the same matrix-free conormal energy
+to density, both temperatures and vorticity. The wall flux and the inverse
+nodal mass enter separately. Cases store the SBP coefficients and trace maps
+without assembling a global perpendicular stiffness matrix.
 
 Local single-owner MMS runs checkpoint accepted states at targets and every
 600 seconds by default. In `[mms]`, `checkpoint_interval_seconds` changes that
@@ -312,6 +315,11 @@ halo use direct CSR multiplication. The velocity and electron heat products
 reuse the common parallel stiffness action and apply sparse differences
 computed at load time. No small entries are dropped by tolerance. Timestep
 bounds and limiter neighborhoods still use the full operators.
+
+On a single GPU, the limiter groups rows by the number of intervals needed
+to cover each neighborhood. It reduces the minima and maxima of each field
+independently and restores nodal order. Differentiation uses the original
+sparse neighbors to preserve the derivative convention at ties.
 
 For single-GPU scalar diffusion, the loader matches limiter edges by both
 node IDs and the exact stiffness coefficient. When matches account for at least

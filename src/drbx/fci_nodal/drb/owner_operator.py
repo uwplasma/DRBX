@@ -81,8 +81,8 @@ def owner_actions(resolution, *, switches, face_record_chunk=None, optimistic_re
         def project(x):
             return x - lift(_wall_trace(x, coeff, N))
         def positive(x):
-            # The stored energy K has no wall penalty. Use its homogeneous
-            # conormal form for both the nonzero lift and the projected action.
+            # Polarization and diffusion use the same homogeneous conormal energy.
+            # Strong traces and prescribed wall fluxes are applied separately.
             return sbp.laplacian_owner(ctx.laplacian, x, slabs, kinds="neumann",
                                        c_kappa=opts.laplacian_c_kappa, positive=True)
         psi,info = sbp.strong_psi_owner(u[...,5],H.reshape(shape),datum,
@@ -94,10 +94,13 @@ def owner_actions(resolution, *, switches, face_record_chunk=None, optimistic_re
                                       1.,slabs,opts.bracket_c_kappa)
         fields = jnp.concatenate((u[...,:3],u[...,5:6],phi[...,None]),axis=-1)
         curv = sbp.curvature_derivative_owner(ctx.nodal,curvature_flux(ctx.nodal),fields,slabs)
-        return psi.ravel(),br.reshape(-1,6),curv.reshape(-1,5),ctx.nodal.B.ravel(),info
+        # Only n, Te, Ti and vorticity have perpendicular diffusion.
+        energy = positive(fields[..., :4])
+        return (psi.ravel(), br.reshape(-1, 6), curv.reshape(-1, 5),
+                energy.reshape(-1, 4), ctx.nodal.B.ravel(), info)
 
     p_map = jax.shard_map(p_stage,mesh=mesh,in_specs=(spec,)+(sh,)*7+(P(),),
-                         out_specs=(sh,sh,sh,sh,P()),check_vma=False)
+                         out_specs=(sh,sh,sh,sh,sh,P()),check_vma=False)
 
     def evaluate(U,plan,q_arrays,wall,node_active,hit_active,guesses):
         cl = wall.closure
@@ -114,9 +117,9 @@ def owner_actions(resolution, *, switches, face_record_chunk=None, optimistic_re
         w = plan.wall_ops
         pd = walls.perpendicular_wall_relations(physical,plan,cl,owner_grid=grid)
         own = w.Tc @ physical
-        psi,br,curv,B,pol = p_map(plan.ctx,physical,pd['psi'],w.trace_gram,w.H,
+        psi,br,curv,energy,B,pol = p_map(plan.ctx,physical,pd['psi'],w.trace_gram,w.H,
                 wall.polarization_source,own,psi0,plan.params.rho_star)
-        p = walls.perpendicular_wall_rows(physical,psi,plan,pd,br,curv,B)
+        p = walls.perpendicular_wall_rows(physical,psi,plan,pd,br,curv,energy,B)
         data,Bmap,BT,KN,KD,L,R,meta = q_arrays
         hp = w.H
         hit,jwall = endpoint.wall_state(plan,physical,psi,cl)

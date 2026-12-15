@@ -5,7 +5,7 @@ import numpy as np
 from scipy import sparse
 
 from ..operators.parallel.case_sparse import (
-    finish_matrix, path, write_ids, write_matrix, write_matrix_owner, write_matrix_windows, write_stencils,
+    finish_matrix, path, write_ids, write_matrix, write_stencils,
 )
 
 
@@ -14,81 +14,14 @@ CHI = np.array([.01, 400., 11., 5.6, 180., .06])
 D = np.array([1., 1.2, 1.4, 0., 0., .8]) * 1e-5
 
 
-def _wall_map_window(layout, a, b, extended, aee_face, tau, tau_w, workspace):
-    import jax
-    import jax.numpy as jnp
-    from ..build_mesh import current_mesh
-    from ._wall_stiffness import assemble_energy
-    from ._wall_energy import energy_structure, energy_weights
-    from ..operators.perp import sbp_owner as owner_sbp
-
-    mesh = current_mesh()
-    if mesh is None:
-        mesh = jax.sharding.Mesh(np.array(jax.local_devices()[:1]), ('work',))
-    E, P = layout.n_eta, layout.P
-    width = owner_sbp.F_HALO
-    metric_width = owner_sbp.PLAN_HALO
-    planes = np.arange(a-width, b+width) % E
-    aee = jnp.pad(aee_face, ((width - metric_width, width - metric_width), (0, 0)))
-    if len(planes) >= E:
-        # Use canonical order on a fully covered ring, including its sparse
-        # accumulation order. Only the owned rows are retained.
-        planes, indices = np.unique(planes, return_index=True)
-        extended = {key: v[indices] for key, v in extended.items()}
-        wanted = np.arange(a-metric_width,b+metric_width) % E
-        aee = jnp.zeros((E,P), dtype=jnp.float64).at[wanted].set(aee_face)
-        owned = np.arange(a,b)
-    else:
-        owned = np.arange(width, width+b-a)
-    structure, trace, measure, interp, wf = energy_structure(layout, len(planes))
-    weights = energy_weights(layout, jnp.asarray(extended['A']), aee, tau, measure, interp, wf, mesh)
-    N = layout.blocks[-1].N
-    nodes = (owned[:,None]*P+np.arange(P)).ravel()
-    walls = (owned[:,None]*N+np.arange(N)).ravel()
-    T = trace[walls][:, nodes].tocsr()
-    K = assemble_energy(structure, weights, nodes, planes, P, E, workspace=workspace)
-    return T, K, measure
-
-
-def _wall_maps(p, owner, layout, budget, retained):
-    from ..operators.perp.sbp_laplacian_apply import F_HALO, PLAN_HALO
-
-    begin, end = p.edges[owner:owner + 2]
-    from ..operator_build.parallel.row_csr import RowCSR
-    trace, windows = [], []
-    offset = 0
-    held = retained
-    a = begin
-    while a < end:
-        room = min(budget.limit - held, budget.remaining("Wall stiffness windows"))
-        count = min(8, end - a)
-        while count > 1 and _wall_workspace(layout, count) > room:
-            count -= 1
-        budget.require(_wall_workspace(layout, count), "Wall stiffness window", retained=held)
-        extended = {"A": p.read_window("A", a - F_HALO, a + count + F_HALO)}
-        faces = p.read_window("aee_h", a - PLAN_HALO, a + count + PLAN_HALO)
-        T, K, measure = _wall_map_window(layout, a, a + count, extended, faces, p.tau, p.tau_w, room)
-        trace.append(T)
-        windows.extend((offset + lo, offset + hi, ptr, col, data)
-                       for lo, hi, ptr, col, data in K.device_windows())
-        offset += K.shape[0]
-        held += _csr_bytes(T) + K.nbytes
-        a += count
-    if len(trace) > 1:
-        budget.require(3 * sum(_csr_bytes(T) for T in trace), "Wall trace blocks", retained=held)
-        T = sparse.block_diag(trace, format="csr")
-    return T, RowCSR((offset, layout.n_eta*layout.P), windows), measure
-
-
-def _wall_rows(p, owner, layout, magnetic, metric, budget, retained):
+def _wall_rows(p, owner, layout, magnetic, metric):
     import jax
     import jax.numpy as jnp
     from jax.sharding import PartitionSpec
 
     from ..build_mesh import current_mesh
-    from ..operators.nodal.sbp_operators import radial_block
+    from ..operators.nodal.sbp_operators import TWO_PI, radial_block
 
-    T, stiffness, measure = _wall_maps(p, owner, layout, budget, retained)
     E, P = layout.n_eta, layout.P
     a, b = p.edges[owner:owner + 2]
     ring = layout.blocks[-1]
@@ -148,31 +81,18 @@ def _wall_rows(p, owner, layout, magnetic, metric, budget, retained):
     if not all(bool(jnp.isfinite(value).all()) for value in rows.values()):
         raise ValueError("Nonfinite wall operator input or measure")
 
-    def canonical(matrix):
-        return sparse.csr_matrix((matrix.data, matrix.indices + a*P, matrix.indptr),
-                                 shape=(matrix.shape[0], E*P))
+    def trace(weights):
+        # Match the SBP plane ordering with columns in global node coordinates.
+        matrix = sparse.csr_matrix((np.tile(weights[radial], nsites), (source + a*P).ravel(),
+                                    np.arange(nsites + 1)*nradial), shape=(nsites, E*P))
+        matrix.eliminate_zeros()
+        return matrix
 
-    broad = sparse.csr_matrix((np.tile(tc[radial], N), nodes.ravel(),
-                               np.arange(N+1)*nradial), shape=(N, P))
-    broad.eliminate_zeros()
-    matrices = dict(T=canonical(T), Tc=canonical(sparse.block_diag([broad]*(b-a), format="csr")))
-    return rows, matrices, stiffness, measure
+    return rows, dict(T=trace(tw), Tc=trace(tc)), TWO_PI / N * layout.deta
+
 
 def _csr_bytes(matrix):
     return matrix.data.nbytes + matrix.indices.nbytes + matrix.indptr.nbytes
-
-
-def _wall_workspace(layout, owner_planes):
-    # The conormal assembly adds CSR products of radial/angular derivative pairs,
-    # their eta cross terms, and the dense core interpolation. The extra planes
-    # are the periodic closure used by _wall_maps.
-    core, ring = layout.blocks
-    nc, m, n = core.n_nodes, ring.m, ring.N
-    window = min(layout.n_eta, owner_planes + 8)
-    inplane = 13 * m * n * n + 2 * nc * m * n + nc * nc
-    across_eta = 8 * (m * n * (n + 6) + nc * nc)
-    # Include the matrix sum, next product and sparse remapping temporaries.
-    return 48 * window * (inplane + across_eta) + 384 * window * layout.P + 16 * layout.P**2
 
 
 def _sparse_route_workspace(matrices, cuts):
@@ -205,8 +125,6 @@ def write_operators(writer, *, options, layout, edges, parallel, perp, evaluator
     retained = 0
     cuts = np.asarray(edges)*layout.P
     wall_matrices = {name:[] for name in ("T","Tc")}
-    stiffness_received = {}
-    max_stiffness_nnz = 0
     block_sizes = []
     for owner,q in enumerate(parallel):
         def write(key, value):
@@ -257,18 +175,7 @@ def write_operators(writer, *, options, layout, edges, parallel, perp, evaluator
             magnetic = {"b": field / magnitude[:,None]}
         else:
             magnetic = {"b": evaluator.direction(points, current_mesh())}
-        rows, matrices, stiffness, Om = _wall_rows(perp,owner,layout,magnetic,metric,budget,retained)
-        if hasattr(stiffness, "device_windows"):
-            budget.require(12 * cuts[-1], "Wall stiffness export", retained=retained + stiffness.nbytes)
-            write_matrix_owner(writer, "wall/K", owner, stiffness, cuts, stiffness_received)
-            nnz = stiffness.nnz
-        else:
-            budget.require(12 * cuts[-1], "Wall stiffness export",
-                           retained=retained + sum(_csr_bytes(K) for K in stiffness))
-            nnz = write_matrix_windows(writer, "wall/K", owner, stiffness, cuts, stiffness_received)
-        max_stiffness_nnz = max(nnz, max_stiffness_nnz)
-        retained += sum(cols.nbytes for (receiver, _), cols in stiffness_received.items() if receiver == owner)
-        del stiffness
+        rows, matrices, Om = _wall_rows(perp, owner, layout, magnetic, metric)
         for key,value in rows.items():
             write("wall/"+key,value)
         writer.metadata["boundary_measure"] = Om
@@ -276,9 +183,6 @@ def write_operators(writer, *, options, layout, edges, parallel, perp, evaluator
             wall_matrices[key].append(A)
             retained += _csr_bytes(A)
         del metric, magnetic, points, matrices, rows, A
-    finish_matrix(writer, "wall/K", cuts, stiffness_received, max_stiffness_nnz)
-    retained -= sum(cols.nbytes for cols in stiffness_received.values())
-    del stiffness_received
     writer.metadata.update(wall_solve_sizes=block_sizes,
         face_counts=[len(q["face_ids"]) for q in parallel],hit_counts=[len(q["wall_ids"]) for q in parallel])
     patterns = {}

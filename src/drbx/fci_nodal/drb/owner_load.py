@@ -75,7 +75,7 @@ def _load_limiter(reader, q, stiffness, *, group="limiter", matrix=None, local_e
     meta = reader.metadata[group]
     edges,ends = meta["edge_capacity"],meta["end_capacity"]
     pieces = {}
-    levels = 0
+    levels, tables = 0, None
     for p,owned in nodes.ids_by_owner.items():
         A = stiffness[p]
         def read(key):
@@ -90,7 +90,8 @@ def _load_limiter(reader, q, stiffness, *, group="limiter", matrix=None, local_e
             if (local_edges is not None and len(pos) == edges == ends == len(right)
                     and np.array_equal(A.indices[pos], right)):
                 local_edges.append((left, right, item["weights"]))
-            item["row"], item["interval_slots"], levels = interval_indices(A.indptr, A.indices, nodes.cap)
+            item["row"], indices, levels = interval_indices(A.indptr, A.indices, nodes.cap)
+            tables = jax.device_put(indices, mesh.devices.flat[0])
         else:
             row = np.repeat(np.arange(A.shape[0],dtype=np.int32),np.diff(A.indptr))
             item["row"] = padded(row,matrix.arrays[0].shape[1],nodes.cap)
@@ -116,7 +117,7 @@ def _load_limiter(reader, q, stiffness, *, group="limiter", matrix=None, local_e
     return OwnerLimiterGraph(matrix,pack("row"),pack("i"),pack("j"),pack("weights"),
         nodes.put({p:x["diag"] for p,x in pieces.items()},mesh),
         nodes.put({p:a>=0 for p,a in nodes.ids_by_owner.items()},mesh),pack("edge_valid"),
-        request("forward"),request("reverse"),pack("interval_slots") if levels else None,levels)
+        request("forward"),request("reverse"),tables,levels)
 
 
 def load_case_resolution(reader, options, *, devices=None, mms=False, ampere_preconditioner=None):
@@ -171,7 +172,6 @@ def load_case_resolution(reader, options, *, devices=None, mms=False, ampere_pre
     for key,adjoint in (("T","TT"),("Tc","TcT")):
         wall[key],wall[adjoint] = load_matrix(
             reader,mesh,"wall/"+key,nodes,pw,local_transpose=True)
-    wall["K"] = load_matrix(reader,mesh,"wall/K",nodes,nodes)
     if mms:
         from ..mms.wall_flux import wall_flux
         wall["F"] = wall_flux(mesh,layout,slabs,nodes,pw,data)

@@ -1,4 +1,5 @@
 """Single-device products and prescribed wall forcing."""
+from dataclasses import replace
 from types import SimpleNamespace
 
 import jax
@@ -15,6 +16,31 @@ from drbx.fci_nodal.operators.parallel.owner_products import LocalLayout
 from drbx.fci_nodal.operators.parallel.owner_runtime import deposit, face_weights
 from drbx.fci_nodal.operators.parallel.owner_sparse import LocalCSR
 from tests.fci_nodal.support.backend import enable_x64
+
+
+def test_perpendicular_diffusion_field_order_mass_and_wall_flux():
+    from drbx.fci_nodal.case._wall_data import D
+    from drbx.fci_nodal.operators.perp.rhs_options import FIELD_NAMES, PerpendicularOptions
+
+    opts = PerpendicularOptions(fields=FIELD_NAMES, diffusion_kinds=("neumann",)*5 + ("dirichlet",))
+    np.testing.assert_array_equal(np.flatnonzero(D), opts.curvature_index)
+    with enable_x64():
+        trace = jnp.eye(2, 5)
+        w = SimpleNamespace(T=trace, Tc=trace, TT=trace.T, TcT=trace.T, Om=.3,
+                            H=jnp.arange(1., 6.), Js=jnp.array([2., 3.]),
+                            bn=jnp.ones(2), curvature_flux=jnp.zeros(2))
+        params = SimpleNamespace(D=jnp.asarray(D), tau=1., rho_star=.1)
+        plan = SimpleNamespace(opts=opts, params=params, wall_ops=w)
+        pd = dict(inflow=jnp.zeros(2, bool), velocity=jnp.zeros((2, 2)),
+                  ven=jnp.zeros(2), flux=jnp.arange(6.).reshape(2, 3))
+        energy = jnp.arange(30.).reshape(5, 6)
+        bracket = jnp.ones_like(energy)
+        actual = walls.perpendicular_wall_rows(
+            jnp.ones_like(energy), jnp.ones(5), plan, pd, bracket,
+            jnp.zeros((5, 5)), energy[:, opts.curvature_index], jnp.ones(5))
+        expected = bracket - energy * D / w.H[:, None]
+        expected = expected.at[:2, :3].add(w.Om * w.Js[:, None] * pd["flux"] / w.H[:2, None])
+        np.testing.assert_allclose(actual, expected, rtol=1e-14)
 
 
 def test_packed_wall_traces_and_lift():
@@ -137,6 +163,14 @@ def test_shared_limiter_edges_preserve_separate_bounds_and_derivatives():
         return afc.build_owner_limiter_graph(mesh, nodes, {0: sparse.csr_matrix(a)},
                                              {0: (np.arange(len(i)), i, j, v)}, {0: low})
 
+    def grouped(graph):
+        from drbx.fci_nodal.drb.limiter_extrema import interval_indices
+
+        columns, ptr = (np.asarray(a[0]) for a in graph.K.arrays[1:3])
+        inverse, tables, levels = interval_indices(ptr, columns, graph.K.rows)
+        return replace(graph, row=jnp.asarray(inverse[None]), interval_tables=jax.device_put(tables, device),
+                       interval_levels=levels)
+
     # The last two edges have a different coefficient and a different endpoint.
     i = np.arange(8, dtype=np.int32)
     native = (i, i + 2, np.full(8, .25))
@@ -158,13 +192,16 @@ def test_shared_limiter_edges_preserve_separate_bounds_and_derivatives():
         direction = jnp.asarray(rng.normal(size=(10, 3)))
         for e in (heat, native):
             h = graph(e)
+            left, right = grouped(g), grouped(h)
             pack = afc.pack_shared_edges(native, e, 10, device)
             assert len(pack[0][0]) == (8 if e is native else 6)
             spike = 1. + jnp.eye(10, 3, k=-6)
             smooth = 2. + .2 * direction
             for x in (jnp.ones((10, 3)), spike, smooth):
                 ref, expected = run(g, h, x, None)
-                value, stats = run(g, h, x, pack)
+                value, stats = run(left, right, x, pack)
+                routed, _ = run(left, right, x, None)
+                np.testing.assert_allclose(routed, ref, atol=2e-14)
                 np.testing.assert_allclose(value, ref, atol=2e-14)
                 np.testing.assert_allclose(mass @ value, 0., atol=2e-14)
                 assert jnp.min(x + .05*value) > 0
@@ -175,7 +212,7 @@ def test_shared_limiter_edges_preserve_separate_bounds_and_derivatives():
 
             def derivatives(edges):
                 def apply(u):
-                    return run(g, h, u, edges)[0]
+                    return run(left, right, u, edges)[0] if edges is not None else run(g, h, u, None)[0]
 
                 return (jax.jvp(apply, (smooth,), (direction,))[1],
                         jax.vjp(apply, smooth)[1](direction)[0])

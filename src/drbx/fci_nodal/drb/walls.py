@@ -16,7 +16,7 @@ from ..operators.perp.sbp_ops import d_eta,extend_periodic
 
 @dataclass(frozen=True)
 class WallOps:
-    T:object; TT:object; Tc:object; TcT:object; F:object; K:object
+    T:object; TT:object; Tc:object; TcT:object; F:object
     H:object; Om:object; Js:object; curvature_flux:object
     hw:object; bn:object; trace_gram:object; mass_trace_gram:object
     A0plus:object; gi:object; wall_foot_to_hit_area_ratio:object
@@ -179,7 +179,7 @@ def _owner_wall_derivatives(mesh,grid):
                                 out_specs=(P('records'),P('records')),check_vma=False))
 
 
-def perpendicular_wall_rows(U,psi,plan,p_wall,bracket,curvature,B):
+def perpendicular_wall_rows(U,psi,plan,p_wall,bracket,curvature,energy,B):
     """Apply the strong perpendicular wall terms to the bracket and curvature."""
     w=plan.wall_ops;pd=p_wall
     own=w.Tc@U
@@ -194,7 +194,8 @@ def perpendicular_wall_rows(U,psi,plan,p_wall,bracket,curvature,B):
     material=_material(n,t,i,B,plan.params.tau,plan.opts.psi,C[:,:4])
     cpsi=C[:,4]+plan.params.tau*(i*C[:,0]+n*C[:,2])
     out=material+jnp.column_stack([-2*n,-4*t/3,-4*i/3,jnp.zeros_like(n)])*cpsi[:,None]
-    curv=jnp.zeros_like(U).at[:,[0,1,2,5]].set(plan.params.rho_star*out)
-    p=bracket+curv-(w.K@U)*plan.params.D/w.H[:,None]
+    fields = jnp.asarray(plan.opts.curvature_index)
+    diffusion = energy * plan.params.D[fields] / w.H[:, None]
+    p = bracket.at[:, fields].add(plan.params.rho_star * out - diffusion)
     p=p.at[:,:3].add(w.Om*(w.TT@(w.Js[:,None]*pd['flux']))/w.H[:,None])
     return p
