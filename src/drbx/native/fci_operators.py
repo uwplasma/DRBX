@@ -2049,6 +2049,7 @@ def build_plane_block_preconditioner(
     *,
     max_factor_bytes: float | None = None,
     inverse: bool = True,
+    place=None,
 ):
     """Exact solves of the toroidal-plane blocks of a linear operator, as a flat preconditioner.
 
@@ -2118,7 +2119,9 @@ def build_plane_block_preconditioner(
                 part, lambda b: jnp.einsum("kij,kj->ki", inverse_part, b)))  # noqa: B023
             blocks[start:start + chunk] = np.asarray(inverse_part)
             del part, inverse_part
-        inverses = jnp.asarray(blocks) if worst <= limit else None
+        # ``place`` puts the stored inverses straight from the host onto their devices (split runs), so no
+        # full-size copy stays on the default device.
+        inverses = (jnp.asarray(blocks) if place is None else place(blocks)) if worst <= limit else None
         solve_planes = lambda planes_first: jnp.einsum("kij,kj->ki", inverses, planes_first)  # noqa: E731
     else:
         factors = jax.vmap(jax.scipy.linalg.lu_factor)(jnp.asarray(blocks))
@@ -2137,6 +2140,7 @@ def build_plane_block_preconditioner(
         planes_first = jnp.moveaxis(jnp.reshape(flat, shape), 2, 0).reshape(nz, plane)
         return jnp.ravel(jnp.moveaxis(solve_planes(planes_first).reshape(nz, nx, ny), 0, 2))
 
+    precondition.blocks = inverses if inverse else factors  # what the solver holds, for inspection
     return precondition
 
 
