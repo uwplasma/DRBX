@@ -377,7 +377,9 @@ def test_hsx_deck_status_and_artifacts(
     }
     kwargs = {} if quiet is None else {"quiet": quiet}
     for cache_state in ("miss", "hit"):
-        assert drbx.run(deck, **kwargs) is None
+        written = None if process_index else {"case_name": "fci_braginskii", "backend": "fci_braginskii",
+                                              "paths": [str(history.resolve())]}
+        assert drbx.run(deck, **kwargs) == written
         captured = capsys.readouterr()
         assert captured.err == ""
         if quiet is False and process_index == 0:

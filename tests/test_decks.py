@@ -1,6 +1,8 @@
 """Every model runs from a TOML deck: example decks, outputs, schema errors, restart."""
 
 import json
+import os
+import time
 from pathlib import Path
 
 import numpy as np
@@ -175,12 +177,37 @@ def test_run_reports_silence_on_stderr_and_a_failure_with_its_time(tmp_path, cap
     assert "[drbx] stopped after" in capsys.readouterr().err and sys.stdout is stdout
 
 
-def test_run_of_a_backend_that_writes_its_own_files_says_so(capsys, monkeypatch):
+def test_backend_that_writes_its_own_files_lists_them(tmp_path, capsys, monkeypatch):
+    import types
+
     import drbx.deck
 
-    monkeypatch.setattr(drbx.deck, "run_deck", lambda *a, **k: None)
+    history = tmp_path / "blob.npz"
+    snapshots = tmp_path / "snaps"
+    snapshots.mkdir()
+    old = tmp_path / "blob.checkpoint_step000001.npz"
+    old.write_bytes(b"0")
+    os.utime(old, (0, 0))
+    start = time.time()
+    for path in (history, snapshots / "blob.snapshot_t1.npz", tmp_path / "blob.failure_step000004.npz",
+                 tmp_path / "other.npz"):
+        path.write_bytes(b"0")
+    config = types.SimpleNamespace(output=history, snapshot_dir=snapshots)
+    found = drbx.deck.written_files(config, since=start)
+    assert found == sorted(p.resolve() for p in (history, snapshots / "blob.snapshot_t1.npz",
+                                                 tmp_path / "blob.failure_step000004.npz"))
+
+    import dataclasses
+
+    backend = dataclasses.replace(BACKENDS["stellarator_turbulence"], run=lambda config, say: found)
+    monkeypatch.setitem(BACKENDS, "stellarator_turbulence", backend)
+    payload = drbx.deck.run_deck(INPUTS / "stellarator_turbulence.toml", quiet=True)
+    assert payload["paths"] == [str(p) for p in found] and payload["backend"] == "stellarator_turbulence"
+    monkeypatch.setattr(drbx.deck, "run_deck", lambda *a, **k: payload)
     assert drbx_main(["run", str(INPUTS / "stellarator_turbulence.toml")]) == 0
-    assert capsys.readouterr().out.splitlines()[-1].endswith("; this backend lists the files it wrote above")
+    lines = capsys.readouterr().out.splitlines()
+    assert lines[-4].endswith("; wrote 3 files:")
+    assert [line.split()[-1] for line in lines[-3:]] == [str(p) for p in found]
 
 
 @pytest.mark.parametrize("rank, flags", [(0, ["--quiet"]), (1, [])])
