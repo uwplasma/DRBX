@@ -204,3 +204,36 @@ def test_third_order_bracket_face_is_first_order_at_a_minimum(monkeypatch):
     )
     np.testing.assert_allclose(left.x, 0.014)  # (-qm + 5 q0 + 2 q1)/6 = 0.2 would sink q0 under advection
     np.testing.assert_allclose(right.x, (2 * 0.014 + 5 * 0.8 - 0.9) / 6)
+
+
+def test_absolute_action_tracks_temperature_and_moving_face():
+    v = jnp.array([0.3, -0.2, 0.5, 0.1])
+
+    def losses(te):
+        matrix = curvature_principal_matrix(1., te, .3, 1.2, .8)
+        state = jnp.array([1., te, .3, .1])
+        flux, _ = curvature_face_linearized_fluctuations(state, state + te * v, state, 1.2, .8)
+        return jnp.stack([jnp.sum(curvature_characteristic_absolute_action(matrix, v)**2),
+                          jnp.sum(flux**2)])
+
+    ad = jax.jit(jax.jacrev(losses))(.4)
+    for h in (1e-4, 1e-5):
+        np.testing.assert_allclose(ad, (losses(.4+h)-losses(.4-h))/(2*h), rtol=2e-6)
+
+
+def test_absolute_action_batched_spectral_and_fallback():
+    a = jnp.diag(jnp.array([2., 3., -1., 0.]))
+    bad = a.at[0, 0].set(0.).at[1, 1].set(0.).at[0, 1].set(1.).at[1, 0].set(-1.)
+    v = jnp.array([1., 2., 3., 4.])
+    matrices = jnp.stack([a, bad])
+    _, mask = curvature_characteristic_absolute_action(matrices, v, return_fallback=True)
+    np.testing.assert_array_equal(mask, [False, True])
+
+    def loss(x):
+        return jnp.sum(curvature_characteristic_absolute_action(x, v)**2)
+
+    # Curvature symbols and their variations have a zero final column.
+    d = jnp.stack([jnp.ones_like(a).at[:, -1].set(0.), bad])
+    ad = jnp.sum(jax.grad(loss)(matrices) * d)
+    h = 1e-5
+    np.testing.assert_allclose(ad, (loss(matrices+h*d)-loss(matrices-h*d))/(2*h), rtol=1e-7)

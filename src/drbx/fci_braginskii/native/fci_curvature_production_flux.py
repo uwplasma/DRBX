@@ -120,9 +120,8 @@ def _safe_spectral_data(
 ) -> tuple[Array, Array, Array, Array, Array]:
     """Return eigenvalues, projectors, validity, and fallback scale.
 
-    Eigenvectors are stopped-gradient by design: the characteristic basis is
-    frozen during Newton/JAX differentiation while the matrix action remains
-    live.  Invalid/complex/ill-conditioned spectra are selected away from the
+    The action differentiates the matrix function directly, without tracing
+    eigenvectors. Invalid/complex/ill-conditioned spectra are selected away from the
     spectral result by ``jnp.where`` and use a scalar singular-value fallback.
     """
 
@@ -151,6 +150,40 @@ def _safe_spectral_data(
     return real_values, vectors, inverse, valid, sigma
 
 
+@jax.custom_jvp
+def _absolute_action(matrix, vector, eigenvalues, vectors, inverse, valid, sigma):
+    projected = jnp.einsum("...ij,...j->...i", inverse, vector)
+    projected = jnp.einsum("...ij,...j->...i", vectors, jnp.abs(eigenvalues) * projected)
+    fallback = sigma[..., None] * vector
+    action = jnp.where(valid[..., None], jnp.real(projected), fallback)
+    return action
+
+
+@_absolute_action.defjvp
+def _absolute_action_jvp(primals, tangents):
+    """First derivative on a fixed spectral branch, with zero subgradient at zero speed."""
+    matrix, vector, lam, basis, inverse, valid, sigma = primals
+    dm, dv = tangents[:2]
+    value = _absolute_action(*primals)
+    # The divided difference of abs is (a+b)/(|a|+|b|), including repeated
+    # nonzero speeds. Apply it in the eigenbasis without eigenvector derivatives.
+    left, right = lam[..., :, None], lam[..., None, :]
+    denom = jnp.abs(left) + jnp.abs(right)
+    slope = (left + right) / jnp.where(denom > 0, denom, 1.)
+    basis = jnp.where(valid[..., None, None], basis, 0.)
+    inverse = jnp.where(valid[..., None, None], inverse, 0.)
+    change = slope * (inverse @ dm @ basis)
+    projected = inverse @ vector[..., None]
+    delta = change @ projected + jnp.abs(left) * (inverse @ dv[..., None])
+    spectral = jnp.real((basis @ delta)[..., 0])
+    # On the fallback branch sigma is the Frobenius norm of the matrix.
+    unit = jnp.where((sigma > 0)[..., None, None], matrix, 0.) / jnp.where(
+        sigma > 0, sigma, 1.)[..., None, None]
+    ds = jnp.sum(unit * dm, axis=(-2, -1))
+    fallback = sigma[..., None] * dv + ds[..., None] * vector
+    return value, jnp.where(valid[..., None], spectral, fallback)
+
+
 def curvature_characteristic_absolute_action(
     matrix: Array,
     vector: Array,
@@ -159,7 +192,12 @@ def curvature_characteristic_absolute_action(
     max_condition: float = 1.0e8,
     return_fallback: bool = False,
 ) -> Array | tuple[Array, Array]:
-    """Apply the robust characteristic absolute matrix to one/batched vectors."""
+    """Apply the absolute curvature matrix to one or more vectors.
+
+    The matrix and its perturbations must have a zero final column. The
+    custom derivative is first order only and assumes the spectral or
+    fallback branch stays fixed. At zero speed it selects zero slope.
+    """
 
     matrix = jnp.asarray(matrix, dtype=jnp.float64)
     vector = _require_state(vector, "vector")
@@ -171,10 +209,7 @@ def curvature_characteristic_absolute_action(
     eigenvalues, vectors, inverse, valid, sigma = _safe_spectral_data(
         matrix, real_tolerance=real_tolerance, max_condition=max_condition
     )
-    projected = jnp.einsum("...ij,...j->...i", inverse, vector)
-    projected = jnp.einsum("...ij,...j->...i", vectors, jnp.abs(eigenvalues) * projected)
-    fallback = sigma[..., None] * vector
-    action = jnp.where(valid[..., None], jnp.real(projected), fallback)
+    action = _absolute_action(matrix, vector, eigenvalues, vectors, inverse, valid, sigma)
     if return_fallback:
         return action, ~valid
     return action
