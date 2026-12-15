@@ -10,6 +10,7 @@ from __future__ import annotations
 import dataclasses
 import inspect
 import json
+import time
 import types
 import typing
 from collections.abc import Callable, Iterable, Mapping, Sequence
@@ -461,7 +462,18 @@ def _hsx(cfg: dict, say: Callable[[str], None]):
         else:
             say(f"[geometry-cache] hit: {artifact}")
         config = replace(config, geometry=artifact)
+    start = time.time()
     run(config, physics=cfg.get("physics", _lazy(".fci_braginskii.run", "HsxPhysics")()), say=say)
+    return written_files(config, since=start)
+
+
+def written_files(config, *, since: float) -> list[Path]:
+    """The history, checkpoint, snapshot and failure files a run of ``config`` wrote at or after ``since``."""
+
+    output = Path(config.output)
+    folders = {output.parent, Path(config.snapshot_dir or output.parent)}
+    found = [output] + [p for d in folders for p in d.glob(f"{output.stem}.*.npz")]
+    return sorted({p.resolve() for p in found if p.is_file() and p.stat().st_mtime >= since - 1.0})
 
 
 @dataclass(frozen=True)
@@ -609,11 +621,13 @@ def run_deck(path: str | Path | Mapping[str, Any], *, output_dir: Path | None = 
     result = BACKENDS[name].run(config, say)
     if result is None:
         return None
-    summary, arrays = result
     import jax
 
     if jax.process_index():  # on a multi-process run the first task writes
         return None
+    if isinstance(result, list):  # the backend wrote its own files
+        return {"case_name": case, "backend": name, "paths": [str(p) for p in result]}
+    summary, arrays = result
     directory = Path(output_dir or output.directory or Path("output") / case)
     directory.mkdir(parents=True, exist_ok=True)
     payload = {"case_name": case, "backend": name, "results": summary,
