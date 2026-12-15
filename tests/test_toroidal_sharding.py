@@ -1,0 +1,165 @@
+"""Opt-in toroidal sharding of the four-field turbulence step."""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+from drbx.native import stellarator_turbulence as st
+
+ROOT = Path(__file__).resolve().parents[1]
+
+# Runs in a fresh interpreter: the host device count is fixed before JAX starts.
+CASE = r"""
+import json, sys
+import jax
+import numpy as np
+from drbx.geometry import build_rotating_ellipse_geometry
+from drbx.native import fci_operators, stellarator_turbulence as st
+from drbx.native.electromagnetic import EmPhysics
+
+assert jax.local_device_count() == 2
+geometry = build_rotating_ellipse_geometry((6, 8, 4), limiter_radius=0.6)
+physics = EmPhysics(electromagnetic=sys.argv[1] == "electromagnetic")
+if sys.argv[1] == "drop":
+    fci_operators._plane_block_fits = lambda *a, **k: (False, "forced off in the test")
+states, advance = [], st.advance_checked
+
+placements = []
+
+
+def where(state):
+    # For each field: the devices it lives on and which toroidal planes each holds.
+    return {name: sorted((d.id, *i[2].indices(value.shape[2])[:2])
+                  for d, i in value.sharding.devices_indices_map(value.shape).items())
+            for name, value in state.field_items()}
+
+
+def keep_states(*args, **kwargs):
+    placements.append(("in", where(args[1])))
+    out = advance(*args, **kwargs)
+    placements.append(("out", where(out[0])))
+    states.append({name: np.asarray(value, dtype=np.float64) for name, value in out[0].field_items()})
+    return out
+
+st.advance_checked = keep_states
+said, runs = [], {}
+for mode in (False, True):
+    runs[mode] = st.run_stellarator_turbulence(geometry, steps=3, dt=2.0e-3, seed=1, sheath_sink=True,
+                                               physics=physics, shard_toroidal=mode, say=said.append)
+half = len(states) // 2
+fields = [f for f in ("density_frames", "omega_frames", "times", "particle_content", "target_flux",
+                      "apar_frames", "energies") if getattr(runs[False], f) is not None]
+print(json.dumps({
+    "state": max(float(np.max(np.abs(a[n] - b[n])) / max(np.max(np.abs(a[n])), 1e-300))
+                 for a, b in zip(states[:half], states[half:]) for n in a),
+    "outputs": max(float(np.max(np.abs(getattr(runs[False], f) - getattr(runs[True], f)))
+                         / max(np.max(np.abs(getattr(runs[False], f))), 1e-300)) for f in fields),
+    "split": sum("split over 2 devices" in line for line in said),
+    "placements": placements[len(placements) // 2:],  # the split run's inputs and step outputs
+    "steps": half,
+}))
+"""
+
+
+def _two_device_run(preconditioner: str) -> dict:
+    env = dict(os.environ)
+    env["XLA_FLAGS"] = f"{env.get('XLA_FLAGS', '')} --xla_force_host_platform_device_count=2".strip()
+    env.pop("DRBX_HOST_DEVICE_COUNT", None)
+    env["PYTHONPATH"] = os.pathsep.join([str(ROOT / "src"), env.get("PYTHONPATH", "")])
+    done = subprocess.run([sys.executable, "-c", CASE, preconditioner], capture_output=True, text=True,
+                          env=env, timeout=600, check=False)
+    assert done.returncode == 0, done.stderr[-4000:]
+    return {**json.loads(done.stdout.strip().splitlines()[-1]),
+            "dropped": "plane-block preconditioner skipped" in done.stderr}
+
+
+@pytest.mark.parametrize("preconditioner", ["plane_blocks", "drop", "electromagnetic"])
+def test_split_step_matches_the_single_device_step(preconditioner):
+    # Partitioned sums reorder the additions, so the split run agrees to a few ulp, not bit for bit.
+    result = _two_device_run(preconditioner)
+    assert result["split"] == 1 and result["steps"] == 3
+    assert result["dropped"] == (preconditioner == "drop")
+    # The real state going into each step and coming out of it lives on both devices, two planes each.
+    assert len(result["placements"]) == 6
+    for _which, fields in result["placements"]:
+        for slabs in fields.values():
+            assert slabs == [[0, 0, 2], [1, 2, 4]], fields
+    assert result["state"] <= 1e-14 and result["outputs"] <= 1e-14, result
+
+
+class _Device:
+    platform = "cpu"
+
+
+@pytest.mark.parametrize("count, mode, shape, expected", [
+    (1, True, (64, 64, 64), None),        # one device: nothing to split
+    (2, False, (64, 64, 64), None),       # off by default
+    (2, True, (6, 8, 4), 2),              # on: any size
+])
+def test_device_choice(monkeypatch, count, mode, shape, expected):
+    monkeypatch.setattr(st.jax, "local_devices", lambda: [_Device()] * count)
+    devices = st.toroidal_devices(shape, mode)
+    assert (None if devices is None else len(devices)) == expected
+
+
+def test_planes_that_do_not_divide_are_refused(monkeypatch):
+    monkeypatch.setattr(st.jax, "local_devices", lambda: [_Device()] * 2)
+    with pytest.raises(ValueError, match="3 toroidal planes do not divide among 2 devices"):
+        st.toroidal_devices((6, 8, 3), True)
+    with pytest.raises(ValueError, match="shard_toroidal must be"):
+        st.toroidal_devices((6, 8, 4), "auto")
+
+
+@pytest.mark.parametrize("value, expected", [("true", True), ("false", False)])
+def test_deck_accepts_each_switch_value(tmp_path, value, expected):
+    from drbx.deck import load_deck
+
+    deck = tmp_path / "turbulence.toml"
+    deck.write_text('[model]\nbackend = "stellarator_turbulence"\n[rotating_ellipse]\nshape = [6, 8, 4]\n'
+                    f"[run]\nsteps = 1\ndt = 1e-3\nshard_toroidal = {value}\n")
+    assert load_deck(deck)[1]["run"].shard_toroidal == expected
+
+
+# The solver built for a split run holds only the split plane blocks: no full copy on the first device.
+SOLVER = r"""
+import json
+import jax
+from drbx.geometry import build_rotating_ellipse_geometry
+from drbx.native import stellarator_turbulence as st
+from drbx.native.fci_4_field_rhs import Fci4FieldBlobParameters
+
+geometry = build_rotating_ellipse_geometry((6, 8, 4), limiter_radius=0.6)
+place = st.toroidal_placement(geometry.shape, st.toroidal_devices(geometry.shape, True))
+solver = st.build_four_field_phi_solver(
+    geometry, Fci4FieldBlobParameters(rho_star=1.0, phi_inversion_tol=5e-5),
+    conservative_stencil_builder=st.ConservativeStencilBuilder(st.build_conservative_stencil_from_field.build_fn),
+    face_projectors=st.build_perp_laplacian_face_projectors(geometry), use_plane_blocks=True, place=place)
+blocks = solver.plane_preconditioner.blocks
+print(json.dumps(sorted((d.id, *i[0].indices(blocks.shape[0])[:2])
+                        for d, i in blocks.sharding.devices_indices_map(blocks.shape).items())))
+"""
+
+
+def test_split_solver_holds_only_split_plane_blocks():
+    env = dict(os.environ)
+    env["XLA_FLAGS"] = f"{env.get('XLA_FLAGS', '')} --xla_force_host_platform_device_count=2".strip()
+    env.pop("DRBX_HOST_DEVICE_COUNT", None)
+    env["PYTHONPATH"] = os.pathsep.join([str(ROOT / "src"), env.get("PYTHONPATH", "")])
+    done = subprocess.run([sys.executable, "-c", SOLVER], capture_output=True, text=True, env=env, timeout=600, check=False)
+    assert done.returncode == 0, done.stderr[-4000:]
+    assert json.loads(done.stdout.strip().splitlines()[-1]) == [[0, 0, 2], [1, 2, 4]]
+
+
+def test_deck_union_keys_take_the_first_type_the_value_fits(tmp_path):
+    from drbx.deck import _coerce
+
+    assert _coerce(bool | str, True, "key", tmp_path) is True
+    assert _coerce(bool | str, "auto", "key", tmp_path) == "auto"
+    with pytest.raises(ValueError):
+        _coerce(bool | int, "text", "key", tmp_path)

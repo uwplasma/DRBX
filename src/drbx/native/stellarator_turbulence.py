@@ -144,6 +144,7 @@ def build_four_field_phi_solver(
     conservative_stencil_builder: ConservativeStencilBuilder,
     face_projectors: tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray] | None,
     use_plane_blocks: bool = False,
+    place: Callable | None = None,
 ) -> PerpLaplacianInverseSolver:
     """Build the GMRES inverter for the perpendicular Laplacian.
 
@@ -180,7 +181,7 @@ def build_four_field_phi_solver(
         face_bc = radial_dirichlet_face_bc(geometry)
         solver.plane_preconditioner = build_plane_block_preconditioner(
             lambda phi: solver._apply_A(phi, face_bc, CutWallBC3D.empty(), False),
-            geometry.shape,
+            geometry.shape, place=place,
         )
     return solver
 
@@ -321,7 +322,7 @@ def four_field_step_limit(
     )
 
 
-def _jit_with_array_arguments(fn, *example_args, min_size: int = 1024):
+def _jit_with_array_arguments(fn, *example_args, min_size: int = 1024, place: Callable | None = None):
     """``jax.jit(fn)`` with the floating-point arrays ``fn`` closes over passed as runtime arguments.
 
     Plain ``jax.jit`` compiles the arrays a closure captures (geometry, metric
@@ -329,7 +330,8 @@ def _jit_with_array_arguments(fn, *example_args, min_size: int = 1024):
     for the four-field step at 24x32x16. Tracing once with ``example_args``
     and evaluating that jaxpr under ``jax.jit`` makes the floating-point ones
     with at least ``min_size`` entries arguments instead. Returns a
-    ``functools.partial`` of the jitted function over those arrays.
+    ``functools.partial`` of the jitted function over those arrays, each
+    passed through ``place`` (a device placement) when it is given.
     """
 
     closed, out_shape = jax.make_jaxpr(fn, return_shape=True)(*example_args)
@@ -338,6 +340,8 @@ def _jit_with_array_arguments(fn, *example_args, min_size: int = 1024):
     # passing them as arguments made the CPU step 1.6x slower at 24x32x16.
     hoist = [jnp.issubdtype(jnp.result_type(c), jnp.floating) and jnp.size(c) >= min_size for c in closed.consts]
     hoisted = [c for c, h in zip(closed.consts, hoist) if h]
+    if place is not None:
+        hoisted = [place(c) for c in hoisted]
 
     def evaluate(values, *args):
         values = iter(values)
@@ -457,6 +461,49 @@ def multi_mode_state(
                           v_ion_parallel=zeros, v_electron_parallel=zeros)
 
 
+def toroidal_devices(shape: tuple[int, int, int], shard_toroidal: bool) -> tuple | None:
+    """The local devices to split the toroidal axis over, or None to run on one device.
+
+    ``shard_toroidal`` is False (one device) or True (every local device; the
+    toroidal size must divide by their count).
+    """
+
+    if shard_toroidal not in (False, True):
+        raise ValueError(f"shard_toroidal must be True or False, not {shard_toroidal!r}")
+    devices = tuple(jax.local_devices())
+    if shard_toroidal is False or len(devices) < 2:
+        return None
+    nz = int(shape[2])
+    if nz % len(devices):
+        raise ValueError(f"shard_toroidal: {nz} toroidal planes do not divide among {len(devices)} devices")
+    return devices
+
+
+def toroidal_placement(shape: tuple[int, int, int], devices: tuple) -> Callable:
+    """Place an array on ``devices``: split along its toroidal axis, replicated otherwise.
+
+    Fields of shape (nx, ny, nz, ...) split their third axis and the stacked
+    plane blocks (nz, nx*ny, nx*ny) their first; XLA partitions the step from these placements.
+    """
+
+    from jax.sharding import Mesh, NamedSharding, PartitionSpec
+
+    nx, ny, nz = (int(v) for v in shape)
+    mesh = Mesh(np.asarray(devices), ("z",))
+
+    def place(value):
+        value_shape = jnp.shape(value)
+        if value_shape[:3] == (nx, ny, nz):
+            spec = PartitionSpec(None, None, "z")
+        elif len(value_shape) == 3 and value_shape == (nz, nx * ny, nx * ny):
+            spec = PartitionSpec("z")
+        else:
+            spec = PartitionSpec()
+        return jax.device_put(value, NamedSharding(mesh, spec))
+
+    return lambda tree: jax.tree.map(place, tree)
+
+
 class TurbulenceRun(NamedTuple):
     """Density/vorticity frames plus particle-content and sheath-flux traces."""
 
@@ -472,7 +519,8 @@ class TurbulenceRun(NamedTuple):
 def run_stellarator_turbulence(geometry: FciGeometry3D, *, steps: int, dt: float,
                                amplitude: float = 0.08, seed: int = 0,
                                sheath_sink: bool = False, frame_stride: int = 1,
-                               physics: EmPhysics = EmPhysics(), say: Callable[[str], None] = console_status) -> TurbulenceRun:
+                               physics: EmPhysics = EmPhysics(), shard_toroidal: bool = False,
+                               say: Callable[[str], None] = console_status) -> TurbulenceRun:
     """Advance the seeded four-field state; optionally drain open endpoints.
 
     ``dt`` is the largest step: before every chunk of ``frame_stride`` steps it
@@ -480,6 +528,8 @@ def run_stellarator_turbulence(geometry: FciGeometry3D, *, steps: int, dt: float
     line reports each change), so ``times`` holds the actual frame times.
     ``physics.electromagnetic`` adds A_par, magnetic flutter and electron inertia (the evolved
     ``v_electron_parallel`` is then the canonical momentum); the default leaves the electrostatic run unchanged.
+    ``shard_toroidal`` splits the state and the plane blocks over the local
+    devices along the toroidal axis (see :func:`toroidal_devices`); off by default.
     """
 
     parameters = Fci4FieldBlobParameters(rho_star=1.0, mi_over_me=physics.mi_over_me, phi_inversion_tol=5.0e-5,
@@ -489,10 +539,12 @@ def run_stellarator_turbulence(geometry: FciGeometry3D, *, steps: int, dt: float
     boundary_conditions = build_free_decay_boundary_conditions(geometry)
     curvature = build_curvature_coefficients(geometry, periodic_axes=(False, True, True))
     projectors = build_perp_laplacian_face_projectors(geometry)
+    devices = toroidal_devices(geometry.shape, shard_toroidal)
+    place = toroidal_placement(geometry.shape, devices) if devices else None
     phi_solver = build_four_field_phi_solver(
         geometry, parameters,
         conservative_stencil_builder=conservative_builder, face_projectors=projectors,
-        use_plane_blocks=True,
+        use_plane_blocks=True, place=place,
     )
 
     closure = build_fci_em_closure(geometry, physics, conservative_stencil_builder=conservative_builder,
@@ -501,6 +553,9 @@ def run_stellarator_turbulence(geometry: FciGeometry3D, *, steps: int, dt: float
     jacobian = np.asarray(geometry.cell_metric.J)
     state = multi_mode_state(geometry, amplitude=amplitude, seed=seed)
     phi_guess = jnp.zeros(geometry.shape, dtype=jnp.float64)
+    if place is not None:
+        state, phi_guess = place(state), place(phi_guess)
+        say(f"[turbulence] toroidal axis split over {len(devices)} devices ({devices[0].platform})")
     density_frames, omega_frames, times, content, flux = [], [], [], [], []
 
     def step(current, guess, step_dt):
@@ -521,6 +576,7 @@ def run_stellarator_turbulence(geometry: FciGeometry3D, *, steps: int, dt: float
     # passed as arguments, not compiled in as constants.
     advance = _jit_with_array_arguments(
         checked_step(step), (jnp.zeros((), dtype=jnp.int32), state, phi_guess, jnp.asarray(True)), dt,
+        place=place,
     )
     step_limit = jax.jit(lambda current, guess: four_field_step_limit(
         current, guess, geometry=geometry, parameters=parameters, stencil_builder=stencil_builder,
@@ -564,7 +620,7 @@ def run_stellarator_turbulence(geometry: FciGeometry3D, *, steps: int, dt: float
         if int(done) < count:
             # Rerun the failed step with the same hoisting as the loop, so the
             # stored plane blocks stay arguments instead of compiled constants.
-            rerun = _jit_with_array_arguments(step, state_next, phi_next, step_dt)
+            rerun = _jit_with_array_arguments(step, state_next, phi_next, step_dt, place=place)
             failed, failed_phi = rerun(state_next, phi_next, step_dt)
             raise FloatingPointError(_invalid_step_message(state_next, failed, failed_phi, step_index + int(done) + 1,
                                                            time_value + (int(done) + 1) * step_dt, step_dt))

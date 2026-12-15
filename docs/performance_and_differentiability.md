@@ -150,6 +150,11 @@ old entries only while no job uses them. To reduce writes on a slow
 filesystem, raise `DRBX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS` from zero.
 This trades fewer writes for more compilation on later runs.
 
+With Slurm, check each task's `CUDA_VISIBLE_DEVICES` before a distributed run.
+A task that sees only its assigned GPUs uses their local indices. With a shared
+list, DRBX assigns consecutive groups by local rank. Cluster binding policies
+vary. Joining tasks alone does not split one simulation across GPUs.
+
 ## Current Fast Native Lanes
 
 The strongest current native paths are the compact JAX-native field updates that
