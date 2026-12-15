@@ -1,6 +1,7 @@
 """Regenerate the selected MMS fixtures from the deck and committed traces."""
 import numpy as np
 
+from ._wall_rows import load_wall_rows, try_save_wall_rows, wall_key, wall_rows
 from .budget import BuildBudget, available_budget
 from .case import _flow
 from .fields import checkpoint_fields
@@ -42,22 +43,18 @@ def mms_reference(options, directory, owner_ids):
     layout = build_zernike_core_ring_layout(meta["resolution"], n_eta=meta["eta_planes"])
     edges = tuple(meta["owner_plane_offsets"])
     reference = _ReferenceSlabs(options.perpendicular, layout, edges, fields.provider, tuple(owner_ids))
-    # Each MMS rank replays committed calls locally.
-    _, wall = build_polygon(options.polygon, checkpoint_dir=directory/"tracing", metric_evaluator=fields.metric,
-                field_table=fields.table, input_identity=identity, replay_only=True,
-                memory_budget_bytes=budget.remaining("polygon"), log=lambda *_: None)
-    owner_hits = {owner: ([], []) for owner in reference.owners}
-    offset = 0
-    for block in wall.blocks:
-        launches = np.asarray(block[:, 0], dtype=np.int64) // layout.P
-        for owner, (ids, rows) in owner_hits.items():
-            begin, end = edges[owner:owner + 2]
-            at = np.flatnonzero((launches >= begin) & (launches < end))
-            if len(at):
-                ids.append(offset + at)
-                rows.append(np.asarray(block[at]))
-        offset += len(block)
-    owner_hits = {owner: (np.concatenate(ids) if ids else np.empty(0, np.int64),
-                          np.concatenate(rows) if rows else np.empty((0, wall.shape[1])))
-                  for owner, (ids, rows) in owner_hits.items()}
+    key = wall_key(science, digests, meta["fitted_field_sha256"], options.build_devices)
+    rows = load_wall_rows(directory / "tracing", key, layout.P * meta["eta_planes"])
+    if rows is None:  # a case built before the rows were saved, or from other inputs: replay the trace
+        _, wall = build_polygon(options.polygon, checkpoint_dir=directory/"tracing", metric_evaluator=fields.metric,
+                    field_table=fields.table, input_identity=identity, replay_only=True,
+                    memory_budget_bytes=budget.remaining("polygon"), log=lambda *_: None)
+        rows = wall_rows(wall)
+        try_save_wall_rows(directory / "tracing", key, rows)
+    launches = np.asarray(rows[:, 0], dtype=np.int64) // layout.P
+    owner_hits = {}
+    for owner in reference.owners:
+        begin, end = edges[owner:owner + 2]
+        at = np.flatnonzero((launches >= begin) & (launches < end))
+        owner_hits[owner] = (at, rows[at])
     return fields.evaluator, _flow(), reference, owner_hits.__getitem__
