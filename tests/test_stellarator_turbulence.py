@@ -225,6 +225,18 @@ def test_plane_block_cap_policy(monkeypatch) -> None:
         monkeypatch.setenv("SLURM_STEP_TASKS_PER_NODE", layout)
         assert ops._local_tasks() == 4
         assert not ops._plane_block_fits(shape, True, _FakeDevice("cpu"))[0]
+    # A task-aware host budget is already this rank's share. GPU budgets stay local.
+    def per_task(device=None, *, local_tasks=1):
+        if device is None:
+            assert local_tasks == 4
+            return 1_500_000
+        assert device is gpu and local_tasks == 1
+        return 1_500_000
+
+    monkeypatch.setattr(ops, "available_memory", per_task)
+    assert ops._free_bytes(None) == ops._free_bytes(gpu) == 1_500_000
+    assert ops._plane_block_fits(shape, True, _FakeDevice("cpu"))[0]
+    assert ops._plane_block_fits(shape, True, gpu)[0]
     monkeypatch.delenv("SLURM_STEP_TASKS_PER_NODE")
 
     def broken(device=None):
