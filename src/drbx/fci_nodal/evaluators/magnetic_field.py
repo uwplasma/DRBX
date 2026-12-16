@@ -6,6 +6,11 @@ import numpy as np
 from .jax_metric_evaluator import JaxMetricEvaluator
 
 
+def unit_field_divergence(derivatives):
+    """Evaluate div(B/|B|) for the fitted field, including its residual divergence."""
+    return derivatives["divB"] / derivatives["M"] - derivatives["along_logmag"]
+
+
 def evaluate_frozen_field(metric, table, points):
     position, jacobian = metric.position_and_jacobian(points)
     field = table.flux_density(points) / jnp.linalg.det(jacobian)[:, None]

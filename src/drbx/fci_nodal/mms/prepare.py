@@ -1,20 +1,27 @@
 """Prepare the manufactured field with explicitly supplied perpendicular and parallel inputs."""
 import numpy as np
 
+from ..evaluators.magnetic_field import unit_field_divergence
 from .manufactured_field_data import flow_inputs, C_J
 
 
 def _parallel_geometry(evaluator, nodes, hits):
-    from ..evaluators.magnetic_derivatives import FD_STEPS, magnetic_derivatives
-
-    magnetic = magnetic_derivatives(evaluator,nodes,FD_STEPS[-1])
-    b = magnetic["b"]
-    along = magnetic["along_logmag"]
-    hit_b = np.empty((0,3))
+    # Keep the full metric derivative tensors local to each batch.
+    b = np.empty((len(nodes), 3))
+    c = np.empty_like(b)
+    divb = np.empty(len(nodes))
+    for first in range(0, len(nodes), 2048):
+        block = slice(first, first + 2048)
+        magnetic = evaluator.derivatives(nodes[block])
+        b[block] = magnetic["b"]
+        divb[block] = unit_field_divergence(magnetic)
+        # c multiplies grad f after expanding div(b (b.grad f)) in logical coordinates.
+        c[block] = magnetic["along_db"] + divb[block, None] * b[block]
+    hit_b = np.empty((0, 3))
     if len(hits):
-        field,magnitude,_,_ = evaluator(hits)
-        hit_b = field / magnitude[:,None]
-    return dict(b=b,c=magnetic["along_db"]-along[:,None]*b,along_logmag=along,hit_b=hit_b)
+        field, magnitude, _, _ = evaluator(hits)
+        hit_b = field / magnitude[:, None]
+    return dict(b=b, c=c, divb=divb, hit_b=hit_b)
 
 
 def prepare_case_rows(resolution, case, reference, *, wall_law, field_profile, chi, diffusion):
@@ -37,7 +44,7 @@ def prepare_case_rows(resolution, case, reference, *, wall_law, field_profile, c
         ref = SimpleNamespace(**slab(lo, hi))
         with jax.default_device(device):
             geometry = _parallel_geometry(evaluator,ref.points.reshape(-1,3),hit)
-            data = _manufactured_field_rows(ref,hit,geometry,-geometry["along_logmag"],
+            data = _manufactured_field_rows(ref,hit,geometry,
                 jax.device_put(coeff,device),modes,jax.device_put(chi,device),jax.device_put(diffusion,device),
                 wall_law=wall_law,field_profile=field_profile,c_j=C_J)
             sites = quadrature_points(layout,slice(lo,hi))

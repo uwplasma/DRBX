@@ -259,8 +259,12 @@ for local single-owner runs.
 The parallel operator uses the absolute-flux action and its analytic derivative in
 `operators/parallel/absolute_flux.py`. Wall preparation evaluates the magnetic
 field direction through `evaluators/magnetic_field.py`, also used for
-metric differentiation in geometry and parallel construction. MMS preparation
-evaluates its divergence.
+metric differentiation in geometry and parallel construction. Both endpoint
+construction and MMS use the fitted field's geometric divergence
+\(\nabla\cdot\mathbf b=(\nabla\cdot\mathbf B)/|\mathbf B|-\mathbf b\cdot\nabla\log|\mathbf B|\).
+The MMS sources retain the fitted field's residual divergence in transport
+\(\nabla\cdot(\mathbf b F)\) and diffusion
+\(\nabla\cdot[\mathbf b(\mathbf b\cdot\nabla f)]\).
 
 Face matrix projection and nonlinear face records share a packed interface when
 it fits the build memory budget. Projection groups by the two nodal owners.
