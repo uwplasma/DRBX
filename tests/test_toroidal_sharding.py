@@ -68,11 +68,16 @@ print(json.dumps({
 """
 
 
-def _two_device_run(preconditioner: str) -> dict:
-    env = dict(os.environ)
-    env["XLA_FLAGS"] = f"{env.get('XLA_FLAGS', '')} --xla_force_host_platform_device_count=2".strip()
+def _two_cpu_env() -> dict[str, str]:
+    # A parent JAX_NUM_CPU_DEVICES takes precedence over the XLA device count.
+    env = dict(os.environ, JAX_PLATFORMS="cpu", JAX_NUM_CPU_DEVICES="2")
     env.pop("DRBX_HOST_DEVICE_COUNT", None)
     env["PYTHONPATH"] = os.pathsep.join([str(ROOT / "src"), env.get("PYTHONPATH", "")])
+    return env
+
+
+def _two_device_run(preconditioner: str) -> dict:
+    env = _two_cpu_env()
     done = subprocess.run([sys.executable, "-c", CASE, preconditioner], capture_output=True, text=True,
                           env=env, timeout=600, check=False)
     assert done.returncode == 0, done.stderr[-4000:]
@@ -161,10 +166,7 @@ print(json.dumps(sorted((d.id, *i[0].indices(blocks.shape[0])[:2])
 
 
 def test_split_solver_holds_only_split_plane_blocks():
-    env = dict(os.environ)
-    env["XLA_FLAGS"] = f"{env.get('XLA_FLAGS', '')} --xla_force_host_platform_device_count=2".strip()
-    env.pop("DRBX_HOST_DEVICE_COUNT", None)
-    env["PYTHONPATH"] = os.pathsep.join([str(ROOT / "src"), env.get("PYTHONPATH", "")])
+    env = _two_cpu_env()
     done = subprocess.run([sys.executable, "-c", SOLVER], capture_output=True, text=True, env=env, timeout=600, check=False)
     assert done.returncode == 0, done.stderr[-4000:]
     assert json.loads(done.stdout.strip().splitlines()[-1]) == [[0, 0, 2], [1, 2, 4]]
