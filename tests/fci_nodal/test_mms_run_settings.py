@@ -98,7 +98,8 @@ def test_face_record_chunk_reaches_scan(monkeypatch, override, width):
     q = SimpleNamespace(mesh=object(), params=(1., 1836.), rhs_chunk=4, arrays=lambda: ())
     ctx = SimpleNamespace(nodal=SimpleNamespace(structure=SimpleNamespace(P=1)), shifted=object())
     resolution = SimpleNamespace(
-        plan=SimpleNamespace(ctx=ctx, opts=None, wall_ops=None), q=q, slabs=SimpleNamespace(capacity=1),
+        plan=SimpleNamespace(ctx=ctx, opts=None, wall_ops=None, params=SimpleNamespace(D=np.zeros(6))),
+        q=q, slabs=SimpleNamespace(capacity=1),
         wall_grid=SimpleNamespace(wall_per_plane=1), node_active=None, hit_active=None,
     )
     monkeypatch.setattr(owner_operator, "perpendicular_partition_specs", lambda _: ())

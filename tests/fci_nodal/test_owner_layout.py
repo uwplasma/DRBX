@@ -207,8 +207,9 @@ def test_exported_wall_traces_match_sbp_on_nonzero_owner():
     np.testing.assert_allclose(traces["Tc"] @ values, expected.reshape(-1, 6), atol=1e-14)
 
 
-@pytest.mark.parametrize("parts", [1, 3])
-def test_matrix_free_diffusion_on_periodic_slabs(parts):
+@pytest.mark.parametrize("parts, fields", [(1, (0, 1, 2, 5)), (3, (0, 1, 2, 5)), (1, (3, 4)), (3, (3, 4))])
+def test_matrix_free_diffusion_on_periodic_slabs(parts, fields):
+    from drbx.fci_nodal.drb.owner_operator import _diffusion_energy
     from drbx.fci_nodal.operators.nodal.sbp_laplacian_assembly import LaplacianAssembly
     from drbx.fci_nodal.operators.perp import sbp_owner as sbp
 
@@ -223,7 +224,7 @@ def test_matrix_free_diffusion_on_periodic_slabs(parts):
     active = np.concatenate([np.arange(slabs.capacity) < c for c in slabs.counts])
     windows = np.stack([sbp._pad_axis(slabs.plane_ids(i, sbp.PLAN_HALO), slabs.capacity-c)
                         for i, c in enumerate(slabs.counts)])
-    values = rng.normal(size=(len(active), p, 4))
+    values = rng.normal(size=(len(active), p, 6))
     values[~active] = 1.e6
     with enable_x64():
         full = build_laplacian_plan(layout, metric)
@@ -235,15 +236,20 @@ def test_matrix_free_diffusion_on_periodic_slabs(parts):
 
         def local(plan, x):
             plan = jax.tree.map(lambda a, s: a[0] if s else a, plan, spec)
-            return sbp.laplacian_owner(plan, x, slabs, kinds="neumann", positive=True)
+
+            def positive(u):
+                return sbp.laplacian_owner(plan, u, slabs, kinds="neumann", positive=True)
+
+            return _diffusion_energy(x, positive, fields)
 
         action = jax.jit(jax.shard_map(local, mesh=mesh, in_specs=(spec, sh),
                                         out_specs=sh, check_vma=False))
-        actual = np.asarray(action(plans, values))
-        expected = reference @ values[active].reshape(e*p, 4)
+        actual = np.asarray(action(plans, values)).reshape(len(active), p, len(fields))
+        selected = values[..., fields]
+        expected = reference @ selected[active].reshape(e*p, len(fields))
         np.testing.assert_array_equal(actual[~active], 0.)
-        np.testing.assert_allclose(actual[active].reshape(e*p, 4), expected, rtol=2e-12, atol=2e-11)
-        assert np.all((actual[active]*values[active]).sum(axis=(0, 1)) >= 0.)
+        np.testing.assert_allclose(actual[active].reshape(expected.shape), expected, rtol=2e-12, atol=2e-11)
+        assert np.all((actual[active]*selected[active]).sum(axis=(0, 1)) >= 0.)
 
 
 def test_shift_blocks_streams_one_plane_blocks_and_refuses_wider_ones():

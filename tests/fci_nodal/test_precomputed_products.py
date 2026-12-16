@@ -10,6 +10,7 @@ from scipy import sparse
 
 from drbx.fci_nodal.drb import walls
 from drbx.fci_nodal.drb.operator import WallData
+from drbx.fci_nodal.drb.owner_operator import _diffusion_energy, _diffusion_fields
 from drbx.fci_nodal.operators.parallel.case_sparse import stiffness_difference
 from drbx.fci_nodal.operators.parallel.face_stencils import pack_wall_stencils
 from drbx.fci_nodal.operators.parallel.owner_products import LocalLayout
@@ -18,29 +19,46 @@ from drbx.fci_nodal.operators.parallel.owner_sparse import LocalCSR
 from tests.fci_nodal.support.backend import enable_x64
 
 
-def test_perpendicular_diffusion_field_order_mass_and_wall_flux():
+@pytest.mark.parametrize("coefficients, active", [
+    (None, (0, 1, 2, 5)),
+    ([0, 0, 0, 2, 3, 0], (3, 4)),
+    ([0, 0, 0, 0, 2, 0], (4,)),
+    ([1, 0, 2, 0, 3, 0], (0, 2, 4)),
+    ([1, 2, 3, 4, 5, 6], tuple(range(6))),
+    ([0] * 6, ()),
+])
+def test_perpendicular_diffusion_field_order_mass_and_wall_flux(coefficients, active):
     from drbx.fci_nodal.case._wall_data import D
     from drbx.fci_nodal.operators.perp.rhs_options import FIELD_NAMES, PerpendicularOptions
 
     opts = PerpendicularOptions(fields=FIELD_NAMES, diffusion_kinds=("neumann",)*5 + ("dirichlet",))
-    np.testing.assert_array_equal(np.flatnonzero(D), opts.curvature_index)
     with enable_x64():
         trace = jnp.eye(2, 5)
         w = SimpleNamespace(T=trace, Tc=trace, TT=trace.T, TcT=trace.T, Om=.3,
                             H=jnp.arange(1., 6.), Js=jnp.array([2., 3.]),
                             bn=jnp.ones(2), curvature_flux=jnp.zeros(2))
-        params = SimpleNamespace(D=jnp.asarray(D), tau=1., rho_star=.1)
-        plan = SimpleNamespace(opts=opts, params=params, wall_ops=w)
+        d = jnp.asarray(D if coefficients is None else coefficients, dtype=float)
         pd = dict(inflow=jnp.zeros(2, bool), velocity=jnp.zeros((2, 2)),
                   ven=jnp.zeros(2), flux=jnp.arange(6.).reshape(2, 3))
-        energy = jnp.arange(30.).reshape(5, 6)
-        bracket = jnp.ones_like(energy)
-        actual = walls.perpendicular_wall_rows(
-            jnp.ones_like(energy), jnp.ones(5), plan, pd, bracket,
-            jnp.zeros((5, 5)), energy[:, opts.curvature_index], jnp.ones(5))
-        expected = bracket - energy * D / w.H[:, None]
+        u = 1. + jnp.arange(30.).reshape(5, 6)
+        bracket = jnp.ones_like(u)
+
+        def rhs(coeff):
+            fields = _diffusion_fields(coeff)
+            params = SimpleNamespace(D=coeff, tau=1., rho_star=.1)
+            plan = SimpleNamespace(opts=opts, params=params, wall_ops=w)
+            energy = _diffusion_energy(u, lambda x: 2*x, fields)
+            return walls.perpendicular_wall_rows(
+                u, jnp.ones(5), plan, pd, bracket, jnp.zeros((5, 5)), energy, jnp.ones(5), fields)
+
+        assert _diffusion_fields(d) == active
+        actual = rhs(d)
+        expected = bracket - 2*u * d / w.H[:, None]
         expected = expected.at[:2, :3].add(w.Om * w.Js[:, None] * pd["flux"] / w.H[:2, None])
         np.testing.assert_allclose(actual, expected, rtol=1e-14)
+        if not active:
+            _, tangent = jax.jvp(rhs, (d,), (jnp.ones(6),))
+            np.testing.assert_allclose(tangent, -2*u/w.H[:, None], rtol=1e-14)
 
 
 def test_packed_wall_traces_and_lift():

@@ -65,9 +65,9 @@ coefficient of parallel advection implies; the code does not record \(L\).
 `case/_wall_data.py`). `RuntimeOptions` refuses anything else with
 `Supported model parameters require tau=1 and mu=1836`.
 
-| \(\tau\) | \(\mu\) | \(\nu\) | \(\hat\beta\) | \(\chi\): \(n, T_e, T_i, V_{\parallel i}, V_{\parallel e}, \omega\) | \(D\): \(n, T_e, T_i, \omega\) |
+| \(\tau\) | \(\mu\) | \(\nu\) | \(\hat\beta\) | \(\chi\): \(n, T_e, T_i, V_{\parallel i}, V_{\parallel e}, \omega\) | \(D\): \(n, T_e, T_i, V_{\parallel i}, V_{\parallel e}, \omega\) |
 | ---: | ---: | ---: | ---: | --- | --- |
-| 1 | 1836 | 0.0027 | 19.29 | 0.01, 400, 11, 5.6, 180, 0.06 | (1, 1.2, 1.4, 0.8) × 10⁻⁵ |
+| 1 | 1836 | 0.0027 | 19.29 | 0.01, 400, 11, 5.6, 180, 0.06 | (1, 1.2, 1.4, 0, 0, 0.8) × 10⁻⁵ |
 
 **Absent from the model:** electron–ion energy exchange; temperature-dependent
 resistivity (\(\nu\) is constant) and parallel conduction (\(\chi\) is constant,
@@ -236,7 +236,11 @@ the initial guess already meets the tolerance.
 Polarization applies the SBP energy form directly to both the current wall
 lift and the projected field. The strong wall condition still fixes the
 trace. Perpendicular diffusion applies the same matrix-free conormal energy
-to density, both temperatures and vorticity. The wall flux and the inverse
+to the physical fields with nonzero \(D_f\). The owner actions select these
+fields once at setup. The manufactured coefficients select density, both
+temperatures and vorticity. When differentiating with respect to \(D\),
+construct the actions with the traced coefficients so all six fields
+contribute to derivatives even at zero. The wall flux and the inverse
 nodal mass enter separately. Cases store the SBP coefficients and trace maps
 without assembling a global perpendicular stiffness matrix.
 

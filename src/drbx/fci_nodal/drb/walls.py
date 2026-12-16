@@ -179,8 +179,8 @@ def _owner_wall_derivatives(mesh,grid):
                                 out_specs=(P('records'),P('records')),check_vma=False))
 
 
-def perpendicular_wall_rows(U,psi,plan,p_wall,bracket,curvature,energy,B):
-    """Apply the strong perpendicular wall terms to the bracket and curvature."""
+def perpendicular_wall_rows(U,psi,plan,p_wall,bracket,curvature,energy,B,diffusion_fields):
+    """Combine the bracket, curvature, active diffusion columns and wall terms."""
     w=plan.wall_ops;pd=p_wall
     own=w.Tc@U
     velocity=jnp.where(pd['inflow'][:,None],pd['velocity'],own[:,3:5])
@@ -194,8 +194,15 @@ def perpendicular_wall_rows(U,psi,plan,p_wall,bracket,curvature,energy,B):
     material=_material(n,t,i,B,plan.params.tau,plan.opts.psi,C[:,:4])
     cpsi=C[:,4]+plan.params.tau*(i*C[:,0]+n*C[:,2])
     out=material+jnp.column_stack([-2*n,-4*t/3,-4*i/3,jnp.zeros_like(n)])*cpsi[:,None]
-    fields = jnp.asarray(plan.opts.curvature_index)
-    diffusion = energy * plan.params.D[fields] / w.H[:, None]
-    p = bracket.at[:, fields].add(plan.params.rho_star * out - diffusion)
+    fields = plan.opts.curvature_index
+    curvature_rhs = plan.params.rho_star * out
+    if diffusion_fields:
+        diffusion = energy * plan.params.D[jnp.asarray(diffusion_fields)] / w.H[:, None]
+        if diffusion_fields == fields:
+            # Keep the default MMS update in one scatter.
+            curvature_rhs = curvature_rhs - diffusion
+        else:
+            bracket = bracket.at[:, diffusion_fields].add(-diffusion)
+    p = bracket.at[:, fields].add(curvature_rhs)
     p=p.at[:,:3].add(w.Om*(w.TT@(w.Js[:,None]*pd['flux']))/w.H[:,None])
     return p

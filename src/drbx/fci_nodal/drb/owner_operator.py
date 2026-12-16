@@ -2,6 +2,7 @@
 from ..options import CONDUCTING_WALL, DEFAULT_AMPERE_PRECONDITIONER
 import jax
 import jax.numpy as jnp
+import numpy as np
 from jax.sharding import PartitionSpec as P
 
 from ..operators.perp import sbp_owner as sbp
@@ -47,12 +48,29 @@ def _projected_update(index, initial, current, tendency, h, plan, wall):
     return projected, state_valid(projected)
 
 
+def _diffusion_fields(D):
+    """Choose the static Laplacian columns once when constructing the owner actions."""
+    if isinstance(D, jax.core.Tracer):
+        # A coefficient differentiated at zero still has a nonzero tangent.
+        return tuple(range(D.shape[0]))
+    # D is replicated, so each process needs only its local copy.
+    local = D.addressable_data(0) if isinstance(D, jax.Array) else D
+    return tuple(np.flatnonzero(np.asarray(local)).tolist())
+
+
+def _diffusion_energy(u, positive, fields):
+    if not fields:
+        return None
+    return positive(u[..., fields]).reshape(-1, len(fields))
+
+
 def owner_actions(resolution, *, switches, face_record_chunk=None, optimistic_recovery=False,
                   ampere_rtol=None, ampere_preconditioner=DEFAULT_AMPERE_PRECONDITIONER,
                   stage_status_only=False):
     """Compile raw/forced evaluation and stage projection on the shared owner mesh.
 
     The forced action accepts the previous stage potentials (A, psi) as guesses.
+    Construct new actions when changing which perpendicular coefficients are zero.
 
     ``ampere_rtol`` replaces the perpendicular solve tolerance for the Ampère solve; ``ampere_preconditioner``
     is ``"shifted"`` (plane factors of the shifted operator) or ``"plane"`` (those of the Laplacian).
@@ -64,6 +82,7 @@ def owner_actions(resolution, *, switches, face_record_chunk=None, optimistic_re
     if ampere_preconditioner == "shifted" and plan.ctx.shifted is None:
         raise ValueError('ampere_preconditioner="shifted" needs a resolution loaded with ampere_preconditioner="shifted"')
     mesh, grid, opts = q.mesh, resolution.wall_grid, plan.opts
+    diffusion_fields = _diffusion_fields(plan.params.D)
     sh = P(sbp.AXIS)
     spec = perpendicular_partition_specs(plan.ctx)
     shape = (slabs.capacity, plan.ctx.nodal.structure.P)
@@ -114,13 +133,12 @@ def owner_actions(resolution, *, switches, face_record_chunk=None, optimistic_re
                                       1.,slabs,opts.bracket_c_kappa)
         fields = jnp.concatenate((u[...,:3],u[...,5:6],phi[...,None]),axis=-1)
         curv = sbp.curvature_derivative_owner(ctx.nodal,curvature_flux(ctx.nodal),fields,slabs)
-        # Only n, Te, Ti and vorticity have perpendicular diffusion.
-        energy = positive(fields[..., :4])
+        energy = _diffusion_energy(u, positive, diffusion_fields)
         return (psi.ravel(), br.reshape(-1, 6), curv.reshape(-1, 5),
-                energy.reshape(-1, 4), ctx.nodal.B.ravel(), info)
+                energy, ctx.nodal.B.ravel(), info)
 
     p_map = jax.shard_map(p_stage,mesh=mesh,in_specs=(spec,)+(sh,)*7+(P(),),
-                         out_specs=(sh,sh,sh,sh,sh,P()),check_vma=False)
+                         out_specs=(sh,sh,sh,sh if diffusion_fields else None,sh,P()),check_vma=False)
 
     def evaluate(U,plan,q_arrays,wall,node_active,hit_active,guesses):
         cl = wall.closure
@@ -139,7 +157,7 @@ def owner_actions(resolution, *, switches, face_record_chunk=None, optimistic_re
         own = w.Tc @ physical
         psi,br,curv,energy,B,pol = p_map(plan.ctx,physical,pd['psi'],w.trace_gram,w.H,
                 wall.polarization_source,own,psi0,plan.params.rho_star)
-        p = walls.perpendicular_wall_rows(physical,psi,plan,pd,br,curv,energy,B)
+        p = walls.perpendicular_wall_rows(physical,psi,plan,pd,br,curv,energy,B,diffusion_fields)
         data,Bmap,BT,KN,KD,L,R,meta = q_arrays
         hp = w.H
         hit,jwall = endpoint.wall_state(plan,physical,psi,cl)
