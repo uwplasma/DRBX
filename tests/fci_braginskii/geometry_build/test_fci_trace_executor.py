@@ -9,7 +9,6 @@ import sys
 import numpy as np
 import pytest
 
-
 BOUNDS = np.asarray([[0.0, 1.0], [0.0, 2.0 * np.pi], [0.0, 1.0]])
 
 
@@ -138,8 +137,11 @@ for name in a.outputs:
     np.testing.assert_allclose(a.outputs[name], c.outputs[name], rtol=1e-12, atol=1e-12)
 print("ok")
 '''
-    env = os.environ.copy()
-    env["XLA_FLAGS"] = "--xla_force_host_platform_device_count=2"
+    env = dict(os.environ, JAX_PLATFORMS="cpu")
+    # An inherited JAX_NUM_CPU_DEVICES overrides the XLA flag below.
+    env.pop("JAX_NUM_CPU_DEVICES", None)
+    env.pop("DRBX_HOST_DEVICE_COUNT", None)
+    env["XLA_FLAGS"] = f"{env.get('XLA_FLAGS', '')} --xla_force_host_platform_device_count=2".strip()
     completed = subprocess.run(
         [sys.executable, "-c", code],
         env=env,
