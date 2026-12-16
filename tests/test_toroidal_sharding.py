@@ -108,6 +108,41 @@ class _Device:
     platform = "cpu"
 
 
+def test_cpu_mesh_charges_local_tasks_once(monkeypatch):
+    from types import SimpleNamespace
+
+    import solvax
+    from jax.experimental import multihost_utils
+
+    from drbx.native import fci_operators as ops
+
+    mesh = SimpleNamespace(size=8, local_devices=[_Device(), _Device()], is_multi_process=True)
+    monkeypatch.setattr(ops, "_local_tasks", lambda: 4)
+    monkeypatch.setattr(multihost_utils, "process_allgather", lambda x: x)
+    monkeypatch.setattr(solvax, "block_jacobi_bytes", lambda *a, **kw: {"peak": 100}, raising=False)
+
+    def probe(*args, **kwargs):
+        raise RuntimeError("reached block construction")
+
+    monkeypatch.setattr(solvax, "block_jacobi_from_operator", probe, raising=False)
+
+    def build():
+        return ops.build_plane_block_preconditioner(lambda x: x, (4, 4, 8), mesh=mesh)
+
+    # Two local devices require 200 bytes, exactly half this rank's budget.
+    monkeypatch.setattr(ops, "available_memory", lambda device=None, *, local_tasks=1: 400)
+    with pytest.raises(RuntimeError, match="reached block construction"):
+        build()
+    monkeypatch.setattr(ops, "available_memory", lambda device=None, *, local_tasks=1: 399)
+    with pytest.warns(RuntimeWarning, match="estimated plane-block peak"):
+        assert build() is None
+    # The unknown-memory fallback caps all eight devices together at 2 GB.
+    monkeypatch.setattr(ops, "available_memory", lambda device=None: None)
+    monkeypatch.setattr(solvax, "block_jacobi_bytes", lambda *a, **kw: {"peak": 300_000_000})
+    with pytest.warns(RuntimeWarning, match="estimated plane-block peak"):
+        assert build() is None
+
+
 @pytest.mark.parametrize("count, mode, shape, expected", [
     (1, True, (64, 64, 64), None),        # one device: nothing to split
     (2, False, (64, 64, 64), None),       # off by default

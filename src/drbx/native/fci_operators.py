@@ -3,6 +3,7 @@ from __future__ import annotations
 import os
 import warnings
 from functools import partial
+from inspect import signature
 
 import jax
 import jax.numpy as jnp
@@ -1954,6 +1955,12 @@ def _free_bytes(device) -> int | None:
     """``solvax.available_memory``, with a failed reading counted as unknown."""
 
     try:
+        if device is None and (tasks := _local_tasks()) > 1:
+            if "local_tasks" in signature(available_memory).parameters:
+                return available_memory(local_tasks=tasks)
+            # Older SOLVAX exposes only the minimum across shared and per-task limits.
+            free = available_memory()
+            return None if free is None else free // tasks
         return available_memory(device)
     except Exception:  # noqa: BLE001  (a backend or cgroup file that cannot be read)
         return None
@@ -1997,8 +2004,8 @@ def _plane_block_fits(shape: tuple[int, int, int], inverse: bool, device) -> tup
     device: the stored blocks plus the build workspace (three chunks for the
     chunked inverse, a second copy of all blocks for LU) and one probe
     response. Free memory comes from ``solvax.available_memory``: the host
-    figure includes cgroup, rlimit and Slurm limits and is split evenly among
-    the tasks of the run on this node; an accelerator's is its allocator limit
+    budget splits shared limits among local tasks before applying per-task
+    limits when SOLVAX supports it; an accelerator's is its allocator limit
     less this process's live bytes, so memory another process holds on a
     shared GPU is not seen. On CPU both parts live in host memory.
     When a figure is unavailable the old fixed 2 GB limit on the blocks applies
@@ -2012,8 +2019,6 @@ def _plane_block_fits(shape: tuple[int, int, int], inverse: bool, device) -> tup
     host = blocks + response + (chunk if inverse else 0.0)
     on_device = blocks + response + (3.0 * chunk if inverse else blocks)
     host_free = _free_bytes(None)
-    if host_free is not None:
-        host_free /= _local_tasks()
     if device.platform == "cpu":
         host, device_free, on_device = host + on_device, None, 0.0
     else:
@@ -2093,7 +2098,10 @@ def build_plane_block_preconditioner(
         local = mesh.local_devices
         if local[0].platform == "cpu":
             available = _free_bytes(None)
-            peak *= len(local) * _local_tasks()
+            # Host headroom is per task. Only the unknown-memory cap is node-wide.
+            peak *= len(local)
+            if available is None:
+                peak *= _local_tasks()
         else:
             budgets = [_free_bytes(device) for device in local]
             available = None if None in budgets else min(budgets)
