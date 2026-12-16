@@ -101,6 +101,7 @@ def _case_lock(case):
 
 def _settings(name, *, device, stage_threads=2, host_cpu_devices=1):
     threads = str(stage_threads)
+    jaxlib = tuple(map(int, version("jaxlib").split(".")[:2]))
     settings = {
         **{key: threads for key in ("NPROC", "OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS",
                                   "MKL_NUM_THREADS", "VECLIB_MAXIMUM_THREADS", "NUMEXPR_NUM_THREADS",
@@ -116,10 +117,14 @@ def _settings(name, *, device, stage_threads=2, host_cpu_devices=1):
         settings.update(JAX_PLATFORMS="cuda,cpu", XLA_PYTHON_CLIENT_PREALLOCATE="false",
                         JAX_BCOO_CUSPARSE_LOWERING="true")
         settings.pop("CUDA_VISIBLE_DEVICES")
+        # Capture eligible PCG loops without overriding explicit compiler policy.
+        if (host_cpu_devices == 1 and jaxlib >= (0, 12)
+                and "xla_gpu_enable_command_buffer" not in os.environ.get("XLA_FLAGS", "")):
+            settings["XLA_FLAGS"] += " --xla_gpu_enable_command_buffer=+WHILE"
     if name == "mms_run":
         settings["XLA_FLAGS"] = f"{os.environ.get('XLA_FLAGS', '')} {settings['XLA_FLAGS']}".lstrip()
     # Both workers inherit the parent process cache policy on supported runtimes.
-    if tuple(map(int, version("jaxlib").split(".")[:2])) < (0, 10):
+    if jaxlib < (0, 10):
         settings.update(JAX_ENABLE_COMPILATION_CACHE="false", DRBX_DISABLE_COMPILATION_CACHE="1")
     return settings
 

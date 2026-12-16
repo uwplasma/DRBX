@@ -6,10 +6,12 @@ from jax.sharding import NamedSharding, PartitionSpec as P
 import numpy as np
 
 from ..operators.perp import sbp_owner as sbp
+from ..operators.perp.sbp_laplacian_apply import ring_derivative_matrices
 from ..operators.perp.rhs_options import (
     FIELD_NAMES, PerpendicularOptions, NodalPerpendicularParams,
 )
 from ..operators.parallel.owner_products import LocalLayout, load_owner_parallel
+from ..options import FLOATING_WALL
 from .operator import Plan
 from .owner_route_store import addressable, replicate
 from .rank_runtime import sbp_slices
@@ -40,6 +42,11 @@ def perpendicular_partition_specs(plan):
 
 def _put_plans(plans, mesh):
     devices = [d for _,d in addressable(mesh)]
+    # Short scalar rings can keep the entire PCG loop in a GPU command buffer.
+    lap = plans[0].laplacian
+    if mesh.size == 1 and devices[0].platform == "gpu" and lap.structure.N <= 128:
+        lap = replace(lap, ring_derivatives=ring_derivative_matrices(lap.structure.N))
+        plans = [plans[0]._replace(laplacian=lap)]
     sharded = NamedSharding(mesh, P(sbp.AXIS))
     replicated = NamedSharding(mesh, P())
     def place(spec, x, *others):
@@ -120,7 +127,8 @@ def _load_limiter(reader, q, stiffness, *, group="limiter", matrix=None, local_e
         request("forward"),request("reverse"),tables,levels)
 
 
-def load_case_resolution(reader, options, *, devices=None, mms=False, ampere_preconditioner=None):
+def load_case_resolution(reader, options, *, devices=None, mms=False, ampere_preconditioner=None,
+                         wall_law=None):
     """Place canonical data and rebuild templates using only addressable owner groups."""
     from ..operators.parallel.case_sparse import load_matrix, path, read_csr
     from ..operator_build.perp.sbp_setup import _layout
@@ -138,7 +146,7 @@ def load_case_resolution(reader, options, *, devices=None, mms=False, ampere_pre
     slabs = sbp.SlabLayout(layout.n_eta,options.owner_count)
     if tuple(md["owner_plane_offsets"])!=slabs.edges:
         raise ValueError("Case owner boundaries differ from the canonical partition")
-    q,stiffness = load_owner_parallel(reader,options,devices=devices)
+    q,stiffness = load_owner_parallel(reader, options, devices=devices, need_ion=wall_law == FLOATING_WALL)
     mesh,nodes,hits = q.mesh,q.nodes,q.walls
     owners = list(nodes.ids_by_owner)
     def rows(name):

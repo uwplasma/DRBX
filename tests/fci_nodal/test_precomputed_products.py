@@ -218,3 +218,51 @@ def test_shared_limiter_edges_preserve_separate_bounds_and_derivatives():
                         jax.vjp(apply, smooth)[1](direction)[0])
 
             np.testing.assert_allclose(derivatives(pack), derivatives(None), atol=2e-13)
+
+
+@pytest.mark.parametrize("n", [16, 47, 48, 64, 96, 128])
+def test_scalar_ring_derivatives_and_transposes(n):
+    from drbx.fci_nodal.operators.perp.sbp_laplacian_apply import (
+        _ring_derivatives, ring_derivative_matrices,
+    )
+
+    rng = np.random.default_rng(n)
+    with enable_x64():
+        matrices = ring_derivative_matrices(n)
+        x = rng.standard_normal((2, 3, n, 1))
+        x[0, 0, :, 0] = 1.
+        x[0, 1, :, 0] = np.cos((n // 2) * np.arange(n) * (2 * np.pi / n))
+        x = jnp.asarray(x)
+        dx = jnp.asarray(rng.standard_normal(x.shape))
+        weights = tuple(jnp.asarray(rng.standard_normal(x.shape)) for _ in range(2))
+
+        def evaluate(pair):
+            def action(u):
+                return _ring_derivatives(u, n, pair)
+            values, back = jax.vjp(action, x)
+            return values, jax.jvp(action, (x,), (dx,))[1], back(weights)
+
+        actual = evaluate(matrices)
+        reference = evaluate(None)
+        for a, b in zip(jax.tree.leaves(actual), jax.tree.leaves(reference), strict=True):
+            np.testing.assert_allclose(a, b, atol=4e-13, rtol=2e-13)
+        if n % 2 == 0:
+            node, half = actual[0]
+            np.testing.assert_allclose(node[0, 1], 0., atol=4e-13)
+            np.testing.assert_allclose(half[0, 1], -n / 2 * x[0, 1], atol=4e-13, rtol=2e-13)
+
+
+def test_ring_matrices_are_used_only_for_scalar_products():
+    from drbx.fci_nodal.operators.perp.sbp_laplacian_apply import _ring_derivatives
+
+    with enable_x64():
+        # A distinguishable pair catches silent fallback to FFT for scalar solves.
+        pair = (jnp.eye(16), -jnp.eye(16))
+        x = jnp.arange(16.).reshape(1, 1, 16, 1)
+        node, half = _ring_derivatives(x, 16, pair)
+        np.testing.assert_array_equal(node, x)
+        np.testing.assert_array_equal(half, -x)
+
+        fields = jnp.concatenate((x, 2 * x, 3 * x, 4 * x), axis=-1)
+        np.testing.assert_array_equal(_ring_derivatives(fields, 16, pair),
+                                      _ring_derivatives(fields, 16, None))

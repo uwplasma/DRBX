@@ -22,8 +22,13 @@ def test_supported_operator_options(runtime_module):
 def test_ssprk3_observes_each_new_state_once(runtime_module):
     step = runtime_module("drb.stepper").ssprk3_step
     seen = []
+    def update(*args):
+        value = runtime_module("drb.stepper").stage_value(*args[:-1])
+        seen.append(value)
+        return value
+
     u, _, _ = step(lambda u, t: (1., None), 1., 0., 1., prepare=lambda t: t,
-                   project=lambda u, t: u, observe=seen.append, m0=0.)
+                   update=update, m0=0.)
     assert seen == [2., 1.5, u]
 
 
@@ -32,13 +37,13 @@ def test_ssprk3_scalar_third_order(runtime_module):
 
     step = runtime_module('drb.stepper').ssprk3_step
 
+    stage_value = runtime_module('drb.stepper').stage_value
     errors = []
     for steps in (8, 16, 32, 64):
         u, h, initial = 1., 1. / steps, 0.
         for k in range(steps):
             u, _, initial = step(lambda u, t: (-u, None), u, k*h, h,
-                                 prepare=lambda t: t, project=lambda u, t: u,
-                                 observe=lambda u: None, m0=initial)
+                                 prepare=lambda t: t, update=lambda *a: stage_value(*a[:-1]), m0=initial)
         errors.append(abs(u-math.exp(-1.)))
     orders = [math.log2(coarse/fine) for coarse, fine in zip(errors, errors[1:])]
     print(f'SSPRK3 errors {errors}, orders {orders}')
@@ -277,3 +282,108 @@ def test_polarization_reprojects_guess_with_current_wall_and_source(runtime_modu
             lift=lambda d: jnp.column_stack((jnp.zeros_like(d), d)), initial=previous)
         assert int(status['iterations']) == 0 and bool(status['converged'])
         np.testing.assert_array_equal(psi, expected)
+
+
+def test_pcg_preconditions_only_active_iterations(runtime_module):
+    import jax
+    import jax.numpy as jnp
+
+    solve = runtime_module("operators.perp.sbp_laplacian_solve")._pcg
+    calls = []
+
+    def precondition(r):
+        calls.append(r)
+        return r / 2
+
+    rhs = jnp.arange(1., 5.)
+    with jax.disable_jit():
+        for guess, count in [(None, 1), (rhs / 2, 0)]:
+            calls.clear()
+            x, info = solve(lambda v: 2 * v, rhs, precondition, jnp.linalg.norm, 1e-8, 2, initial=guess)
+            assert len(calls) == int(info["iterations"]) == count
+            assert bool(info["converged"]) and jnp.array_equal(2 * x, rhs)
+
+
+def test_outer_first_schur_with_padding_and_variable_support(runtime_module):
+    import jax
+    import jax.numpy as jnp
+    import numpy as np
+    import scipy.sparse as sp
+    from tests.fci_nodal.support.backend import enable_x64
+
+    pc = runtime_module("operators.perp.plane_preconditioner")
+    # Seven rings of two nodes give four blocks, with two padding slots.
+    # The second plane couples to another core block and widens the band.
+    rng = np.random.default_rng(413)
+    matrices = []
+    for width in (1, 2):
+        lower = np.tril(rng.standard_normal((17, 17)), -1)
+        lower[3 + 4 * width:, :3] = 0
+        row, col = np.indices((14, 14))
+        lower[3:, 3:][row // 4 - col // 4 > width] = 0
+        matrices.append(lower + lower.T + 24 * np.eye(17))
+
+    blocks = [(i, i + 1, sp.csr_matrix(a)) for i, a in enumerate(matrices * 2)]
+    with enable_x64():
+        for period in (1, 2):
+            f = pc.build_core_schur_preconditioner(
+                blocks, n_planes=4, n_core=3, n_rings=7, ring_size=2, rings_per_block=2,
+                factor_dtype="float64", period_nfp=period)
+            assert f.meta.w == 2 and f.z.shape == (4 // period, 8, 3)
+            rhs = rng.standard_normal((3, 17))
+            if period == 1:
+                f = jax.tree.map(lambda x: x[:, 1:] if x.ndim >= 4 else x[1:], f)
+            apply = jax.jit(pc.apply_core_schur_preconditioner)
+            expected = [np.linalg.solve(matrices[(i + 1) % 2], b) for i, b in enumerate(rhs)]
+            solved = apply(f, jnp.asarray(rhs.ravel()), plane_offset=1)
+            np.testing.assert_allclose(solved.reshape(rhs.shape), expected, rtol=2e-13, atol=1e-15)
+
+
+@pytest.mark.parametrize("law", ["conducting_wall", "floating_wall"])
+def test_projected_rk_matches_stage_data_and_checks_before_next_rhs(runtime_module, law):
+    import jax
+    import jax.numpy as jnp
+    import numpy as np
+    from tests.fci_nodal.support.backend import enable_x64
+
+    op = runtime_module("drb.owner_operator")
+    walls = runtime_module("drb.walls")
+    with enable_x64():
+        trace = jnp.array([[1., 0.]])
+        w = SimpleNamespace(T=trace, TT=trace.T, H=jnp.ones(2), Js=jnp.ones(1),
+                            mass_trace_gram=jnp.ones(1), curvature_flux=jnp.ones(1))
+        plan = SimpleNamespace(wall_ops=w)
+        def wall(t):
+            residual = SimpleNamespace(p_omega=jnp.array([t]), p_te=jnp.array([t/2]))
+            return SimpleNamespace(closure=SimpleNamespace(wall_law=law, residual=residual))
+
+        def advance(i, initial, current, f, h, t):
+            return op._projected_update(i, initial, current, f, h, plan, wall(t))
+
+        update = jax.jit(advance, static_argnums=0)
+        seen = []
+        def rhs(u, t):
+            seen.append((u, t))
+            return u + t, t
+
+        def observe(valid):
+            if not bool(valid):
+                raise ArithmeticError("invalid projection")
+
+        u = jnp.ones((2, 6))
+        h = .2
+        y, stats, final = op.owner_step(rhs, u, 0., h, prepare=float, update=update,
+                                        observe=observe, m0=0.)
+        first = walls.compatible_state(u + h*u, plan, wall(h))
+        second = walls.compatible_state(.75*u + .25*(first+h*(first+h)), plan, wall(h/2))
+        expected = walls.compatible_state(u/3 + 2*(second+h*(second+h/2))/3, plan, wall(h))
+        assert stats == (0., h, h/2) and final == h
+        np.testing.assert_allclose([s for s, _ in seen] + [y], [u, first, second, expected],
+                                   atol=1e-14, rtol=1e-14)
+        # A nonfinite projection must stop the step before the second evaluation.
+        seen.clear()
+        with pytest.raises(ArithmeticError, match="invalid projection"):
+            op.owner_step(rhs, u, 0., h, prepare=lambda _: float("nan"), update=update,
+                          observe=observe, m0=0.)
+        assert len(seen) == 1
+        assert not bool(update(0, u, u, -10*u, h, h)[1])

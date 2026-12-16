@@ -66,6 +66,29 @@ def _freq(n: int) -> np.ndarray:
     return np.arange(n // 2 + 1, dtype=float)
 
 
+def _half_derivative_symbol(n):
+    k = _freq(n)
+    return 1j * k * np.exp(1j * k * np.pi / n)
+
+
+def ring_derivative_matrices(n: int):
+    """Apply the two Fourier symbols to row basis vectors for right multiplication."""
+    basis = np.fft.rfft(np.eye(n))
+    k = _freq(n)
+    if n % 2 == 0:
+        k[-1] = 0.0  # Only the nodal derivative drops the Nyquist mode.
+    return (np.fft.irfft(basis * (1j * k), n=n),
+            np.fft.irfft(basis * _half_derivative_symbol(n), n=n))
+
+
+def _ring_derivatives(rg, n, matrices):
+    if matrices is not None and rg.shape[-1] == 1:
+        node, half = matrices
+        return (jnp.einsum("emif,ij->emjf", rg, node),
+                jnp.einsum("emif,ij->emjf", rg, half))
+    return _ring_d2(rg, n), _apply_axis(rg, _half_derivative_symbol(n), 2, n)
+
+
 def _half_interp(x, axis: int, n: int):
     """Trigonometric interpolation to the half nodes with the Nyquist mode dropped."""
     k = _freq(n)
@@ -258,12 +281,10 @@ def _features_ext(lp: LaplacianPlan, f_ext, Cf: _Coef):
     d1c = jnp.einsum("pq,eqf->epf", lp.core_D1, core)
     d2c = jnp.einsum("pq,eqf->epf", lp.core_D2, core)
     d1 = jnp.concatenate([d1c, _ring_d1(lp.Du, rg, m).reshape(E, m * N, F)], axis=1)
-    d2 = jnp.concatenate([d2c, _ring_d2(rg, N).reshape(E, m * N, F)], axis=1)
+    dtheta, ft = _ring_derivatives(rg, N, lp.ring_derivatives)
+    d2 = jnp.concatenate([d2c, dtheta.reshape(E, m * N, F)], axis=1)
     d3 = d_eta(f_ext, st.deta, h)
     fu = _stag_d1(lp.Dp, rg, m)
-    # Spectral derivative to half nodes, with a cosine Nyquist mode.
-    k = _freq(N)
-    ft = _apply_axis(rg, 1j * k * np.exp(1j * k * np.pi / N), 2, N)
     fe = _stag_eta_ext(f_ext, st.deta, h)
     A = Cf.A
     Tc = jnp.einsum("jp,epf->ejf", lp.Rx, core)

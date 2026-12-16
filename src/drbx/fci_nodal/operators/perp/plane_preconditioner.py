@@ -1,31 +1,8 @@
-"""Exact per-plane ring-block preconditioner for the Dirichlet perpendicular potential solve (block-Jacobi over eta planes).
+"""Exact block-Jacobi preconditioner over toroidal planes.
 
-The Dirichlet operator ``A`` of ``fci_perpendicular_p07_sparse`` couples the owners of one eta plane strongly (in-plane
-radial/angular diffusion) and the planes only weakly.  The preconditioner solves every in-plane diagonal block
-``A_kk`` *exactly* and ignores the inter-plane coupling, ``M^-1 = blockdiag_k(A_kk^-1)``.
-
-Setup (host, once per matrix)
-    Within a plane the rings (radial index) are merged in radial order into *super-rings* of at most ``B`` owners
-    (``B`` = the largest number of owners of one ring in one plane, or ``max_block``).  The owners of a ring are ordered
-    by an angular key.  The in-plane block then is block banded with ``S`` super-rings, block size ``B`` and block
-    bandwidth ``w`` (the largest super-ring distance of an in-plane coupling, read from the matrix).  All planes share
-    the partition (rings with fewer owners in a plane are padded with identity rows and no coupling).  Every plane is
-    factorised by banded block Gaussian elimination without pivoting (vectorised over the planes) in float64 in LDU form;
-    a ``ValueError`` is raised if the 1-norm condition number of a Schur-complement diagonal block exceeds ``cond_max``.
-    The stored blocks are cast to ``factor_dtype`` (``"float32"`` halves the memory traffic of the apply and, on the real
-    N32/48/64 exports, leaves the FGMRES iteration count unchanged).
-
-Apply (JAX only, jittable, no callbacks)
-    gather ``r`` into the padded ``(S, planes, B)`` layout, a forward ``lax.scan`` over super-rings and a backward scan
-    (batched matmuls over the planes), scatter back.  :func:`apply_plane_preconditioner` takes the
-    :class:`PlanePreconditioner` pytree as an *argument*, so the factor arrays are traced inputs and not compile-time
-    constants of the jitted program.  Vectors are float64 on the outside, ``factor_dtype`` inside.
-
-The arithmetic is the production port of the nodal reference and plane-ring factor build step 5 ``plane_ring_block`` preconditioner.
-
-Opt-in addition (the functions above are unchanged): :func:`build_core_schur_preconditioner` /
-:func:`apply_core_schur_preconditioner` for the nodal SBP Laplacian, where every plane is a dense core followed by
-equal rings; see the section "core / ring split" at the end of this module.
+Each plane has a dense core and a banded block of rings. Eliminate the
+outermost ring blocks first, keeping the coupling to the core local. The
+factorization uses float64. The JAX apply uses the stored factor dtype.
 """
 from __future__ import annotations
 
@@ -73,8 +50,9 @@ class CoreSchurPreconditioner:
     ``M_k^-1 [r_c; r_r] = [z_c; L^-T (d - Z z_c)]`` with ``y = L^-1 r_r``, ``d = D^-1 y`` and ``z_c = S_c^-1 (r_c - Z^T y)``.
 
     Array leaves (``E`` stored planes; metadata ``E`` remains the logical plane count with period reuse): ``lo (S, E, B, w, B)`` with ``lo[s, k, :, e, :]`` = block ``(s, s - 1 - e)`` of ``L``;
-    ``dinv (S, E, B, B)`` (``D_s^-1``); ``z (E, S B, Nc)``; ``sinv (E, Nc, Nc)`` (``S_c^-1``).  ``info`` is a host dict that
-    is not part of the pytree.
+    ``dinv (S, E, B, B)`` (``D_s^-1``); ``z (E, active, Nc)``; ``sinv (E, Nc, Nc)`` (``S_c^-1``).  ``info`` is a host dict that
+    is not part of the pytree. Blocks run from the wall inward, with padding
+    at the end of the outermost block. Z omits leading all-zero blocks.
     """
 
     lo: Any
@@ -127,35 +105,37 @@ def apply_core_schur_preconditioner(prec: CoreSchurPreconditioner, r: jnp.ndarra
 
 
 def _apply_core_schur_bank(prec: CoreSchurPreconditioner, r: jnp.ndarray) -> jnp.ndarray:
-    """Original plane-local scan kernel; plane count is read from the leaves for legacy factor shards."""
+    """Run the dependent sweeps separately from the batched diagonal products."""
     meta = prec.meta
     n_s, big_b, w, n_e, n_c = meta.S, meta.B, meta.w, prec.z.shape[0], meta.Nc
     n_ring = meta.m * meta.N
-    fd = prec.lo.dtype
-    rp = r.reshape(n_e, n_c + n_ring).astype(fd)
-    rc = rp[:, :n_c]
+    rp = r.reshape(n_e, n_c + n_ring).astype(prec.lo.dtype)
     rr = jnp.pad(rp[:, n_c:], ((0, 0), (0, n_s * big_b - n_ring)))
-    b = rr.reshape(n_e, n_s, big_b).transpose(1, 0, 2)                  # (S, E, B)
+    b = rr.reshape(n_e, n_s, big_b)[:, ::-1].transpose(1, 0, 2)
 
-    def fwd(carry, xs):                                                 # carry[:, e] = y_{s - 1 - e}
-        lo, di, bs = xs
+    def forward(carry, xs):
+        lo, bs = xs
         ys = bs - jnp.einsum("pajb,pjb->pa", lo, carry)
-        return jnp.concatenate([ys[:, None], carry[:, :-1]], axis=1), (ys, jnp.einsum("pab,pb->pa", di, ys))
+        return jnp.concatenate([ys[:, None], carry[:, :-1]], axis=1), ys
 
-    zero = jnp.zeros((n_e, w, big_b), fd)
-    _, (y, d) = jax.lax.scan(fwd, zero, (prec.lo, prec.dinv, b), unroll=True)        # y = L^-1 r_r, d = D^-1 y
-    y, d = (v.transpose(1, 0, 2).reshape(n_e, n_s * big_b) for v in (y, d))
-    zc = jnp.einsum("pcd,pd->pc", prec.sinv, rc - jnp.einsum("pnc,pn->pc", prec.z, y))
-    u = (d - jnp.einsum("pnc,pc->pn", prec.z, zc)).reshape(n_e, n_s, big_b).transpose(1, 0, 2)
+    zero = jnp.zeros((n_e, w, big_b), prec.lo.dtype)
+    _, y = jax.lax.scan(forward, zero, (prec.lo, b), unroll=True)
+    d = jnp.einsum("spab,spb->spa", prec.dinv, y)
+    y, d = (v.transpose(1, 0, 2).reshape(n_e, -1) for v in (y, d))
+    start = n_s * big_b - prec.z.shape[1]
+    core = rp[:, :n_c] - jnp.einsum("pnc,pn->pc", prec.z, y[:, start:])
+    zc = jnp.einsum("pcd,pd->pc", prec.sinv, core)
+    u = d.at[:, start:].add(-jnp.einsum("pnc,pc->pn", prec.z, zc))
+    u = u.reshape(n_e, n_s, big_b).transpose(1, 0, 2)
 
-    def bwd(carry, xs):                                                 # carry[:, q] = pending update of row s - q
+    def backward(carry, xs):
         lo, us = xs
         xs_ = us - carry[:, 0]
         upd = jnp.einsum("pajb,pa->pjb", lo, xs_)
         return jnp.concatenate([carry[:, 1:], zero[:, :1]], axis=1) + upd, xs_
 
-    _, x = jax.lax.scan(bwd, zero, (prec.lo, u), reverse=True, unroll=True)
-    x = x.transpose(1, 0, 2).reshape(n_e, n_s * big_b)[:, :n_ring]
+    _, x = jax.lax.scan(backward, zero, (prec.lo, u), reverse=True, unroll=True)
+    x = x[::-1].transpose(1, 0, 2).reshape(n_e, -1)[:, :n_ring]
     return jnp.concatenate([zc, x], axis=1).reshape(-1).astype(r.dtype)
 
 
@@ -235,6 +215,7 @@ def _build_core_schur_factors(blocks, *, n_planes: int, n_core: int, n_rings: in
     out: dict[str, np.ndarray] = {}
     cmax, nnz_all, k_next = 0.0, 0, 0
     infos = []
+    first_coupled = n_s - 1
     for k0, k1, mat in blocks:
         if k0 != k_next:
             raise ValueError(f"the plane groups must be consecutive: expected a group starting at {k_next}, got {k0}")
@@ -272,10 +253,13 @@ def _build_core_schur_factors(blocks, *, n_planes: int, n_core: int, n_rings: in
         w = max(w_g, 1)
         lowf = np.zeros((n_s, g, w + 1, big_b, big_b))                   # [s, p, d] = block (s, s - d); d = 0 diagonal
         for p, (sr, sc, ia, ib, val) in enumerate(parts):
-            lowf[sr, p, sr - sc, ia, ib] = val
+            # Reversing the blocks moves off-diagonal entries to the
+            # upper triangle. Transpose those blocks back into lower storage.
+            diagonal = sr == sc
+            lowf[n_s - 1 - sc, p, sr - sc, np.where(diagonal, ia, ib), np.where(diagonal, ib, ia)] = val
         parts.clear()
         pad_slots = np.arange(m * nn - (n_s - 1) * big_b, big_b)          # slots beyond the last ring: identity rows
-        lowf[n_s - 1, :, 0, pad_slots, pad_slots] = 1.0
+        lowf[0, :, 0, pad_slots, pad_slots] = 1.0
         t["read"] += time.perf_counter() - t0
         # --- banded block LDL^T of the rings (vectorised over the planes of the group)
         t0 = time.perf_counter()
@@ -294,12 +278,17 @@ def _build_core_schur_factors(blocks, *, n_planes: int, n_core: int, n_rings: in
         t["factor"] += time.perf_counter() - t0
         # --- Y = L^-1 M_rc and the core Schur complement S_c = M_cc - Y^T D^-1 Y
         t0 = time.perf_counter()
-        yv = y.reshape(g, n_s, big_b, nc)
-        for s in range(n_s):
+        yv = y.reshape(g, n_s, big_b, nc)[:, ::-1]
+        # L is unit lower triangular, so leading zero blocks of M_rc stay
+        # exactly zero in Y and Z. Take the union across every plane group.
+        coupled = np.flatnonzero(np.any(yv, axis=(0, 2, 3)))
+        start = int(coupled[0]) if coupled.size else n_s - 1
+        first_coupled = min(first_coupled, start)
+        for s in range(start, n_s):
             for e in range(min(w, s)):
                 yv[:, s] -= lowf[s, :, e + 1] @ yv[:, s - 1 - e]
         sc_mat = mcc.copy()
-        for s in range(n_s):
+        for s in range(start, n_s):
             ys = yv[:, s].copy()
             yv[:, s] = dinv[s] @ ys                                       # Z = D^-1 Y, in place
             sc_mat -= ys.transpose(0, 2, 1) @ yv[:, s]
@@ -318,7 +307,7 @@ def _build_core_schur_factors(blocks, *, n_planes: int, n_core: int, n_rings: in
         lo_g = lowf[:, :, 1:].transpose(0, 1, 3, 2, 4)                    # (S, g, B, w, B)
         out["lo"][:, k0:k1, :, :w] = lo_g
         out["dinv"][:, k0:k1] = dinv
-        out["z"][k0:k1] = y
+        out["z"][k0:k1] = yv.reshape(g, pad_len, nc)
         out["sinv"][k0:k1] = sinv
         t["store"] += time.perf_counter() - t0
         infos.append(dict(planes=g, nnz=int(mat.nnz), w=w_g))
@@ -328,6 +317,7 @@ def _build_core_schur_factors(blocks, *, n_planes: int, n_core: int, n_rings: in
         raise ValueError(f"the plane groups cover {k_next} planes, expected {e_all}")
     t0 = time.perf_counter()
     w_store = out["lo"].shape[3]
+    out["z"] = out["z"][:, first_coupled * big_b:]
     prec = CoreSchurPreconditioner(jnp.asarray(out["lo"]), jnp.asarray(out["dinv"]), jnp.asarray(out["z"]),
                                    jnp.asarray(out["sinv"]),
                                    _SchurMeta(S=n_s, B=big_b, w=w_store, E=e_all, Nc=nc, m=m, N=nn,

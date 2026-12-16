@@ -14,9 +14,33 @@ class WallCorrection(NamedTuple):
     transform: jax.Array
     rows: CSR
     transpose_rows: CSR
+    ion_inverse: jax.Array | None
 
 
-def pack_wall_correction(blocks, trace, signed_flux, coupling, device):
+def _ion_inverse(lu, pivots, valid):
+    """Precompute the floating wall solve only for well-conditioned FP64 blocks."""
+    if not jax.config.jax_enable_x64 or lu.dtype != np.float64:
+        return None
+    inverse = np.zeros_like(lu)
+    for i, mask in enumerate(valid):
+        size = int(mask.sum())
+        if not size:
+            continue
+        factors = lu[i, :size, :size]
+        block = lu_solve((factors, pivots[i, :size]), np.eye(size))
+        # Bound ||M||_inf by || |L| |U| ||_inf without reconstructing M.
+        # The row permutation leaves this norm unchanged. Keep the LU path
+        # if condition amplification alone could reach 1e-13 in FP64.
+        u = np.triu(np.abs(factors)).sum(axis=1)
+        bound = np.max(u + np.tril(np.abs(factors), -1) @ u)
+        condition = bound * np.linalg.norm(block, ord=np.inf)
+        if not np.isfinite(condition) or condition * np.finfo(float).eps >= 1e-13:
+            return None
+        inverse[i, :size, :size] = block
+    return inverse
+
+
+def pack_wall_correction(blocks, trace, signed_flux, coupling, device, *, need_ion=False):
     """Compose R.T diag(signed_flux) R M^-1 on each disjoint mass block.
 
     Keep C separate, restricted to the active rows in padded solve order.
@@ -59,7 +83,25 @@ def pack_wall_correction(blocks, trace, signed_flux, coupling, device):
         arrays = jax.device_put((matrix.data, matrix.indices, matrix.indptr), device)
         return CSR(arrays, shape=matrix.shape)
 
-    return WallCorrection(jax.device_put(transform, device), place(rows), place(rows.T.tocsr()))
+    inverse = _ion_inverse(lu, pivots, valid) if need_ion else None
+    return WallCorrection(jax.device_put(transform, device), place(rows), place(rows.T.tocsr()),
+                          None if inverse is None else jax.device_put(inverse, device))
+
+
+def _factored_ion(lu, pivots, ion):
+    return jax.vmap(jax.scipy.linalg.lu_solve)((lu, pivots), ion)
+
+
+@jax.custom_jvp
+def _apply_inverse(inverse, lu, pivots, ion):
+    return inverse @ ion
+
+
+@_apply_inverse.defjvp
+def _apply_inverse_jvp(primals, tangents):
+    # Keep the LU primal as well as its derivative in sensitivity runs.
+    # A last-bit change in arrival speed can switch the sonic branch.
+    return jax.jvp(_factored_ion, primals[1:], tangents[1:])
 
 
 def forward(p, bulk, x, need_ion):
@@ -76,7 +118,11 @@ def forward(p, bulk, x, need_ion):
     corrected = bulk - lift(wall.transform @ rhs) / p["H"][:, None]
     traces = None
     if need_ion:
-        solved = jax.vmap(jax.scipy.linalg.lu_solve)((lu, pivots), rhs[:, :, 3:4])
+        ion = rhs[:, :, 3:4]
+        if wall.ion_inverse is None:
+            solved = _factored_ion(lu, pivots, ion)
+        else:
+            solved = _apply_inverse(wall.ion_inverse, lu, pivots, ion)
         trace = p.get("wall_stencils", p["R"])
         traces = trace @ jnp.column_stack((x[:, :4], lift(solved)))
     return corrected, traces

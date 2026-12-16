@@ -180,8 +180,14 @@ def build_owner_plan(layout: NodalLayout, slabs: SlabLayout, owner: int, data: O
     def factor(blocks):
         f = build_core_schur_preconditioner(blocks, n_planes=size, n_core=st.Nc, n_rings=st.m, ring_size=st.N,
                                             rings_per_block=data.rings_per_block, factor_dtype=factor_dtype)
+        # Different shards may have different structural zeros. Use a
+        # common extent for the core coupling on a distributed owner mesh.
+        z = f.z
+        if slabs.parts > 1:
+            missing = f.meta.S * f.meta.B - z.shape[1]
+            z = jnp.pad(z, ((0, 0), (missing, 0), (0, 0)))
         return CoreSchurPreconditioner(_pad_axis(f.lo, padding, 1), _pad_axis(f.dinv, padding, 1),
-                                       _pad_axis(f.z, padding), _pad_axis(f.sinv, padding),
+                                       _pad_axis(z, padding), _pad_axis(f.sinv, padding),
                                        replace(f.meta, E=slabs.capacity))
     factors = factor(plane_blocks())
     # The Ampère operator at n = 1 without its eta coupling, exact per plane: 9-10 PCG iterations at N = 16-48.

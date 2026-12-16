@@ -71,3 +71,20 @@ def test_older_workers_disable_cache(runtime_module, monkeypatch, stage):
     settings = driver._settings(stage, device="cpu")
     assert settings["JAX_ENABLE_COMPILATION_CACHE"] == "false"
     assert settings["DRBX_DISABLE_COMPILATION_CACHE"] == "1"
+
+
+@pytest.mark.parametrize("device, owners, lib, capture", [
+    ("gpu", 1, "0.12.1", True), ("gpu", 2, "0.12.1", False),
+    ("cpu", 1, "0.12.1", False), ("gpu", 1, "0.10.0", False),
+])
+def test_command_buffer_policy(runtime_module, monkeypatch, device, owners, lib, capture):
+    driver = runtime_module("case.case")
+    monkeypatch.setattr(driver, "version", lambda _: lib)
+    monkeypatch.delenv("XLA_FLAGS", raising=False)
+    flags = driver._settings("mms_run", device=device, host_cpu_devices=owners)["XLA_FLAGS"]
+    assert ("--xla_gpu_enable_command_buffer=+WHILE" in flags.split()) == capture
+
+    override = "--xla_gpu_enable_command_buffer=-WHILE"
+    monkeypatch.setenv("XLA_FLAGS", override)
+    flags = driver._settings("mms_run", device=device, host_cpu_devices=owners)["XLA_FLAGS"]
+    assert flags.split() == [override, f"--xla_force_host_platform_device_count={owners}"]

@@ -226,6 +226,13 @@ The solver uses a guess only if it reduces the initial residual and keeps
 the convergence tolerance relative to the current right hand side. A root
 retry uses the same inputs as the first attempt.
 
+The plane preconditioners eliminate ring blocks from the wall toward
+the core. This keeps the core coupling local. A single owner stores only
+the suffix of blocks needed by any plane, dropping exact zeros. Multiple
+owners pad the coupling to a common size. The conjugate gradient loop
+tests the residual before applying the preconditioner, including when
+the initial guess already meets the tolerance.
+
 Polarization applies the SBP energy form directly to both the current wall
 lift and the projected field. The strong wall condition still fixes the
 trace. Perpendicular diffusion applies the same matrix-free conormal energy
@@ -296,6 +303,17 @@ wall data and preparation run on CPU. GPU results agree with CPU results to
 round-off, with last-bit differences expected. Supply a GPU-enabled JAX
 installation matching the installed JAX version. DRBX does not install it.
 
+On one GPU, the loader precomputes two small Fourier differentiation
+matrices for rings of up to 128 nodes. Both the scalar Ampère and polarization
+operators apply the nodal and half-node derivatives. For even rings the nodal
+derivative drops the Nyquist mode and the half-node derivative retains its
+cosine contribution. At 48 nodes the matrices use 36 KiB in FP64. Larger rings,
+multifield products, CPU runs and multiple owners keep the FFT implementation.
+For single-GPU MMS workers with jaxlib 0.12 or later, the launcher enables
+XLA command buffers for eligible loops unless the caller has already set
+`--xla_gpu_enable_command_buffer`. This lets the GPU test convergence on
+each iteration with the same residual tolerances and iteration limits.
+
 On a single GPU, the case loader groups faces that interpolate from the same
 nodes. One batch applies up to 32 sets of interpolation weights to the gathered
 nodal fields. Flux deposition uses the transpose of those same weights. Cases
@@ -304,9 +322,14 @@ with little stencil reuse and runs with multiple owners use the sparse matrices.
 For a single GPU with disjoint wall mass blocks, the loader also combines
 the linear wall trace, signed lift and mass solve once per plane. It stores
 these blocks and the active coupling rows in device memory for both the
-forward and transpose actions. The floating wall still computes the ion
-velocity gradient from the original mass factors at every stage. This
-optimization adds no arrays to the case file. Where wall stencils repeat,
+forward and transpose actions. The floating wall also needs the ion
+velocity gradient. For well-conditioned FP64 blocks, the loader solves
+against the identity once and reuses the result on the changing ion data.
+If the estimated condition bound times machine epsilon reaches 1e-13 on
+any plane, all planes retain the factored solve. The derivative rule uses the
+factored solve for the value and tangent to preserve the branch choice at
+the sound speed. Conducting walls skip this extra allocation. These
+optimizations add no arrays to the case file. Where wall stencils repeat,
 the floating wall interpolates four fields and the solved ion gradient
 together and uses the same weights for velocity deposition.
 
@@ -329,6 +352,11 @@ Edges with different weights or endpoints are handled separately. Each
 field keeps its own extrema, budgets and limiting factor. The same limited
 flux is returned with opposite signs at the two endpoints.
 
+On a flat profile with sharp jumps, GPU summation order can move a limiter
+ratio onto or off a clipping threshold. The limited flux can agree to
+roundoff while its derivative changes.
+Check sensitivities near these thresholds before relying on them.
+
 The loader combines fixed geometric factors for face jumps and deposition.
 The wall preparation step lifts prescribed scalar fluxes into nodal rates.
 For evolving MMS data the base lift is scaled by the stage amplitude.
@@ -339,6 +367,16 @@ On every device, each right-hand-side evaluation starts with the analytic
 parallel characteristic roots, with the bracketed recovery branch omitted. If
 any face or wall record needs recovery, the worker repeats that evaluation
 with the full program and uses its result.
+
+The compiled RHS combines the root recovery flag, face validity and solver
+convergence into one decision. On success the worker reads just that decision
+before accepting the new potential guesses. Each SSPRK3 stage then combines
+the state update, strong wall projection and validity reduction in one compiled
+call. The worker checks for finite values and positive density and temperatures
+after projection and before continuing. MMS keeps the
+accepted solver histories on the device for up to 32 timesteps and transfers
+them in batches, including any partial batch before a checkpoint or final
+report. Each stage still has its own entry in the saved history.
 
 With `mms.launch_mode = "local"` (default), a single process uses one JAX
 device per owner on the selected platform. With `"per_owner"`, the advance

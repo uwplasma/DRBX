@@ -37,8 +37,60 @@ def test_face_inputs_preserve_state_jump_and_padded_rows():
 def test_stage_status_rejects_invalid_records_and_failed_solves(invalid, converged, message):
     status = {"invalid_records": invalid, "polarization": {"converged": True},
               "ampere": {"converged": converged}}
+    status["stage_ok"] = owner_operator._stage_ok(status)
     with pytest.raises(ArithmeticError, match=message):
         _mms_stages._solver_scalars(status)
+
+
+def test_stage_checks_only_read_the_combined_decision_on_success():
+    class DeviceScalar:
+        def __bool__(self):
+            pytest.fail("unexpected host status read")
+
+        __int__ = __bool__
+
+    aux = dict(stage_ok=True, needs_root_recovery=DeviceScalar(), invalid_records=DeviceScalar(),
+               ampere=dict(converged=DeviceScalar()), polarization=dict(converged=DeviceScalar()))
+    checked = _mms_stages._with_root_recovery(lambda: (1, aux), lambda: pytest.fail("retry"))
+    assert checked()[1] is aux
+
+
+def test_root_retry_alone_prevents_acceptance():
+    aux = dict(invalid_records=0, ampere=dict(converged=True), polarization=dict(converged=True))
+    assert owner_operator._stage_ok(aux)
+    assert not owner_operator._stage_ok(dict(aux, needs_root_recovery=True))
+
+
+@pytest.mark.parametrize("retry", [False, True])
+def test_stage_rejects_failed_polarization_including_after_retry(retry):
+    def evaluate(recover):
+        aux = dict(invalid_records=int(recover), ampere=dict(converged=True),
+                   polarization=dict(converged=False), needs_root_recovery=recover)
+        aux["stage_ok"] = jax.jit(owner_operator._stage_ok)(aux)
+        return None, aux
+
+    checked = _mms_stages._with_root_recovery(lambda: evaluate(retry), lambda: evaluate(False))
+    with pytest.raises(ArithmeticError, match="solve did not converge"):
+        checked()
+
+
+def test_batched_stage_reports_preserve_types_order_and_replicated_values():
+    from jax.sharding import Mesh, NamedSharding, PartitionSpec
+
+    mesh = Mesh(np.array(jax.devices("cpu")[:2]), ("records",))
+    replicated = NamedSharding(mesh, PartitionSpec())
+
+    def entry(i):
+        return dict(ampere=dict(iterations=i, converged=True, relative_residual=2.**-i),
+                    polarization=dict(iterations=2*i, converged=True))
+
+    expected = [[entry(3*i+j) for j in range(3)] for i in range(33)]
+    stages = []
+    for batch in (expected[:32], expected[32:]):
+        pending = jax.device_put(batch, replicated)
+        _mms_stages._flush_reports(pending, stages)
+        assert not pending
+    assert json.dumps(stages, sort_keys=True) == json.dumps(expected, sort_keys=True)
 
 
 @pytest.mark.parametrize("override, width", [(None, 4), (6, 6)])
@@ -51,7 +103,7 @@ def test_face_record_chunk_reaches_scan(monkeypatch, override, width):
     )
     monkeypatch.setattr(owner_operator, "perpendicular_partition_specs", lambda _: ())
     monkeypatch.setattr(jax, "shard_map", lambda fn, **_: fn)
-    monkeypatch.setattr(jax, "jit", lambda fn: fn)
+    monkeypatch.setattr(jax, "jit", lambda fn, **kwargs: fn)
     monkeypatch.setattr(owner_runtime.rr, "reduce_status", lambda status: status)
     widths = []
 
@@ -147,8 +199,9 @@ def test_programmatic_mms_shares_ampere_selection_with_loader_and_actions(tmp_pa
     with CaseWriter(tmp_path / "case.nc", dict(owners=1, resolution=16)) as writer:
         writer.write("grid/owner_plane_offsets", np.array([0, 16]))
 
-    def load(reader, runtime, *, devices, mms, ampere_preconditioner):
+    def load(reader, runtime, *, devices, mms, ampere_preconditioner, wall_law):
         assert mms
+        assert wall_law == "conducting_wall"
         return SimpleNamespace(preconditioner=ampere_preconditioner)
 
     calls = []
@@ -160,7 +213,7 @@ def test_programmatic_mms_shares_ampere_selection_with_loader_and_actions(tmp_pa
         calls.append(optimistic_recovery)
 
         def evaluate(*args):
-            return None, {"needs_root_recovery": optimistic_recovery,
+            return None, {"stage_ok": not optimistic_recovery, "needs_root_recovery": optimistic_recovery,
                           "invalid_records": 0,
                           "ampere": {"converged": True}, "polarization": {"converged": True}}
 

@@ -179,9 +179,10 @@ def test_segmented_run_restores_last_accepted_potentials(tmp_path, monkeypatch):
             retry = optimistic_recovery and len(seen) == 3
             increment = 100 if retry else 1
             return jnp.zeros_like(u), dict(
-                A=a+increment, psi=psi-increment, needs_root_recovery=retry, invalid_records=int(retry),
-                ampere=dict(converged=True), polarization=dict(converged=True))
-        return None, force, lambda u, stage: u
+                A=a+increment, psi=psi-increment, stage_ok=not retry,
+                needs_root_recovery=retry, invalid_records=int(retry),
+                ampere=dict(converged=True, iterations=int(a[0])+increment), polarization=dict(converged=True))
+        return None, force, lambda index, initial, u, f, h, stage: (u, True)
 
     resolution = SimpleNamespace(slabs=SimpleNamespace(edges=(0, 16)))
     monkeypatch.setattr(owner_load, "load_case_resolution", lambda *a, **kw: resolution)
@@ -202,3 +203,5 @@ def test_segmented_run_restores_last_accepted_potentials(tmp_path, monkeypatch):
     stages.run(options, tmp_path, inputs)
     assert seen == [(i, -i) for i in range(6)]
     assert retries == [(2, -2)]
+    history = json.loads((tmp_path/"result.json").read_text())["solves"]["stages"]
+    assert [[s["ampere"]["iterations"] for s in step] for step in history] == [[1, 2, 3], [4, 5, 6]]

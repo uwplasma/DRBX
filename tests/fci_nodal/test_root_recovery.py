@@ -43,13 +43,14 @@ def test_optimistic_scan_flag_and_host_retry(records, needs_recovery):
 
     def try_analytic(*args):
         value, status, flag = optimistic(*args)
-        return value, {"records": status, "needs_root_recovery": flag}
+        return value, {"records": status, "needs_root_recovery": flag,
+                       "stage_ok": (status[0] == 0) & ~flag}
 
     def recover(*args):
         full = coupled_records(mesh, (1., 1836.), 2)
         value, status = full(*args)
         calls.append((value, status))
-        return value, {"records": status}
+        return value, {"records": status, "stage_ok": status[0] == 0}
 
     _, analytic = try_analytic(*args)
     assert bool(analytic["needs_root_recovery"]) == needs_recovery

@@ -11,7 +11,7 @@ from ..operators.parallel.record_runtime import corrected_with_traces
 from ..operators.parallel.owner_runtime import coupled_action
 from . import afc, endpoint, walls
 from .owner_load import perpendicular_partition_specs
-from .stepper import ssprk3_step
+from .stepper import ssprk3_step, stage_value
 
 
 def _wall_trace(field, weights, nodes_per_ring):
@@ -25,6 +25,26 @@ def _wall_lift(rows, gram, weights, shape, nodes_per_ring, slabs):
     outer = scaled[:, None, :] * weights[None, :, None]
     lifted = jnp.pad(outer.reshape(shape[0], -1), ((0, 0), (shape[1] - 4 * nodes_per_ring, 0)))
     return sbp._mask_owned(lifted, slabs)
+
+
+def _stage_ok(aux):
+    """Combine the replicated face and solve decisions inside the RHS executable."""
+    valid = (aux["invalid_records"] == 0) & aux["polarization"]["converged"]
+    if "ampere" in aux:
+        valid = valid & aux["ampere"]["converged"]
+    if "needs_root_recovery" in aux:
+        valid = valid & jnp.logical_not(aux["needs_root_recovery"])
+    return valid
+
+
+def state_valid(u):
+    return jnp.all(jnp.isfinite(u)) & jnp.all(u[:, :3] > 0)
+
+
+def _projected_update(index, initial, current, tendency, h, plan, wall):
+    raw = stage_value(index, initial, current, tendency, h)
+    projected = walls.compatible_state(raw, plan, wall)
+    return projected, state_valid(projected)
 
 
 def owner_actions(resolution, *, switches, face_record_chunk=None, optimistic_recovery=False,
@@ -163,19 +183,20 @@ def owner_actions(resolution, *, switches, face_record_chunk=None, optimistic_re
         if cl.wall_law == CONDUCTING_WALL:
             hard.append((1,(w.curvature_flux!=0).astype(U.dtype)))
         value = walls.project_mass(w,p+parallel+local,hard)
-        return jnp.where(node_active[:,None],value,0), dict(
-            aux, psi=psi, polarization=pol, records=status, invalid_records=status[0])
+        aux.update(psi=psi, polarization=pol, records=status, invalid_records=status[0])
+        aux["stage_ok"] = _stage_ok(aux)
+        return jnp.where(node_active[:,None],value,0), aux
 
     def forced(U,plan,q_arrays,stage,node_active,hit_active,guesses):
         raw,aux = evaluate(U,plan,q_arrays,stage.wall,node_active,hit_active,guesses)
         if stage_status_only:
             # Select outputs inside the JIT so unused reporting reductions can be eliminated.
             aux = {key: aux[key] for key in
-                   ("A", "psi", "invalid_records", "ampere", "polarization", "needs_root_recovery") if key in aux}
+                   ("A", "psi", "stage_ok", "invalid_records", "ampere", "polarization", "needs_root_recovery") if key in aux}
         return walls.moving_rate(raw+stage.source,stage.rate,plan,stage.wall),aux
 
     raw_ex, force_ex = jax.jit(evaluate), jax.jit(forced)
-    project_ex = jax.jit(walls.compatible_state)
+    update_ex = jax.jit(_projected_update, static_argnums=0)
     args = (plan,q.arrays()[:-1])
     active = (resolution.node_active,resolution.hit_active)
 
@@ -185,10 +206,10 @@ def owner_actions(resolution, *, switches, face_record_chunk=None, optimistic_re
     def force(U,stage,guesses=(None,None)):
         return force_ex(U,*args,stage,*active,guesses)
 
-    def project(U,stage):
-        return project_ex(U,plan,stage.wall)
+    def update(index, initial, current, tendency, h, stage):
+        return update_ex(index, initial, current, tendency, h, plan, stage.wall)
 
-    return raw,force,project
+    return raw, force, update
 
 
 def owner_timestep(resolution):
@@ -213,6 +234,10 @@ def owner_timestep(resolution):
     return bound,.9*minimum
 
 
-def owner_step(rhs,U,t,h,*,prepare,project,observe,m0):
+def owner_step(rhs,U,t,h,*,prepare,update,observe,m0):
     """Advance an already validated owner state and observe each newly projected state."""
-    return ssprk3_step(rhs,U,t,h,prepare=prepare,project=project,observe=observe,m0=m0)
+    def checked(*args):
+        state, valid = update(*args)
+        observe(valid)
+        return state
+    return ssprk3_step(rhs, U, t, h, prepare=prepare, update=checked, m0=m0)
