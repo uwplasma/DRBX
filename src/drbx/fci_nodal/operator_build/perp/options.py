@@ -12,7 +12,7 @@ from ...evaluators.eta_filtered_field import DEFAULT_TABLE_GRID, EtaFilterSpec
 class PerpendicularBuildOptions:
     """Nodal sampling and full-torus layout controls.
 
-    The caller configures JAX precision and backend. The cubic layout
+    The caller configures JAX precision and backend. The nodal layout
     spans a full torus in either symmetry mode. Set map_periods explicitly
     to use a multi-period map with symmetry="none". covered_periods is
     the number of the map's periods spanned by the layout.

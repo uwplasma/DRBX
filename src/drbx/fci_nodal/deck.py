@@ -6,7 +6,7 @@ import json
 from ._metric_contract import DEFAULT_BASE_FIT, DEFAULT_SPLINE_FIT
 from .options import (
     DEFAULT_AMPERE_PRECONDITIONER, DEFAULT_POLYGON_TRACE_SUBSTEPS, FIELD_PROFILE_NAMES, WALL_LAW_NAMES,
-    validate_face_record_chunk, validate_mms_device,
+    validate_dt_scale, validate_face_record_chunk, validate_mms_device,
 )
 from dataclasses import asdict, dataclass
 from math import isfinite
@@ -23,6 +23,7 @@ class NodalConfig:
     threads: int = 2
     memory_budget_bytes: int | None = None
     build_devices: int = 1
+    eta_planes: int | None = None
 
     def __post_init__(self):
         if self.initial_state is not None:
@@ -77,11 +78,13 @@ class MmsConfig:
     device: str = "auto"
     ampere_rtol: float = 2e-13
     ampere_preconditioner: str = DEFAULT_AMPERE_PRECONDITIONER
+    dt_scale: float = 1.0
 
     def __post_init__(self):
         from .mms.restart import segment_controls
 
         segment_controls(vars(self))
+        validate_dt_scale(self.dt_scale)
         validate_face_record_chunk(self.face_record_chunk)
         if self.device != "auto":
             validate_mms_device(self.device, self.launch_mode)
@@ -145,12 +148,13 @@ def resolve_case_options(config):
                            base_fit=geometry.base_fit, spline_fit=geometry.spline_fit)
     layout = dict(resolution=run.resolution, symmetry=run.symmetry, field_periods=run.field_periods)
     polygon = PolygonBuildOptions(**layout, rings=geometry.rings, field_filter=spec,
+                                  eta_planes=run.eta_planes,
                                   trace_substeps=geometry.polygon_trace_substeps,
                                   trace_batch_size=geometry.polygon_trace_batch_size)
     partitioned = GeometryOptions.for_polygon(polygon)
-    q = ParallelBuildOptions(**layout, eta_planes=run.resolution, filter_spec=spec,
+    q = ParallelBuildOptions(**layout, eta_planes=polygon.planes, filter_spec=spec,
                              owners=run.owners)
-    p = PerpendicularBuildOptions(**layout, n_eta=run.resolution,
+    p = PerpendicularBuildOptions(**layout, n_eta=polygon.planes,
                      makegrid_currents=metric.makegrid_currents, bfield_toroidal=metric.bfield_toroidal,
                      eta_filter=spec, table_grid=field.table_grid,
                      map_periods=run.field_periods, covered_periods=run.field_periods)
@@ -214,7 +218,7 @@ def run(config, say):
     run_options = dict(runtime=options.runtime, field_profile=mms.field_profile, wall_law=mms.wall_law,
                        max_steps=mms.max_steps, stop_after_first=mms.stop_after_first,
                        capture_static_rhs=mms.capture_static_rhs, ampere_rtol=mms.ampere_rtol,
-                       ampere_preconditioner=mms.ampere_preconditioner)
+                       ampere_preconditioner=mms.ampere_preconditioner, dt_scale=mms.dt_scale)
     run_options.update(launch_mode=mms.launch_mode,
                        rank_rss_limit_bytes=mms.rank_rss_limit_bytes,
                        run_timeout_seconds=mms.run_timeout_seconds)

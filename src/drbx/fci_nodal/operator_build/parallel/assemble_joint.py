@@ -18,7 +18,7 @@ class PeriodicPolygonFaces(RowBlocks):
         self.shape = (self.source_rows * context.copies, 11)
         self.period_angle = context.period_angle
         self.nodes = context.gu.P
-        self.planes = context.N
+        self.planes = context.NP * context.copies
         self.source_planes = context.NP
 
     def pieces(self, ids):
@@ -44,6 +44,7 @@ class WallPiece:
 
 def bind(context):
     n, nplanes, copies = context.N, context.NP, context.copies
+    planes = nplanes * copies
     nodes = context.gu.P
     arrays = context.out / 'arrays'
     base = context.root / 'base_polygon' / 'arrays'
@@ -58,7 +59,7 @@ def bind(context):
         units = [context.load(arrays / f'geometry_N{n}_{k}') for k in range(nplanes)]
         source_faces = []
         wall_offsets = np.r_[0, np.cumsum([len(unit['wall']) for unit in units])]
-        by_owner = [[] for _ in range(n)]
+        by_owner = [[] for _ in range(planes)]
         totals = {name: np.zeros((nplanes*nodes,2)) for name in ('face','midpoint','seeded')}
         total_flux = 0.
         for k, unit in enumerate(units):
@@ -89,7 +90,7 @@ def bind(context):
                 src_rows = jax.device_put(wall[local],device)
                 src_ids = local + wall_offsets[k]
                 for period in range(copies):
-                    dest = (plane + period*nplanes) % n
+                    dest = (plane + period*nplanes) % planes
                     target = devices[dest % len(devices)]
                     rows = jax.device_put(src_rows,target)
                     owner = rows[:,0].astype(jnp.int64) % nodes + dest*nodes

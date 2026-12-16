@@ -9,6 +9,16 @@ from drbx.fci_nodal.geometry_build.options import GeometryOptions
 from tests.fci_nodal.support.backend import enable_x64
 
 
+def test_toroidal_refinement_preserves_transverse_dual_cells():
+    from drbx.fci_nodal.geometry_build.dual_cells import build
+
+    coarse, *base = build(16, eta_planes=16)
+    fine, *refined = build(16, eta_planes=32)
+    assert fine.n_eta == 32 and fine.deta == coarse.deta / 2
+    for before, after in zip(base, refined, strict=True):
+        np.testing.assert_array_equal(before, after)
+
+
 @pytest.mark.parametrize("symmetry,nfp", [("nfp", 2), ("none", 2)])
 def test_canonical_geometry_reads_preserve_caller_order(symmetry, nfp):
     options = GeometryOptions(planes=4, resolution=4, symmetry=symmetry, field_periods=nfp, field_filter=EtaFilterSpec(nfp=nfp))

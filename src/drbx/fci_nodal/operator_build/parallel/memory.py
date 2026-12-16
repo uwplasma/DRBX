@@ -70,9 +70,9 @@ def _routes(geometry, layout, rows=32000, *, with_pairs=False):
     return (*result, pairs)
 
 
-def _routing_keys(geometry, ids, resolution):
+def _routing_keys(geometry, ids, eta_planes):
     values = take_columns(geometry, "faces", ids, (0,1,4))
-    interface = jnp.rint(values[:,2]*resolution/(2*jnp.pi)).astype(jnp.int64)%resolution
+    interface = jnp.rint(values[:,2]*eta_planes/(2*jnp.pi)).astype(jnp.int64)%eta_planes
     keys = np.asarray(jnp.column_stack((values[:,:2].astype(jnp.int64),interface)))[:len(ids)]
     provenance = np.asarray(geometry.take("face_splice_provenance",ids))
     return np.column_stack((keys,provenance))
@@ -93,7 +93,7 @@ def _pair_batches(geometry, layout, ids, budget, retained):
     for first in range(0, len(ids), tile):
         sl = slice(first, first + tile)
         idx = ids[sl]
-        keys[sl] = _routing_keys(geometry, idx, layout.N)
+        keys[sl] = _routing_keys(geometry, idx, layout.eta_planes)
     order = np.lexsort((ids, *keys.T[::-1]))
     ordered = keys[order]
     boundaries = np.r_[0, np.flatnonzero(np.any(ordered[1:] != ordered[:-1], axis=1)) + 1, len(ids)]
@@ -114,7 +114,7 @@ def _pair_batches(geometry, layout, ids, budget, retained):
 def _select_plane(view, layout, face_ids, plane, budget, held, retain_columns, route=None):
     plane_ids, plane_mu = [], []
     batches = ((face_ids, route),) if route is not None else (
-        (ids, _routing_keys(view, ids, layout.N))
+        (ids, _routing_keys(view, ids, layout.eta_planes))
         for ids in _pair_batches(view, layout, face_ids, budget, held))
     mesh = current_mesh()
     device = mesh.devices.flat[plane % mesh.size] if mesh is not None else jax.local_devices()[0]
@@ -170,7 +170,7 @@ class _InterfaceSelections:
 
     def _prepare(self, plane, view, ids, held, project):
         self.budget.require(len(ids) * (768 + 64), "Shared face interface", retained=held)
-        route = _routing_keys(view, ids, self.layout.N)
+        route = _routing_keys(view, ids, self.layout.eta_planes)
         with view.reserve(route.nbytes):
             payload = _select_plane(view, self.layout, ids, plane, self.budget,
                                     held + route.nbytes, True, route=route)

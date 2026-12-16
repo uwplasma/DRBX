@@ -155,7 +155,8 @@ def test_newest_valid_incompatible_checkpoint_takes_precedence(tmp_path, snapsho
         Checkpoint(tmp_path, dict(threads=2)).load()
 
 
-def test_segmented_run_restores_last_accepted_potentials(tmp_path, monkeypatch):
+@pytest.mark.parametrize("scale", [1., .5])
+def test_segmented_run_restores_last_accepted_potentials(tmp_path, monkeypatch, scale):
     """The retry must see the old guess. Its successful result seeds the next stage."""
     from types import SimpleNamespace
     import jax.numpy as jnp
@@ -187,14 +188,14 @@ def test_segmented_run_restores_last_accepted_potentials(tmp_path, monkeypatch):
     resolution = SimpleNamespace(slabs=SimpleNamespace(edges=(0, 16)))
     monkeypatch.setattr(owner_load, "load_case_resolution", lambda *a, **kw: resolution)
     monkeypatch.setattr(owner_operator, "owner_actions", actions)
-    monkeypatch.setattr(owner_operator, "owner_timestep", lambda r: ({}, 1.e-5))
+    monkeypatch.setattr(owner_operator, "owner_timestep", lambda r: ({"minimum": 1.e-5/.9}, 1.e-5))
     monkeypatch.setattr(prepare, "prepare_case_rows", lambda *a, **kw: (None, None))
     monkeypatch.setattr(evolved, "owner_stage", lambda *a, **kw: lambda t: SimpleNamespace(exact=exact))
     monkeypatch.setattr(error_report, "owner_masks", lambda *a: {})
     monkeypatch.setattr(error_report, "owner_weights", lambda *a: {})
     monkeypatch.setattr(error_report, "merge_reports", lambda *a, **kw: {})
     monkeypatch.setattr(stages, "_write_rows", lambda *a, **kw: None)
-    options = dict(runtime=RuntimeOptions(), max_steps=2, wall_law="conducting_wall",
+    options = dict(runtime=RuntimeOptions(), max_steps=2, dt_scale=scale, wall_law="conducting_wall",
                    field_profile="wall_flat_temperature",
                    checkpoint=dict(controls=dict(segment_steps=1), options={}))
     inputs = dict(case=tmp_path / "case.nc", mms_reference=None)
@@ -203,5 +204,9 @@ def test_segmented_run_restores_last_accepted_potentials(tmp_path, monkeypatch):
     stages.run(options, tmp_path, inputs)
     assert seen == [(i, -i) for i in range(6)]
     assert retries == [(2, -2)]
-    history = json.loads((tmp_path/"result.json").read_text())["solves"]["stages"]
+    result = json.loads((tmp_path/"result.json").read_text())
+    assert result["dt"] == scale * 1.e-5
+    assert result["time"] == 2 * result["dt"]
+    assert result["positivity_bound"]["minimum"] == 1.e-5/.9
+    history = result["solves"]["stages"]
     assert [[s["ampere"]["iterations"] for s in step] for step in history] == [[1, 2, 3], [4, 5, 6]]

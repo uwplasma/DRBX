@@ -275,12 +275,13 @@ def test_quadrature_budget_keeps_interleaved_pairs_together():
 
     pairs = np.tile(np.arange(10), 5)
     faces = np.zeros((len(pairs), 11))
-    faces[:, 0] = pairs
+    # Adjacent toroidal interfaces can round to the same transverse index.
+    faces[:, 4] = pairs * (2 * np.pi / 32)
     geometry = {"faces": faces, "face_splice_provenance": np.zeros(len(pairs), np.uint8)}
     reader = SimpleNamespace(take=lambda name, ids: geometry[name][ids])
     budget = SimpleNamespace(limit=8192, remaining=lambda stage:8192,
                              require=lambda size, stage, retained: None)
-    batches = list(_pair_batches(reader, SimpleNamespace(N=16), np.arange(len(faces)), budget, 0))
+    batches = list(_pair_batches(reader, SimpleNamespace(N=16, eta_planes=32), np.arange(len(faces)), budget, 0))
     assert len(batches) > 1
     np.testing.assert_array_equal(np.sort(np.concatenate(batches)), np.arange(len(faces)))
     for pair in np.unique(pairs):

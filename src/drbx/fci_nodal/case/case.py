@@ -49,7 +49,7 @@ class CaseOptions:
         for option in (self.polygon, self.parallel, self.perpendicular):
             if (option.resolution, option.symmetry, option.field_periods) != layout:
                 raise ValueError("Stage resolution, symmetry and physical periods must agree")
-        if (self.parallel.eta_planes, self.perpendicular.n_eta) != (e, e):
+        if (self.polygon.planes, self.parallel.eta_planes, self.perpendicular.n_eta) != (e, e, e):
             raise ValueError("Stage plane counts must agree")
         parts = self.owner_parts
         if type(parts) is not int or parts < 1:
@@ -175,7 +175,7 @@ def run_mms(case_dir, mms_options, *, stage_threads=2, build_options=None, refer
     from ._rank_launch import scheduler_options
     from .storage import CaseReader
     from ..mms.restart import segment_controls
-    from ..options import validate_face_record_chunk, validate_mms_device
+    from ..options import validate_dt_scale, validate_face_record_chunk, validate_mms_device
 
     directory = Path(case_dir).resolve()
     options = dict(mms_options)
@@ -186,6 +186,8 @@ def run_mms(case_dir, mms_options, *, stage_threads=2, build_options=None, refer
         raise ValueError("Invalid MMS launch mode")
     validate_mms_device(device, launch)
     validate_face_record_chunk(options.get("face_record_chunk"))
+    validate_dt_scale(options.setdefault("dt_scale", 1.0))
+    options["dt_scale"] = float(options["dt_scale"])
     if type(stage_threads) is not int or stage_threads < 1:
         raise ValueError("stage_threads must be a positive integer")
     scheduler_options(options, owners=True)

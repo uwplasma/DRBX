@@ -87,10 +87,14 @@ as in the magnetic-presheath conditions of Loizu et al., Phys. Plasmas 19,
 \(n = T_e = T_i = 1\), with its wall matrix built at \(\tau = 1\)
 (`case/_wall_data.py`); it is not a sheath model.
 
-**Time step.** SSPRK3 (Shu–Osher) with
-\(\Delta t = 0.9\min_{f\in\{n,T_e,T_i\}}\min_i H_{p,i}/(\chi_f d_{f,i})\), the
-forward-Euler bound of the AFC low-order parallel diffusion, \(d_{f,i}\) the field-specific
-diagonal (`drb/afc.py`, `owner_timestep`). There is no advective, E×B,
+**Time step.** SSPRK3 (Shu–Osher) uses 0.9 times the smaller of the scalar
+positivity bound and the parallel velocity diffusion bound, multiplied by
+`mms.dt_scale` (default 1). The scalar bound is
+\(\min_{f\in\{n,T_e,T_i\}}\min_i H_{p,i}/(\chi_f d_{f,i})\), with the
+field-specific low-order diffusion diagonal \(d_{f,i}\). The velocity bound is
+\(\min_{f\in\{V_i,V_e\}} 2/(\chi_f\max_i\sum_j |K_{D,ij}|/m_i)\), with Dirichlet
+stiffness \(K_D\) and mass \(m_i\) (`drb/owner_operator.py`, `owner_timestep`).
+The last step to each target is shortened as needed. There is no advective, E×B,
 curvature, electron-wave or Alfvén limit. The MMS targets are \(t = 6.906\times10^{-4}\) and \(t = 5\times10^{-3}\).
 
 ## Device inputs and symmetry
@@ -112,10 +116,10 @@ Use a TOML deck with `[model] backend = "fci_nodal"`. The
 
 | Deck table | Settings |
 | --- | --- |
-| `[fci_nodal]` | `case_dir` holds build and run products. `resolution` sets the nodal resolution and number of eta planes. `symmetry` and `field_periods` set the geometry layout. `owners` sets the number of owner slabs and defaults to one. `threads` is a positive integer and defaults to two. |
+| `[fci_nodal]` | `case_dir` holds build and run products. `resolution` sets the perpendicular resolution. The full-turn plane count `eta_planes` defaults to `resolution`. `symmetry` and `field_periods` set the geometry layout. `owners` sets the number of owner slabs and defaults to one. `threads` is a positive integer and defaults to two. |
 | `[geometry]` | Device paths and currents, polygon `rings` and `polygon_trace_substeps`, dense metric `resolution`, fixed map and fit settings. |
 | `[field_filter]` | `max_harmonic_per_period`, `samples_per_period` and `table_grid` set the shared field table. |
-| `[mms]` | `wall_law` selects `conducting_wall` or `floating_wall`. `field_profile` selects `wall_flat_temperature` or `prescribed_wall_heat_flux`. `max_steps` caps the advance. `capture_static_rhs` records the initial RHS. The owner launch and device settings select how the advance runs. |
+| `[mms]` | `wall_law` selects `conducting_wall` or `floating_wall`. `field_profile` selects `wall_flat_temperature` or `prescribed_wall_heat_flux`. `max_steps` caps the advance. `dt_scale = 0.5` halves the nominal timestep. `capture_static_rhs` records the RHS on the exact solution at the first milestone. The owner launch and device settings select how the advance runs. |
 
 Set the MAKEGRID and vessel paths in `examples/inputs/fci_nodal_mms.toml`.
 The example uses the shipped vessel and an external MAKEGRID archive.
@@ -181,8 +185,7 @@ The paired parallel gradient and divergence use the perpendicular mass and the
 same weak gradient and wall trace. Wall fluxes use a 4 × 4 surface rule per
 angular cell. Electron heat diffusion includes the traced cut-segment energy
 and its prescribed surface load. Algebraic flux correction uses the stiffness
-of each scalar, and the step size is 0.9 times the smallest scalar positivity
-bound. The v4 case stores the wall geometry needed for MMS. Rebuild older
+of each scalar. The v4 case stores the wall geometry needed for MMS. Rebuild older
 `case.nc` files with `drbx build`. Matching v3 tracing checkpoints can be
 reused. For earlier trace formats, start in a new case directory.
 Each owner also stores its rows of the nodal transposes `CT` and `BT`.

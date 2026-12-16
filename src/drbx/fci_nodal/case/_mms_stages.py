@@ -211,7 +211,7 @@ def run(options, out, inputs, *, rank=None):
 
     log("MMS compile timestep bound and prepare initial stage", flush=True)
     bound,dt = owner_timestep(resolution)
-    dt = float(_local(dt))
+    dt = float(_local(dt)) * options.get("dt_scale", 1.0)
     bound = {name:np.asarray(_local(value)).tolist() for name,value in bound.items()}
     targets = TARGET_TIMES[:1] if first else TARGET_TIMES
     masks = owner_masks(resolution, launches)
@@ -258,6 +258,8 @@ def run(options, out, inputs, *, rank=None):
     while t<targets[-1]-2e-15 and (max_steps is None or steps<max_steps):
         target = next(x for x in targets if x>t+2e-15)
         h = min(dt,target-t)
+        if t + h <= t:
+            raise ValueError("dt_scale is too small to advance the MMS clock")
         log(f"MMS step {steps + 1}: t={t:.6g}, dt={h:.6g}", flush=True)
         rhs_stage = 0
         begin = perf_counter()

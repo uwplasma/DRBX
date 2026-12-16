@@ -105,11 +105,11 @@ def _context(state, ev, options, rays, log):
     shared = _polygon_kernels.bind(options, rays.trace_sides)
     N = options.resolution
     TAU = _geometry.TAU
-    HOP = TAU/N
+    HOP = TAU/options.planes
 
     @lru_cache(maxsize=1)
     def build():
-        return build_cells(N)
+        return build_cells(N, eta_planes=options.planes)
 
     @lru_cache(maxsize=2)
     def tiles(sub):
