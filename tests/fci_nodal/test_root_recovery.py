@@ -4,6 +4,7 @@ import pytest
 from jax.sharding import Mesh, NamedSharding, PartitionSpec as P
 
 from drbx.fci_nodal.case._mms_stages import _with_root_recovery
+from drbx.fci_nodal.operators.parallel import checked_characteristics
 from drbx.fci_nodal.operators.parallel.owner_runtime import coupled_records
 
 
@@ -31,6 +32,8 @@ def test_branchless_face_scan_lowers_a_smaller_program(records):
     optimistic = coupled_records(mesh, (1., 1836.), 2, robust=False).lower(*args).as_text()
     assert full == explicit
     assert "stablehlo.case" in full and "stablehlo.case" not in optimistic
+    # Recovery adds bisection loops inside the face scan.
+    assert full.count("stablehlo.while") > optimistic.count("stablehlo.while")
     assert len(optimistic) < len(full)
 
 
@@ -57,6 +60,11 @@ def test_optimistic_scan_flag_and_host_retry(records, needs_recovery):
     value, aux = _with_root_recovery(try_analytic, recover)(*args)
     assert int(aux["records"][0]) == 0
     assert len(calls) == int(needs_recovery)
+    faces, jumps = map(np.asarray, args[:2])
+    flux, valid, _ = checked_characteristics.action(faces, jumps, np, 1., 1836.)
+    assert valid.all()
+    expected_flux = np.column_stack((flux, np.abs(faces[:, 3]) * jumps[:, 5]))
+    np.testing.assert_allclose(value, expected_flux, rtol=1e-10, atol=1e-10)
     if needs_recovery:
         expected, expected_status = calls[0]
         assert "needs_root_recovery" not in aux
