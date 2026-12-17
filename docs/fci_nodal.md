@@ -375,14 +375,24 @@ the particle content (the Hp-weighted sum of n) after each step and the
 iterations of each polarization and Ampère solve. Runs use the local launch,
 on CPU with any owner count or on one GPU with one owner.
 
-With `history_every = k`, the run saves each owner's node ids and state, with
-the time and step, to `history/step-<step>/` in the run directory every k steps.
-Each entry is written under a hidden name and renamed when complete, so a
-listed entry is whole. Set `restart` to such a folder to continue from it;
-`steps` and `end_time` remain totals. The step uses no time-dependent data
-and the saved state is the float64 state itself, so a restarted run should end
-with the same bits as an uninterrupted one. The coefficients and wall law
-of the restarted run are taken from its own deck.
+With `history_every = k`, the run saves each owner's node ids and state, the
+time, step and wall law to `history/step-<step>/` every k steps. Each entry is
+written under a hidden name and renamed when complete. Set `restart` to
+one of these folders. The requested `steps` or `end_time` is an absolute
+target. A target before the checkpoint raises an error. For a time target
+the driver applies the new deck's step bound to the remaining interval
+and shortens the last step if necessary.
+
+The new deck supplies the coefficients and wall law. Switching to a
+conducting wall applies its strong temperature condition before the first
+stage. Older checkpoints without a wall law also get this projection for
+a conducting restart. With the same deck, layout and fixed step sequence,
+new checkpoints retain the float64 state without an extra projection.
+
+In `result.json`, `start_step` and `start_time` identify the initial state,
+and `steps` and `time` identify the final state. The `step_seconds` and
+`solves` arrays cover only this segment. The `particles` array also includes
+the initial sample.
 
 The physical model lacks sheath heat transmission (the floating wall
 removes no gamma n T c_s heat flux), Spitzer-Härm conduction (chi is

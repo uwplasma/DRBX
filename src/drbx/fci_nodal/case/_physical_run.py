@@ -1,6 +1,6 @@
 """Physical initial-value run: a seeded blob on a uniform background through the owner step."""
 
-from math import ceil
+from math import isfinite
 from pathlib import Path
 import shutil
 from time import perf_counter
@@ -74,18 +74,18 @@ def setup(options, inputs):
     return resolution, force, raw, project, stage, project(u, stage)
 
 
-def save_step(folder, resolution, u, *, step, time):
+def save_step(folder, resolution, u, *, step, time, wall_law=None):
     """Publish one history entry: per-owner node ids and state, then step.json, then an atomic rename."""
     pending = folder.with_name("." + folder.name)
     for stale in (pending, folder):
         shutil.rmtree(stale, ignore_errors=True)
     pending.mkdir(parents=True)
     _write_rows(pending, resolution, dict(U=u), name="state")
-    write_json(pending/"step.json", dict(step=step, time=time))
+    write_json(pending/"step.json", dict(step=step, time=time, wall_law=wall_law))
     pending.replace(folder)
 
 
-def load_step(folder, resolution, neutral):
+def load_step(folder, resolution, neutral, *, wall_law=None, project=None):
     """Return the saved state on the owner layout with its time and step."""
     import numpy as np
 
@@ -95,7 +95,11 @@ def load_step(folder, resolution, neutral):
             raise ValueError(f"{folder} was saved with a different owner layout")
         rows[owner] = np.load(folder/f"owner{owner:04d}"/"nodal_state.npy")
     saved = read_json(folder/"step.json")
-    return nodes.put(rows, resolution.q.mesh, np.asarray(neutral)), saved["time"], saved["step"]
+    u = nodes.put(rows, resolution.q.mesh, np.asarray(neutral))
+    # Only conducting walls add a strong electron-temperature condition.
+    if wall_law == CONDUCTING_WALL and saved.get("wall_law") != wall_law:
+        u = project(u)
+    return u, saved["time"], saved["step"]
 
 
 def run(options, out, inputs):
@@ -111,8 +115,8 @@ def run(options, out, inputs):
     bound, dt = owner_timestep(resolution)
     dt = float(_local(dt))
     steps, end = physical["steps"], physical.get("end_time")
-    if end is not None:
-        steps = ceil(end/dt - 1e-12)
+    if end is not None and not isfinite(end):
+        raise ValueError("end_time must be finite")
 
     def rhs(u, m):
         result, aux = jax.block_until_ready(force(u, m))
@@ -128,21 +132,32 @@ def run(options, out, inputs):
     content = jax.jit(lambda u: jnp.sum(jnp.where(resolution.node_active, H*u[:, 0], 0.)))
     t, start, every = 0., 0, physical.get("history_every")
     if physical.get("restart") is not None:
-        u, t, start = load_step(Path(physical["restart"]), resolution, [*physical["background"], 0., 0., 0.])
+        u, t, start = load_step(Path(physical["restart"]), resolution, [*physical["background"], 0., 0., 0.],
+                                wall_law=physical["wall_law"], project=lambda x: project(x, stage))
+    if (end is None and steps < start) or (end is not None and end < t):
+        raise ValueError("Requested endpoint is before the saved step or time")
+    start_time, step = t, start
     seconds, particles, solves = [], [float(_local(content(u)))], []
-    for step in range(start, steps):
-        h = end - t if end is not None and step == steps - 1 else dt
+    while (step < steps if end is None else t < end):
+        h = dt if end is None else min(dt, end - t)
+        if not isfinite(h) or t + h <= t:
+            raise ArithmeticError("Physical timestep cannot advance time")
         begin = perf_counter()
         u, info, _ = owner_step(rhs, u, t, h, prepare=lambda _: stage, project=project, observe=observe, m0=stage)
         seconds.append(perf_counter() - begin)
+        step += 1
         t += h
+        if end is not None and end - t <= 1e-12 * h:
+            t = end
         particles.append(float(_local(content(u))))
         solves.append(info)
-        if every and (step + 1) % every == 0:
-            save_step(out/"history"/f"step-{step + 1:08d}", resolution, u, step=step + 1, time=t)
+        if every and step % every == 0:
+            save_step(out/"history"/f"step-{step:08d}", resolution, u, step=step, time=t,
+                      wall_law=physical["wall_law"])
     (out/"owners").mkdir(exist_ok=True)
     _write_rows(out/"owners", resolution, dict(U=u), name="state")
     summary = out/"result.json"
-    write_json(summary, dict(time=t, steps=steps, dt=dt, step_seconds=seconds, particles=particles, solves=solves,
+    write_json(summary, dict(time=t, steps=step, dt=dt, start_step=start, start_time=start_time,
+                             step_seconds=seconds, particles=particles, solves=solves,
                              positivity_bound={k: np.asarray(_local(v)).tolist() for k, v in bound.items()}))
     return {"owner_state": out/"owners", "summary": summary}, 0

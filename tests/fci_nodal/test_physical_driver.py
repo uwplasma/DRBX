@@ -81,6 +81,13 @@ def test_saved_step_restores_the_owner_state_bit_for_bit(tmp_path):
     restored, time, step = load_step(folder, resolution, neutral)
     assert (time, step) == (.1 + .2, 7)
     np.testing.assert_array_equal(np.asarray(restored), np.asarray(state))
+    from drbx.fci_nodal.options import CONDUCTING_WALL
+
+    projected, _, _ = load_step(folder, resolution, neutral, wall_law=CONDUCTING_WALL, project=lambda x: x + 1.)
+    np.testing.assert_array_equal(projected, state + 1.)
+    save_step(folder, resolution, state, step=7, time=.3, wall_law=CONDUCTING_WALL)
+    restored, _, _ = load_step(folder, resolution, neutral, wall_law=CONDUCTING_WALL, project=lambda x: x + 1.)
+    np.testing.assert_array_equal(restored, state)
 
 
 @pytest.mark.parametrize("extra, error", [
@@ -90,3 +97,45 @@ def test_saved_step_restores_the_owner_state_bit_for_bit(tmp_path):
 def test_deck_rejects_invalid_history_settings(tmp_path, extra, error):
     with pytest.raises(ValueError, match=error):
         load_deck(write_deck(tmp_path, tables=PHYSICAL + extra))
+
+
+@pytest.mark.parametrize("dt, expected", [
+    (1., [.5]),
+    (.2, [.2, .2, .1]),
+    (.125, [.125] * 4),
+])
+def test_restart_uses_remaining_time_and_current_step_bound(tmp_path, monkeypatch, dt, expected):
+    from types import SimpleNamespace
+
+    from drbx.fci_nodal.case import _physical_run as driver
+    from drbx.fci_nodal.drb import owner_operator
+
+    state = np.ones((1, 6))
+    resolution = SimpleNamespace(plan=SimpleNamespace(wall_ops=SimpleNamespace(H=np.ones(1))),
+                                 node_active=np.ones(1, dtype=bool))
+    intervals = []
+
+    def step(rhs, u, t, h, **kwargs):
+        intervals.append(h)
+        return u, (), None
+
+    monkeypatch.setattr(driver, "setup", lambda *_: (resolution, None, None, None, None, state))
+    monkeypatch.setattr(driver, "load_step", lambda *args, **kwargs: (state, .5, 3))
+    monkeypatch.setattr(driver, "_write_rows", lambda *args, **kwargs: None)
+    monkeypatch.setattr(owner_operator, "owner_timestep", lambda _: ({}, dt))
+    monkeypatch.setattr(owner_operator, "owner_step", step)
+    physical = dict(steps=None, end_time=1., wall_law="floating_wall", background=[1.] * 3, restart=tmp_path)
+    driver.run(dict(physical=physical), tmp_path, {})
+    result = driver.read_json(tmp_path / "result.json")
+    np.testing.assert_allclose(intervals, expected)
+    assert result["time"] == 1. and result["steps"] == 3 + len(expected)
+    assert result["start_step"] == 3 and result["start_time"] == .5
+    assert len(result["particles"]) == len(expected) + 1
+    for steps, end in [(3, None), (None, .5)]:
+        driver.run(dict(physical=dict(physical, steps=steps, end_time=end)), tmp_path, {})
+        assert driver.read_json(tmp_path / "result.json")["step_seconds"] == []
+    with pytest.raises(ValueError, match="finite"):
+        driver.run(dict(physical=dict(physical, end_time=np.inf)), tmp_path, {})
+    for steps, end in [(2, None), (None, .25)]:
+        with pytest.raises(ValueError, match="before"):
+            driver.run(dict(physical=dict(physical, steps=steps, end_time=end)), tmp_path, {})
