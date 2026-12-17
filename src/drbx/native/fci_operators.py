@@ -1948,7 +1948,7 @@ def _set_weighted_mean(field: jnp.ndarray, geometry: FciGeometry3D, target_mean:
 
 
 _PROBE_COLUMNS = 256  # identity columns per probe call in build_plane_block_preconditioner
-_INVERSE_CHUNK_BYTES = 1.0e9  # plane blocks inverted per device call
+_INVERSE_CHUNK_BYTES = 1.0e9  # plane blocks factored per device call
 
 
 def _free_bytes(device) -> int | None:
@@ -2000,9 +2000,9 @@ def _worst_plane_residual(blocks: jnp.ndarray, solve) -> float:
 def _plane_block_fits(shape: tuple[int, int, int], inverse: bool, device) -> tuple[bool, str]:
     """Whether the plane-block build and its stored blocks fit in half of the free memory.
 
-    Host: the probed blocks, one probe response and one inverted chunk. Target
+    Host: the probed blocks, one probe response and one factored chunk. Target
     device: the stored blocks plus the build workspace (three chunks for the
-    chunked inverse, a second copy of all blocks for LU) and one probe
+    input, result and estimated factorization scratch) and one probe
     response. Free memory comes from ``solvax.available_memory``: the host
     budget splits shared limits among local tasks before applying per-task
     limits when SOLVAX supports it; an accelerator's is its allocator limit
@@ -2016,8 +2016,9 @@ def _plane_block_fits(shape: tuple[int, int, int], inverse: bool, device) -> tup
     blocks = 8.0 * nz * (nx * ny) ** 2
     chunk = min(blocks, max(1, int(_INVERSE_CHUNK_BYTES // (8.0 * (nx * ny) ** 2))) * 8.0 * (nx * ny) ** 2)
     response = 8.0 * _PROBE_COLUMNS * nx * ny * nz
-    host = blocks + response + (chunk if inverse else 0.0)
-    on_device = blocks + response + (3.0 * chunk if inverse else blocks)
+    pivots = 0 if inverse else 4 * nz * nx * ny
+    host = blocks + pivots + response + chunk
+    on_device = blocks + pivots + response + 3.0 * chunk
     host_free = _free_bytes(None)
     if device.platform == "cpu":
         host, device_free, on_device = host + on_device, None, 0.0
@@ -2025,8 +2026,8 @@ def _plane_block_fits(shape: tuple[int, int, int], inverse: bool, device) -> tup
         device_free = _free_bytes(device)
     fits, reasons = True, []
     if host_free is None or (device.platform != "cpu" and device_free is None):
-        fits &= blocks <= 2.0e9  # a figure is unknown: the fixed limit on the blocks applies as well
-        reasons.append(f"{blocks / 1e9:.1f} GB of blocks against 2.0 GB (free memory unknown)")
+        fits &= blocks + pivots <= 2.0e9  # a figure is unknown: the fixed limit on the blocks applies as well
+        reasons.append(f"{(blocks + pivots) / 1e9:.1f} GB of blocks against 2.0 GB (free memory unknown)")
     if host_free is not None:
         fits &= host <= 0.5 * host_free
         reasons.append(f"{host / 1e9:.1f} GB of {host_free / 1e9:.1f} GB free host memory")
@@ -2050,6 +2051,8 @@ def build_plane_block_preconditioner(
     max_factor_bytes: float | None = None,
     inverse: bool = True,
     place=None,
+    mesh=None,
+    global_blocks=False,
 ):
     """Exact solves of the toroidal-plane blocks of a linear operator, as a flat preconditioner.
 
@@ -2059,6 +2062,7 @@ def build_plane_block_preconditioner(
     Saad, Iterative Methods for Sparse Linear Systems, 2nd ed., 2003). On the
     rotating-ellipse turbulence grids from 12x16x8 to 64^3 GMRES took 3-6
     iterations per solve; the count depends on the problem. The blocks are
+    built on the supplied mesh with SOLVAX when given. Otherwise the blocks are
     probed once, colouring planes with a stride that divides ``nz``. The
     operator reaches planes k +- 2 (the centred z-derivative of face-averaged
     values on z-faces), so the stride is at least 3 when ``nz >= 3`` and
@@ -2067,8 +2071,8 @@ def build_plane_block_preconditioner(
     converge differently from the primal one. By default the block inverses are stored and applied as
     one batched matrix-vector product; ``inverse=False`` stores LU factors and
     applies two triangular solves per plane. Either takes 8 nz (nx ny)^2 bytes
-    (24x32x16: 75 MB, 32^3: 268 MB, 64^3: 8.6 GB). With ``max_factor_bytes``
-    this returns ``None`` above that size; without it, when the build needs
+    (24x32x16: 75 MB, 32^3: 268 MB, 64^3: 8.6 GB), plus 4 nz nx ny bytes for LU pivots.
+    An explicit ``max_factor_bytes`` caps this storage. Otherwise the build is skipped if it needs
     more than half of the free host or device memory (see
     ``_plane_block_fits``). Each block solve is checked on a random
     right-hand side; if one misses by more than 1e-3 (a singular block, or a
@@ -2081,15 +2085,54 @@ def build_plane_block_preconditioner(
 
     nx, ny, nz = (int(v) for v in shape)
     plane = nx * ny
-    size = 8.0 * nz * plane * plane
+    size = 8.0 * nz * plane * plane + (0 if inverse else 4 * nz * plane)
     if max_factor_bytes is not None:
         fits = size <= max_factor_bytes
         where = f"{size / 1e9:.1f} GB of blocks above max_factor_bytes = {max_factor_bytes / 1e9:.1f} GB"
-    else:
+    elif mesh is None:
         fits, where = _plane_block_fits((nx, ny, nz), inverse, _target_device())
-    if not fits:
-        _warn_skipped(where)
+    else:
+        from solvax import block_jacobi_bytes
+
+        storage = block_jacobi_bytes(shape, 2, inverse=inverse, devices=mesh.size, columns=32)
+        peak = storage["peak"]
+        local = mesh.local_devices
+        if local[0].platform == "cpu":
+            available = _free_bytes(None)
+            # Host headroom is per task. Only the unknown-memory cap is node-wide.
+            peak *= len(local)
+            if available is None:
+                peak *= _local_tasks()
+        else:
+            budgets = [_free_bytes(device) for device in local]
+            available = None if None in budgets else min(budgets)
+        fits = peak <= (2e9 if available is None else 0.5 * available)
+        where = f"estimated plane-block peak {peak / 1e9:.2f} GB exceeds memory budget"
+
+    def all_accept(valid):
+        # Agree before probing, placing factors or entering a different GMRES path.
+        if not ((global_blocks and jax.process_count() > 1) or (mesh is not None and mesh.is_multi_process)):
+            return valid
+        from jax.experimental.multihost_utils import process_allgather
+
+        return np.all(process_allgather(np.asarray(valid)))
+
+    if not all_accept(fits):
+        _warn_skipped("insufficient plane-block budget on at least one rank" if fits else where)
         return None
+    if mesh is not None:
+        from solvax import block_jacobi_from_operator
+
+        pre = block_jacobi_from_operator(
+            apply_operator, shape, 2, reach=2, mesh=mesh, inverse=inverse, columns=32,
+        )
+        # Independent probes sum in a different order from the block product.
+        dtype = (pre.blocks if inverse else pre.blocks[0]).dtype
+        extraction_tol = max(1e-9, 32 * np.finfo(dtype).eps)
+        if not all_accept(pre.finite and pre.worst_residual <= 1e-3 and pre.extraction_error <= extraction_tol):
+            _warn_skipped(f"residual {pre.worst_residual}, extraction error {pre.extraction_error}")
+            return None
+        return pre
     stride = next(s for s in range(min(3, nz), nz + 1) if nz % s == 0)
     probe = jax.jit(jax.vmap(apply_operator))
     blocks = np.zeros((nz, plane, plane))
@@ -2103,38 +2146,40 @@ def build_plane_block_preconditioner(
             response = np.asarray(probe(jnp.asarray(basis)))
             for k in planes:
                 blocks[k][:, columns] = response[..., k].reshape(columns.size, plane).T
-    if not all(np.isfinite(block).all() for block in blocks):  # one plane's mask at a time
+    if not all_accept(all(np.isfinite(block).all() for block in blocks)):
         _warn_skipped("the operator returned non-finite values")
         return None
     # A block solve that misses by more than this is singular or too ill-conditioned to precondition with.
     worst, limit = 0.0, 1.0e-3
-    if inverse:
-        # Invert in chunks of about 1 GB, in place on the host, so the device holds
-        # the inverses and one chunk's workspace instead of several copies of all blocks.
-        chunk = max(1, int(_INVERSE_CHUNK_BYTES // (8.0 * plane * plane)))
-        for start in range(0, nz, chunk):
-            part = jnp.asarray(blocks[start:start + chunk])
-            inverse_part = jnp.linalg.inv(part)
-            worst = max(worst, _worst_plane_residual(
-                part, lambda b: jnp.einsum("kij,kj->ki", inverse_part, b)))  # noqa: B023
-            blocks[start:start + chunk] = np.asarray(inverse_part)
-            del part, inverse_part
-        # ``place`` puts the stored inverses straight from the host onto their devices (split runs), so no
-        # full-size copy stays on the default device.
-        inverses = (jnp.asarray(blocks) if place is None else place(blocks)) if worst <= limit else None
-        solve_planes = lambda planes_first: jnp.einsum("kij,kj->ki", inverses, planes_first)  # noqa: E731
-    else:
-        factors = jax.vmap(jax.scipy.linalg.lu_factor)(jnp.asarray(blocks))
+    # Overwrite host blocks only after checking the solve against the original chunk.
+    chunk = max(1, int(_INVERSE_CHUNK_BYTES // (8.0 * plane * plane)))
+    if not inverse:
+        pivots = np.empty((nz, plane), dtype=np.int32)
         lu_solve = jax.vmap(jax.scipy.linalg.lu_solve, in_axes=((0, 0), 0))
-        solve_planes = lambda planes_first: lu_solve(factors, planes_first)  # noqa: E731
-        chunk = max(1, int(_INVERSE_CHUNK_BYTES // (8.0 * plane * plane)))
-        for start in range(0, nz, chunk):
-            part = (factors[0][start:start + chunk], factors[1][start:start + chunk])
-            worst = max(worst, _worst_plane_residual(
-                jnp.asarray(blocks[start:start + chunk]), lambda b: lu_solve(part, b)))  # noqa: B023
-    if worst > limit:
-        _warn_skipped(f"a plane block is singular or ill-conditioned (block solve residual {worst:.1e})")
+    for start in range(0, nz, chunk):
+        rows = slice(start, start + chunk)
+        part = jnp.asarray(blocks[rows])
+        if inverse:
+            stored = jnp.linalg.inv(part)
+            residual = _worst_plane_residual(part, partial(jnp.einsum, "kij,kj->ki", stored))
+        else:
+            stored, pivot = jax.scipy.linalg.lu_factor(part)
+            residual = _worst_plane_residual(part, partial(lu_solve, (stored, pivot)))
+            pivots[rows] = np.asarray(pivot)
+        worst = max(worst, residual)
+        blocks[rows] = np.asarray(stored)
+        del part, stored
+    if not all_accept(worst <= limit):
+        _warn_skipped(f"a plane block is singular or ill-conditioned (local block solve residual {worst:.1e})")
         return None
+
+    put = jnp.asarray if place is None else place
+    if inverse:
+        inverses = put(blocks)
+        solve_planes = partial(jnp.einsum, "kij,kj->ki", inverses)
+    else:
+        factors = (put(blocks), put(pivots))
+        solve_planes = partial(lu_solve, factors)
 
     def precondition(flat: jnp.ndarray) -> jnp.ndarray:
         planes_first = jnp.moveaxis(jnp.reshape(flat, shape), 2, 0).reshape(nz, plane)
@@ -2217,6 +2262,7 @@ class PerpLaplacianInverseSolver:
         # Optional right preconditioner on the flattened field (see
         # build_plane_block_preconditioner); set it before the first solve.
         self.plane_preconditioner = None
+        self.plane_major = False
         self.gmres_debug = bool(gmres_debug)
         self.check_residual = bool(check_residual)
         # With require_converged every GMRES call that misses its tolerance returns NaN:
@@ -2283,10 +2329,26 @@ class PerpLaplacianInverseSolver:
 
         shape = rhs.shape
 
+        # Contiguous z slabs must stay contiguous in Arnoldi vectors. In
+        # C order the z indices interleave and XLA can gather every matvec.
+        def pack(field):
+            return jnp.ravel(jnp.moveaxis(field, 2, 0) if self.plane_major else field)
+
+        def unpack(vector):
+            if self.plane_major:
+                return jnp.moveaxis(vector.reshape(shape[2], *shape[:2]), 0, 2)
+            return vector.reshape(shape)
+
         def matvec(flat: jnp.ndarray) -> jnp.ndarray:
-            return jnp.ravel(apply_A(jnp.reshape(flat, shape)))
+            return pack(apply_A(unpack(flat)))
 
         precond = self.plane_preconditioner
+        if self.plane_major and precond is not None:
+            # The existing preconditioner API uses flattened (x, y, z).
+            original = precond
+
+            def precond(vector):
+                return pack(original(unpack(vector).ravel()).reshape(shape))
 
         # ``maxiter`` counts restart cycles (the semantics of the previous
         # backend, whose ``max_steps`` was outer cycles of length ``restart``),
@@ -2327,12 +2389,12 @@ class PerpLaplacianInverseSolver:
         # (same preconditioner) instead of differentiating the while_loop.
         x, steps = solvax_linear_solve(
             matvec,
-            jnp.ravel(rhs),
-            lambda apply, b: krylov(apply, b, jax.lax.stop_gradient(jnp.ravel(guess))),
+            pack(rhs),
+            lambda apply, b: krylov(apply, b, jax.lax.stop_gradient(pack(guess))),
             transpose_solver=lambda apply_t, b: krylov(apply_t, b, jnp.zeros_like(b)),
             has_aux=True,
         )
-        return jnp.reshape(x, shape), steps
+        return unpack(x), steps
 
     def _solve_fast_impl(
         self,
