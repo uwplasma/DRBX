@@ -51,7 +51,8 @@ st.advance_checked = keep_states
 said, runs = [], {}
 for mode in (False, True):
     runs[mode] = st.run_stellarator_turbulence(geometry, steps=3, dt=2.0e-3, seed=1, sheath_sink=True,
-                                               physics=physics, shard_toroidal=mode, say=said.append)
+                                               physics=physics, shard_toroidal=mode, say=said.append,
+                                               distributed_blocks=mode and sys.argv[1] == "distributed")
 half = len(states) // 2
 fields = [f for f in ("density_frames", "omega_frames", "times", "particle_content", "target_flux",
                       "apar_frames", "energies") if getattr(runs[False], f) is not None]
@@ -67,11 +68,16 @@ print(json.dumps({
 """
 
 
-def _two_device_run(preconditioner: str) -> dict:
-    env = dict(os.environ)
-    env["XLA_FLAGS"] = f"{env.get('XLA_FLAGS', '')} --xla_force_host_platform_device_count=2".strip()
+def _two_cpu_env() -> dict[str, str]:
+    # A parent JAX_NUM_CPU_DEVICES takes precedence over the XLA device count.
+    env = dict(os.environ, JAX_PLATFORMS="cpu", JAX_NUM_CPU_DEVICES="2")
     env.pop("DRBX_HOST_DEVICE_COUNT", None)
     env["PYTHONPATH"] = os.pathsep.join([str(ROOT / "src"), env.get("PYTHONPATH", "")])
+    return env
+
+
+def _two_device_run(preconditioner: str) -> dict:
+    env = _two_cpu_env()
     done = subprocess.run([sys.executable, "-c", CASE, preconditioner], capture_output=True, text=True,
                           env=env, timeout=600, check=False)
     assert done.returncode == 0, done.stderr[-4000:]
@@ -79,9 +85,14 @@ def _two_device_run(preconditioner: str) -> dict:
             "dropped": "plane-block preconditioner skipped" in done.stderr}
 
 
-@pytest.mark.parametrize("preconditioner", ["plane_blocks", "drop", "electromagnetic"])
+@pytest.mark.parametrize("preconditioner", ["plane_blocks", "drop", "electromagnetic", "distributed"])
 def test_split_step_matches_the_single_device_step(preconditioner):
     # Partitioned sums reorder the additions, so the split run agrees to a few ulp, not bit for bit.
+    if preconditioner == "distributed":
+        import solvax
+
+        if not hasattr(solvax, "block_jacobi_from_operator"):
+            pytest.skip("requires SOLVAX slab block Jacobi")
     result = _two_device_run(preconditioner)
     assert result["split"] == 1 and result["steps"] == 3
     assert result["dropped"] == (preconditioner == "drop")
@@ -95,6 +106,41 @@ def test_split_step_matches_the_single_device_step(preconditioner):
 
 class _Device:
     platform = "cpu"
+
+
+def test_cpu_mesh_charges_local_tasks_once(monkeypatch):
+    from types import SimpleNamespace
+
+    import solvax
+    from jax.experimental import multihost_utils
+
+    from drbx.native import fci_operators as ops
+
+    mesh = SimpleNamespace(size=8, local_devices=[_Device(), _Device()], is_multi_process=True)
+    monkeypatch.setattr(ops, "_local_tasks", lambda: 4)
+    monkeypatch.setattr(multihost_utils, "process_allgather", lambda x: x)
+    monkeypatch.setattr(solvax, "block_jacobi_bytes", lambda *a, **kw: {"peak": 100}, raising=False)
+
+    def probe(*args, **kwargs):
+        raise RuntimeError("reached block construction")
+
+    monkeypatch.setattr(solvax, "block_jacobi_from_operator", probe, raising=False)
+
+    def build():
+        return ops.build_plane_block_preconditioner(lambda x: x, (4, 4, 8), mesh=mesh)
+
+    # Two local devices require 200 bytes, exactly half this rank's budget.
+    monkeypatch.setattr(ops, "available_memory", lambda device=None, *, local_tasks=1: 400)
+    with pytest.raises(RuntimeError, match="reached block construction"):
+        build()
+    monkeypatch.setattr(ops, "available_memory", lambda device=None, *, local_tasks=1: 399)
+    with pytest.warns(RuntimeWarning, match="estimated plane-block peak"):
+        assert build() is None
+    # The unknown-memory fallback caps all eight devices together at 2 GB.
+    monkeypatch.setattr(ops, "available_memory", lambda device=None: None)
+    monkeypatch.setattr(solvax, "block_jacobi_bytes", lambda *a, **kw: {"peak": 300_000_000})
+    with pytest.warns(RuntimeWarning, match="estimated plane-block peak"):
+        assert build() is None
 
 
 @pytest.mark.parametrize("count, mode, shape, expected", [
@@ -155,10 +201,7 @@ print(json.dumps(sorted((d.id, *i[0].indices(blocks.shape[0])[:2])
 
 
 def test_split_solver_holds_only_split_plane_blocks():
-    env = dict(os.environ)
-    env["XLA_FLAGS"] = f"{env.get('XLA_FLAGS', '')} --xla_force_host_platform_device_count=2".strip()
-    env.pop("DRBX_HOST_DEVICE_COUNT", None)
-    env["PYTHONPATH"] = os.pathsep.join([str(ROOT / "src"), env.get("PYTHONPATH", "")])
+    env = _two_cpu_env()
     done = subprocess.run([sys.executable, "-c", SOLVER], capture_output=True, text=True, env=env, timeout=600, check=False)
     assert done.returncode == 0, done.stderr[-4000:]
     assert json.loads(done.stdout.strip().splitlines()[-1]) == [[0, 0, 2], [1, 2, 4]]
@@ -215,3 +258,228 @@ def test_cached_cpu_collective_preflight(monkeypatch, version):
     monkeypatch.setattr(_Device, "platform", "cpu")
     runtime.process_count = lambda: 1
     assert st.toroidal_devices(shape, "global") == devices
+
+
+def test_global_plane_budget_agrees_before_probing(monkeypatch):
+    import numpy as np
+    from jax.experimental import multihost_utils
+
+    from drbx.native import fci_operators as ops
+
+    monkeypatch.setattr(ops.jax, "process_count", lambda: 2)
+    monkeypatch.setattr(multihost_utils, "process_allgather", lambda fits: np.array([fits, False]))
+    with pytest.warns(RuntimeWarning, match="at least one rank"):
+        assert ops.build_plane_block_preconditioner(
+            lambda x: pytest.fail("probe after peer declined"), (4, 4, 4),
+            global_blocks=True, max_factor_bytes=1e6,
+        ) is None
+
+
+def test_float32_plane_extraction():
+    import solvax
+
+    if not hasattr(solvax, "block_jacobi_from_operator"):
+        pytest.skip("requires the SOLVAX block builder")
+    case = r"""
+import jax
+import jax.numpy as jnp
+import numpy as np
+
+from drbx.native import fci_operators as ops
+
+assert jax.local_device_count() == 2
+mesh = jax.sharding.Mesh(np.asarray(jax.devices()), ("z",))
+shape = (4, 4, 8)
+diagonal = 3.1 + jnp.arange(shape[2], dtype=jnp.float32) / 8
+
+
+def apply(x):
+    x = x.astype(jnp.float32)
+    return diagonal * x - jnp.roll(x, 1, axis=0) - 0.3 * jnp.roll(x, 1, axis=2)
+
+
+pre = ops.build_plane_block_preconditioner(apply, shape, mesh=mesh, max_factor_bytes=1e6)
+assert pre is not None
+assert pre.blocks.dtype == jnp.float32
+assert sorted((s.index[0].start, s.index[0].stop) for s in pre.blocks.addressable_shards) == [(0, 4), (4, 8)]
+# The diagonal blocks exclude the periodic coupling between adjacent z planes.
+rhs = jnp.sin(jnp.arange(128, dtype=jnp.float32)).reshape(shape)
+x = pre(rhs.ravel()).reshape(shape)
+np.testing.assert_allclose(diagonal * x - jnp.roll(x, 1, axis=0), rhs, rtol=2e-6, atol=5e-7)
+"""
+    subprocess.run([sys.executable, "-c", case], env=_two_cpu_env(), timeout=120, check=True)
+
+
+@pytest.mark.parametrize("decline", [2, 3])
+def test_global_plane_validation_before_placement(monkeypatch, decline):
+    import numpy as np
+    from jax.experimental import multihost_utils
+
+    from drbx.native import fci_operators as ops
+
+    votes = []
+
+    def gather(valid):
+        votes.append(bool(valid))
+        return np.array([valid, len(votes) != decline])
+
+    monkeypatch.setattr(ops.jax, "process_count", lambda: 2)
+    monkeypatch.setattr(multihost_utils, "process_allgather", gather)
+    with pytest.warns(RuntimeWarning):
+        assert ops.build_plane_block_preconditioner(
+            lambda x: x, (2, 2, 4), global_blocks=True, max_factor_bytes=1e6,
+            place=lambda _: pytest.fail("placement after peer rejected a block"),
+        ) is None
+    assert votes == [True] * decline
+
+
+def test_plane_major_krylov_layout_and_adjoint(monkeypatch):
+    from types import SimpleNamespace
+
+    import jax
+    import jax.numpy as jnp
+    import numpy as np
+
+    from drbx.native import fci_operators as ops
+
+    rhs = jnp.arange(1., 25., dtype=jnp.float64).reshape(2, 3, 4)
+    weights = 1. + rhs / 24
+    solver = SimpleNamespace(plane_major=True, plane_preconditioner=lambda x: x / weights.ravel(),
+                             maxiter=3, restart=12, tol=1e-11, require_converged=True)
+
+    def solve(b):
+        def apply(x):
+            return weights * x + 0.05 * jnp.roll(x, 1, axis=2)
+
+        return ops.PerpLaplacianInverseSolver._gmres_flat(solver, apply, b, 0.1 * rhs)[0]
+
+    original = ops.solvax_linear_solve
+
+    def check_layout(op, b, *args, **kwargs):
+        np.testing.assert_array_equal(b, jnp.moveaxis(rhs, 2, 0).ravel())
+        return original(op, b, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(ops, "solvax_linear_solve", check_layout)
+        x = solve(rhs)
+    assert np.linalg.norm(weights * x + 0.05 * jnp.roll(x, 1, axis=2) - rhs) <= solver.tol * np.linalg.norm(rhs)
+    y = jax.grad(lambda b: jnp.sum(solve(b) * rhs))(rhs)
+    assert np.linalg.norm(weights * y + 0.05 * jnp.roll(y, -1, axis=2) - rhs) <= solver.tol * np.linalg.norm(rhs)
+
+
+def test_lu_plane_storage_and_placement(monkeypatch):
+    import jax
+    import jax.numpy as jnp
+    import numpy as np
+
+    from drbx.native import fci_operators as ops
+
+    shape = (2, 3, 4)
+    place = st.toroidal_placement(shape, tuple(jax.devices()[:2]))
+    build = ops.build_plane_block_preconditioner
+    matrix_bytes = 8 * 4 * 6**2
+    with pytest.warns(RuntimeWarning, match="max_factor_bytes"):
+        assert build(lambda x: x, shape, inverse=False, max_factor_bytes=matrix_bytes) is None
+
+    monkeypatch.setattr(ops, "_INVERSE_CHUNK_BYTES", matrix_bytes // 4)
+    factor = jax.scipy.linalg.lu_factor
+
+    def checked(a):
+        assert a.shape[0] == 1
+        return factor(a)
+
+    monkeypatch.setattr(jax.scipy.linalg, "lu_factor", checked)
+    pre = build(lambda x: jnp.flip(x, 0) * 2, shape, inverse=False, place=place,
+                max_factor_bytes=matrix_bytes + 4 * 4 * 6)
+    assert all(a.sharding.spec[0] == "z" for a in pre.blocks)
+    x = jnp.arange(24.0).reshape(shape)
+    compiled = st._jit_with_array_arguments(pre, x.ravel(), place=place)
+    if jax.device_count() >= 2:
+        assert len(compiled.args[0]) == 2
+    np.testing.assert_allclose(compiled(x.ravel()), (jnp.flip(x, 0) / 2).ravel())
+
+
+def test_plane_major_lu_primal_and_adjoint_on_two_cpu_devices():
+    """Force real slab ownership even when the parent test process has one device."""
+    env = dict(os.environ, JAX_PLATFORMS="cpu", JAX_NUM_CPU_DEVICES="2",
+               JAX_ENABLE_X64="true", JAX_ENABLE_COMPILATION_CACHE="false")
+    env.pop("DRBX_HOST_DEVICE_COUNT", None)
+    env["PYTHONPATH"] = os.pathsep.join([str(ROOT / "src"), env.get("PYTHONPATH", "")])
+    case = r"""
+from types import SimpleNamespace
+
+import jax
+import jax.numpy as jnp
+import numpy as np
+
+from drbx.native import fci_operators as ops, stellarator_turbulence as st
+
+assert jax.local_device_count() == 2
+shape = (2, 3, 4)
+place = st.toroidal_placement(shape, tuple(jax.devices()))
+index = np.arange(24.0).reshape(shape)
+rhs = place(np.sin(index + 0.2))
+assert not rhs.is_fully_replicated and rhs.sharding.spec[2] == "z"
+seed = place(np.cos(index * 0.7))
+weights = 2 + index / 24
+
+
+def plane(x):
+    return weights * jnp.flip(x, 0) + 0.1 * jnp.roll(x, 1, axis=1)
+
+
+def apply(x):
+    return plane(x) + 0.05 * jnp.roll(x, 1, axis=2)
+
+
+pre = ops.build_plane_block_preconditioner(
+    plane, shape, inverse=False, place=place, max_factor_bytes=100000
+)
+assert all(a.sharding.spec[0] == "z" for a in pre.blocks)
+assert np.any(np.asarray(pre.blocks[1])[:, 0] != 0)
+solver = SimpleNamespace(
+    plane_major=True,
+    plane_preconditioner=pre,
+    maxiter=5,
+    restart=16,
+    tol=1e-11,
+    require_converged=True,
+)
+
+
+def solve(b):
+    return ops.PerpLaplacianInverseSolver._gmres_flat(
+        solver, apply, b, jnp.zeros_like(b)
+    )[0]
+
+
+run = st._jit_with_array_arguments(solve, rhs, place=place)
+for block in pre.blocks:
+    assert any(
+        a.shape == block.shape
+        and a.dtype == block.dtype
+        and a.sharding.is_equivalent_to(block.sharding, block.ndim)
+        for a in run.args[0]
+    )
+x = run(rhs)
+y = jax.grad(lambda b: jnp.vdot(seed, run(b)))(rhs)
+for a in (x, y):
+    assert a.sharding.is_equivalent_to(rhs.sharding, 3)
+basis = np.eye(24).reshape(24, *shape)
+matrix = (
+    (
+        weights * np.flip(basis, 1)
+        + 0.1 * np.roll(basis, 1, 2)
+        + 0.05 * np.roll(basis, 1, 3)
+    )
+    .reshape(24, 24)
+    .T
+)
+for a, op, b in ((x, matrix, rhs), (y, matrix.T, seed)):
+    ref = np.linalg.solve(op, np.asarray(b).ravel())
+    np.testing.assert_allclose(a.ravel(), ref, atol=1e-10, rtol=1e-10)
+d = place(np.cos(0.3 * index))
+fd = jnp.vdot(seed, run(rhs + 1e-4 * d) - run(rhs - 1e-4 * d)) / 2e-4
+np.testing.assert_allclose(jnp.vdot(y, d), fd, atol=1e-8, rtol=1e-8)
+"""
+    subprocess.run([sys.executable, "-c", case], env=env, timeout=120, check=True)
