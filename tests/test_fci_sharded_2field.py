@@ -36,7 +36,9 @@ def test_multi_device_sharded_step_matches_direct_in_subprocess() -> None:
     the case runs in a subprocess with ``--xla_force_host_platform_device_count``.
     """
 
-    env = dict(os.environ)
+    env = dict(os.environ, JAX_PLATFORMS="cpu")
+    # An inherited JAX_NUM_CPU_DEVICES overrides the XLA flag below.
+    env.pop("JAX_NUM_CPU_DEVICES", None)
     existing_flags = env.get("XLA_FLAGS", "")
     env["XLA_FLAGS"] = f"{existing_flags} --xla_force_host_platform_device_count=4".strip()
     env.pop("DRBX_HOST_DEVICE_COUNT", None)
