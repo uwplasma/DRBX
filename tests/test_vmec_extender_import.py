@@ -250,3 +250,18 @@ def test_vmec_extender_fci_maps_reduce_to_identity_for_toroidal_field(tmp_path: 
     np.testing.assert_allclose(np.asarray(maps.backward_z), np.broadcast_to(expected_Z, maps.shape))
     assert not np.any(np.asarray(maps.forward_boundary))
     assert not np.any(np.asarray(maps.backward_boundary))
+
+
+@pytest.mark.parametrize("swap_fields", [True, False])
+def test_vmec_extender_rejects_swapped_equal_length_axes(tmp_path: Path, swap_fields: bool) -> None:
+    path = _write_synthetic_vmec_extender_grid(tmp_path / "swapped.nc")
+    with Dataset(path, "a") as dataset:
+        # nR and nZ are both three. Transposing every field preserves absB.
+        names = ("BR", "Bphi", "BZ", "absB") if swap_fields else ("R", "Z")
+        for name in names:
+            var = dataset.variables[name]
+            dims = tuple({"nR": "nZ", "nZ": "nR"}.get(d, d) for d in var.dimensions)
+            dataset.renameVariable(name, f"original_{name}")
+            dataset.createVariable(name, "f8", dims)[:] = var[:].T
+    with pytest.raises(ValueError, match="dimensions"):
+        load_vmec_extender_grid_netcdf(path)

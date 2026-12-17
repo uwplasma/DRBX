@@ -385,6 +385,9 @@ def _read_1d_variable(dataset: Dataset, name: str) -> np.ndarray:
     values = np.asarray(dataset.variables[name][:], dtype=np.float64)
     if values.ndim != 1:
         raise ValueError(f"Coordinate variable {name!r} must be one-dimensional, got shape {values.shape}.")
+    dims = dataset.variables[name].dimensions
+    if dims != (f"n{name}",):
+        raise ValueError(f"Coordinate variable {name!r} has dimensions {dims}, expected ('n{name}',).")
     return values
 
 
@@ -396,6 +399,9 @@ def _read_field_variable(dataset: Dataset, name: str, expected_shape: tuple[int,
         raise ValueError(
             f"Field variable {name!r} has shape {values.shape}, expected {expected_shape} for dimensions (nR, nphi, nZ)."
         )
+    dims = dataset.variables[name].dimensions
+    if dims != _REQUIRED_DIMENSIONS:
+        raise ValueError(f"Field variable {name!r} has dimensions {dims}, expected {_REQUIRED_DIMENSIONS}.")
     if not np.all(np.isfinite(values)):
         raise ValueError(f"Field variable {name!r} contains non-finite values.")
     return values
