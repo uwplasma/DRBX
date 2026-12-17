@@ -276,24 +276,38 @@ def test_global_plane_budget_agrees_before_probing(monkeypatch):
 
 
 def test_float32_plane_extraction():
-    import jax
-    import jax.numpy as jnp
-    import numpy as np
     import solvax
-
-    from drbx.native import fci_operators as ops
 
     if not hasattr(solvax, "block_jacobi_from_operator"):
         pytest.skip("requires the SOLVAX block builder")
-    mesh = jax.sharding.Mesh(np.asarray(jax.devices()[:2]), ("z",))
+    case = r"""
+import jax
+import jax.numpy as jnp
+import numpy as np
 
-    def apply(x):
-        x = x.astype(jnp.float32)
-        return 3.1 * x - jnp.roll(x, 1, axis=0) - 0.3 * jnp.roll(x, 1, axis=2)
+from drbx.native import fci_operators as ops
 
-    pre = ops.build_plane_block_preconditioner(apply, (4, 4, 8), mesh=mesh, max_factor_bytes=1e6)
-    assert pre is not None
-    assert pre.blocks.dtype == jnp.float32
+assert jax.local_device_count() == 2
+mesh = jax.sharding.Mesh(np.asarray(jax.devices()), ("z",))
+shape = (4, 4, 8)
+diagonal = 3.1 + jnp.arange(shape[2], dtype=jnp.float32) / 8
+
+
+def apply(x):
+    x = x.astype(jnp.float32)
+    return diagonal * x - jnp.roll(x, 1, axis=0) - 0.3 * jnp.roll(x, 1, axis=2)
+
+
+pre = ops.build_plane_block_preconditioner(apply, shape, mesh=mesh, max_factor_bytes=1e6)
+assert pre is not None
+assert pre.blocks.dtype == jnp.float32
+assert sorted((s.index[0].start, s.index[0].stop) for s in pre.blocks.addressable_shards) == [(0, 4), (4, 8)]
+# The diagonal blocks exclude the periodic coupling between adjacent z planes.
+rhs = jnp.sin(jnp.arange(128, dtype=jnp.float32)).reshape(shape)
+x = pre(rhs.ravel()).reshape(shape)
+np.testing.assert_allclose(diagonal * x - jnp.roll(x, 1, axis=0), rhs, rtol=2e-6, atol=5e-7)
+"""
+    subprocess.run([sys.executable, "-c", case], env=_two_cpu_env(), timeout=120, check=True)
 
 
 @pytest.mark.parametrize("decline", [2, 3])
