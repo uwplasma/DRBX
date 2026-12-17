@@ -5,7 +5,6 @@ from __future__ import annotations
 from dataclasses import asdict
 
 import jax
-import jax.numpy as jnp
 from jax.sharding import PartitionSpec
 import numpy as np
 
@@ -33,7 +32,7 @@ class RowBlocks:
         for index in np.unique(source):
             where = np.flatnonzero(source == index)
             start = self.ends[index-1] if index else 0
-            rows = self.blocks[index]
+            rows = np.asarray(self.blocks[index])
             local = ids[where] - start
             # Contiguous reads are common during operator construction. Slice
             # directly to avoid compiling one indexed gather per request size.
@@ -189,54 +188,31 @@ class IndexedGeometry:
             out = (ids >= len(self._polygon)).astype(np.uint8)
             return jax.device_put(out, device) if device is not None else out
         width = self.shape(name)[1] if columns is None else len(columns)
-        if device is None:
-            output = np.empty((len(ids), width))
-        else:
-            output = jnp.empty((len(ids), width), dtype=jnp.float64, device=device)
-
-        def write(out, pos, block):
-            if device is None:
-                out[pos] = np.asarray(block)
-                return out
-            block = jax.device_put(block, device)
-            if len(pos) == len(ids) and np.array_equal(pos, np.arange(len(ids))):
-                return block
-            return out.at[pos].set(block)
-
+        # Each request is already bounded to a single destination shard. Copy
+        # only its selected rows and perform ordinal corrections before placing it.
+        output = np.empty((len(ids), width))
+        selected = np.arange(width) if columns is None else columns
         if name == "wall":
             for pos, block in self._wall.pieces(ids):
-                output = write(output, pos, block if columns is None else block[:, columns])
-            return output
-        polygon = np.flatnonzero(ids < len(self._polygon))
-        for pos, block in self._polygon.pieces(ids[polygon]):
-            output = write(output, polygon[pos], block if columns is None else block[:, columns])
-        source = np.searchsorted(self._starts, ids, side='right') - 1
-        for k in np.unique(source[source >= 0]):
-            where = np.flatnonzero(source == k)
-            copies, rows = np.divmod(ids[where] - self._starts[k], len(self._source[k]))
-            for pos, block in self._source[k].pieces(rows):
-                actual = k + copies[pos] * len(self._source)
+                output[pos] = block if columns is None else block[:, columns]
+        else:
+            polygon = np.flatnonzero(ids < len(self._polygon))
+            for pos, block in self._polygon.pieces(ids[polygon]):
+                output[polygon[pos]] = block if columns is None else block[:, columns]
+            source = np.searchsorted(self._starts, ids, side='right') - 1
+            owner_cols = np.flatnonzero(selected < 2)
+            angle_cols = np.flatnonzero(selected == 4)
+            for k in np.unique(source[source >= 0]):
+                where = np.flatnonzero(source == k)
+                copies, rows = np.divmod(ids[where] - self._starts[k], len(self._source[k]))
+                for pos, block in self._source[k].pieces(rows):
+                    output[where[pos]] = block if columns is None else block[:, columns]
+                actual = k + copies * len(self._source)
                 offsets = np.stack((actual, (actual + 1) % self._planes), axis=1) * self._plane_nodes
-                angle = copies[pos] * self._period_angle
-                # Transform only the selected owner and angle columns while the
-                # records are still on their producing device.
-                selected = np.arange(width) if columns is None else columns
-                block = block if columns is None else block[:, columns]
-                owner_cols = np.flatnonzero(selected < 2)
-                angle_cols = np.flatnonzero(selected == 4)
-                if isinstance(block, np.ndarray):
-                    block = block.copy()
-                    block[:, owner_cols] += offsets[:, selected[owner_cols]]
-                    block[:, angle_cols] = (block[:, angle_cols] + angle[:, None]) % (2*np.pi)
-                else:
-                    if len(owner_cols):
-                        shift = jax.device_put(offsets[:, selected[owner_cols]], block.device)
-                        block = block.at[:, owner_cols].add(shift)
-                    if len(angle_cols):
-                        delta = jax.device_put(angle[:, None], block.device)
-                        block = block.at[:, angle_cols].set((block[:, angle_cols] + delta) % (2*np.pi))
-                output = write(output, where[pos], block)
-        return output
+                output[np.ix_(where, owner_cols)] += offsets[:, selected[owner_cols]]
+                angles = np.ix_(where, angle_cols)
+                output[angles] = (output[angles] + copies[:, None] * self._period_angle) % (2*np.pi)
+        return jax.device_put(output, device) if device is not None else output
 
     def _ids(self, name, ids):
         ids = np.asarray(ids, np.int64)
@@ -249,7 +225,7 @@ class IndexedGeometry:
         return self._route(name, ids, columns=None)
 
     def take_columns(self, name, ids, columns):
-        """Select fields on their producing device, then route padded rows in caller order."""
+        """Pack selected fields from local CPU buffers in padded caller order."""
         columns = np.asarray(columns, dtype=np.intp)
         if (len(self.shape(name)) != 2 or columns.ndim != 1 or np.any(columns < 0)
                 or np.any(columns >= self.shape(name)[1])):

@@ -107,8 +107,6 @@ def _remote_columns(received, owner, cuts, column_blocks):
     # nonzeros reference it. This avoids sorting a copy of all off-slab nonzeros.
     present = np.zeros(cuts[-1], dtype=bool)
     for cols in column_blocks:
-        if isinstance(cols, jax.Array):
-            cols = jax.numpy.unique(cols)
         present[np.asarray(cols)] = True
     for source, (a, b) in enumerate(zip(cuts[:-1], cuts[1:])):
         if source != owner and present[a:b].any():
@@ -126,7 +124,7 @@ def _write_sparse_leaves(writer, prefix, rows, nnz, dtype, leaves, stencils, pat
         yield np.zeros(1, np.int32)
         offset = 0
         for ptr, cols, _ in leaves():
-            yield offset + ptr[1:]
+            yield offset + np.asarray(ptr)[1:]
             offset += len(cols)
 
     for key, count, chunks in (("indices", nnz, lambda: (cols for _, cols, _ in leaves())),
@@ -139,8 +137,9 @@ def _write_sparse_leaves(writer, prefix, rows, nnz, dtype, leaves, stencils, pat
             if candidates:
                 digest = hashlib.sha256()
                 for block in chunks():
-                    for start in range(0, len(block), 131072):
-                        digest.update(np.asarray(block[start:start + 131072], dtype="<i4", order="C"))
+                    local = np.asarray(block)
+                    for start in range(0, len(local), 131072):
+                        digest.update(np.asarray(local[start:start + 131072], dtype="<i4", order="C"))
                 prior = candidates.get(digest.hexdigest())
                 if prior is not None:
                     writer.alias(location, prior)

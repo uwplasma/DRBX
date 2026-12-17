@@ -68,15 +68,15 @@ def _owner_codes(matrix, patterns, offsets, budget, retained):
                 budget.require(320, "Shared face support owners", retained=held)
                 room = min(budget.remaining("Shared face support owners"), budget.limit - held)
                 stop = min(stop, first + max(1, room // 320))
-            owners = jnp.asarray(chunk[first:stop])
+            owners = jax.device_put(np.asarray(chunk)[first:stop], chunk.device)
             representatives, inverse, count = _classify_owners(owners)
             canonical = np.zeros(len(owners), np.int32)
-            for i, owner in enumerate(np.asarray(representatives[:int(count)])):
+            for i, owner in enumerate(np.asarray(representatives)[:int(count)]):
                 owner = int(owner)
                 if owner not in known:
                     known[owner] = _register(patterns, offsets, matrix.stencil_supports(owner))
                 canonical[i] = known[owner]
-            yield jax.device_put(canonical, owners.device)[inverse]
+            yield jax.device_put(canonical[np.asarray(inverse)], owners.device)
             first = stop
 
 
@@ -101,9 +101,8 @@ def stencil_codes(matrix, patterns, offsets, budget, retained):
         first = 0
         while first < len(ptr) - 1:
             stop = min(first + 4096, len(ptr) - 1)
-            pointers = ptr[first:stop + 1]
-            xp = jnp if isinstance(pointers, jax.Array) else np
-            longest = int(xp.max(xp.diff(pointers)))
+            pointers = np.asarray(ptr)[first:stop + 1]
+            longest = int(np.diff(pointers).max())
             width = 1 << (max(longest, 1) - 1).bit_length()
             if budget is not None:
                 held = retained + 352 * len(patterns) + 4 * offsets[-1]
@@ -111,25 +110,23 @@ def stencil_codes(matrix, patterns, offsets, budget, retained):
                 budget.require(per_row, "Shared face stencil grouping", retained=held)
                 room = min(budget.remaining("Shared face stencils"), budget.limit - held)
                 stop = min(stop, first + max(1, room // per_row))
-                pointers = ptr[first:stop + 1]
+                pointers = np.asarray(ptr)[first:stop + 1]
             if first == 0 and stop == len(ptr)-1:
                 lo, hi = 0, len(cols)
             else:
                 lo, hi = int(pointers[0]), int(pointers[-1])
-            local = jax.device_put(pointers, device).astype(jnp.int32) - lo
-            indices = (jax.device_put(cols[lo:hi], device).astype(jnp.int32) if hi > lo
-                       else jnp.zeros(1, dtype=jnp.int32, device=device))
-            # The packed nnz varies with the layout at the core/ring seam.
-            # Bucket its length so the grouping kernel is reused by each shard.
-            capacity = 1 << (len(indices) - 1).bit_length()
-            if len(indices) != capacity:
-                indices = jnp.pad(indices, (0, capacity - len(indices)))
+            local = jax.device_put((pointers-lo).astype(np.int32), device)
+            # Pad before placement. The packed nnz varies at the core/ring seam.
+            capacity = 1 << (max(hi-lo, 1)-1).bit_length()
+            padded = np.zeros(capacity, np.int32)
+            padded[:hi-lo] = np.asarray(cols)[lo:hi]
+            indices = jax.device_put(padded, device)
             supports, inverse, count = _classify(local, indices, width)
-            distinct = np.asarray(supports[:int(count)])
+            distinct = np.asarray(supports)[:int(count)]
             canonical = np.zeros(len(inverse), np.int32)
             for i, row in enumerate(distinct):
                 canonical[i] = _register(patterns, offsets, row[row >= 0])
-            yield jax.device_put(canonical, device)[inverse]
+            yield jax.device_put(canonical[np.asarray(inverse)], device)
             first = stop
 
 

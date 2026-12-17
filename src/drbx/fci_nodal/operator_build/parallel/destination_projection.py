@@ -8,7 +8,7 @@ import numpy as np
 from jax.sharding import PartitionSpec as P
 from scipy import sparse
 
-from ...build_mesh import current_mesh
+from ...build_mesh import current_mesh, local_prefix
 from .face_projection import (_interface_moments, _joined, _pair_values, _power_capacity,
                               _rotate_columns, _symbolic, take_columns)
 from .row_csr import RowCSR
@@ -31,7 +31,7 @@ class _Interface:
 def _interface(geometry, ids, plane, table, layout, cuts, pairs, budget, retained):
     if pairs is None:
         budget.require(48 * len(ids), "Face pair topology", retained=retained)
-        owners = np.asarray(take_columns(geometry, "faces", ids, (0, 1))[:len(ids)], np.int64)
+        owners = np.asarray(take_columns(geometry, "faces", ids, (0, 1)), np.int64)[:len(ids)]
         pairs = np.unique(owners, axis=0)
     if (np.any(pairs[:, 0] // layout.P != plane)
             or np.any(pairs[:, 1] // layout.P != (plane + 1) % layout.eta_planes)):
@@ -196,7 +196,7 @@ def _compact(ptr, cols, values):
 def _compact_window(ptr, cols, data, rows):
     pointer, indices, values, count = _compact(ptr, cols, data)
     stop = int(count)
-    return pointer[:rows + 1], indices[:stop], values[:stop]
+    return local_prefix(pointer, rows+1), local_prefix(indices, stop), local_prefix(values, stop)
 
 
 def _publish(dest, layout, period, cuts, edges, out):
@@ -213,7 +213,7 @@ def _publish(dest, layout, period, cuts, edges, out):
         ptr = jax.device_put(np.pad(pattern.indptr, (0, dest.rows - (b - a)), mode="edge"), ks.device)
         padding = (0, dest.capacity - pattern.nnz)
         regular = None
-        mass.append(hs.data[:b-a])
+        mass.append(local_prefix(hs.data, b-a))
         for plane in range(dest.plane, layout.eta_planes, period):
             if plane in (0, layout.eta_planes - 1):
                 # Only the two wrap planes change the block order. The known

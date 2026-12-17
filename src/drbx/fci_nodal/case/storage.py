@@ -34,7 +34,7 @@ def _row_chunks(array):
     row_bytes = array.dtype.itemsize * int(np.prod(array.shape[1:], dtype=np.int64))
     step = max(1, (8 << 20) // max(1, row_bytes))
     for lo in range(0, len(array), step):
-        yield array[lo:lo + step]
+        yield np.asarray(array)[lo:lo + step]
 
 
 def _array_chunks(array):
@@ -67,7 +67,7 @@ def _array_chunks(array):
             start, stop = max(span[0].start, lo), min(span[0].stop, hi)
             if start < stop:
                 dest = (slice(start - lo, stop - lo), *span[1:])
-                block[dest] = np.asarray(shard.data[start - span[0].start:stop - span[0].start])
+                block[dest] = np.asarray(shard.data)[start - span[0].start:stop - span[0].start]
         yield block
 
 

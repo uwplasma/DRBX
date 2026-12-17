@@ -287,3 +287,96 @@ def test_quadrature_budget_keeps_interleaved_pairs_together():
     for pair in np.unique(pairs):
         group, = [batch for batch in batches if pair in pairs[batch]]
         np.testing.assert_array_equal(group[pairs[group] == pair], np.flatnonzero(pairs == pair))
+
+
+def test_padded_wall_factor_preserves_active_pivots_and_solve():
+    import jax
+    from scipy.linalg import lu_solve
+    from drbx.fci_nodal.operator_build.parallel.mass import _active_factor, _block_width
+    from tests.fci_nodal.support.backend import enable_x64
+
+    device = jax.local_devices(backend="cpu")[0]
+    with enable_x64():
+        for n in (17, 31, 32, 33, 63, 64):
+            # SPD with a first-column row swap. A dummy pivot must never
+            # enter the live block, even when a padded diagonal is larger.
+            mass = np.full(n, 2.)
+            gram = np.eye(n)
+            gram[:2, :2] = [[1.75, -.4], [-.4, 1.]]
+            dense = np.diag(mass) - gram
+            lu, piv = _active_factor(mass, gram, device)
+            assert lu.shape == (n, n) and piv.shape == (n,)
+            assert np.asarray(piv)[0] == 1 and np.max(np.asarray(piv)) < n
+            rhs = np.linspace(-1., 1., n)
+            x = lu_solve((np.asarray(lu), np.asarray(piv)), rhs)
+            np.testing.assert_allclose(dense @ x, rhs, rtol=2e-14, atol=2e-14)
+        assert _block_width(33) == _block_width(64)
+        with pytest.raises(np.linalg.LinAlgError):
+            _active_factor(np.ones(17), 2*np.eye(17), device)
+
+
+@pytest.mark.parametrize("keep_zeros", [False, True])
+def test_stencil_tail_omits_padded_rows_and_preserves_empty_rows(keep_zeros):
+    import jax
+    from jax.sharding import NamedSharding, PartitionSpec
+    from drbx.fci_nodal.build_mesh import build_mesh
+    from drbx.fci_nodal.operator_build.parallel.memory import _stencil_windows
+    from tests.fci_nodal.support.backend import enable_x64
+
+    with enable_x64(), build_mesh(min(2, len(jax.local_devices(backend="cpu")))) as mesh:
+        owners = np.arange(5)
+        values = np.full((8, 3), np.nan)
+        values[:5] = [[4., 1., 0.], [7., 8., 9.], [0., 0., 0.], [6., 3., 2.], [4., 5., 6.]]
+        cols = np.tile([5, 1, 3], (5, 1))
+        valid = np.ones_like(cols, bool)
+        valid[1] = False
+        valid[-1, 1] = False
+        data = jax.device_put(values, NamedSharding(mesh, PartitionSpec("work")))
+        chunks = []
+        windows = list(_stencil_windows((data, cols, valid), owners, 10, keep_zeros, chunks))
+        np.testing.assert_array_equal(np.concatenate(chunks), owners)
+        assert windows[0][0] == 10 and windows[-1][1] == 15
+        for start, stop, ptr, indices, weights in windows:
+            sl = slice(start-10, stop-10)
+            order = [1, 2, 0]
+            expected = values[sl][:, order]
+            mask = valid[sl][:, order] & (keep_zeros | (expected != 0))
+            np.testing.assert_array_equal(ptr, np.r_[0, np.cumsum(mask.sum(axis=1))])
+            np.testing.assert_array_equal(indices, cols[sl][:, order][mask])
+            np.testing.assert_array_equal(weights, expected[mask])
+
+
+def test_wall_moment_padding_drops_duplicate_groups():
+    from types import SimpleNamespace
+    import jax
+    from scipy.linalg import lu_solve
+    from drbx.fci_nodal.build_mesh import build_mesh
+    from drbx.fci_nodal.case.budget import BuildBudget
+    from drbx.fci_nodal.operator_build.parallel.mass import wall_factor
+    from tests.fci_nodal.support.backend import enable_x64
+
+    # Three distinct owner groups pad to four. Their partially overlapping
+    # supports also leave one possible node without a live coefficient.
+    table = SimpleNamespace(width=2, index=np.arange(3), ncol=np.full(3, 2),
+                            ids=np.array([[0, 1], [1, 2], [2, 3]]))
+    wall = np.zeros((3, 10))
+    wall[:, 0] = [2, 0, 1]
+    wall[:, 6] = [.15, .12, .09]
+    wall[:, 8] = [.5, .25, .75]
+    ratio = np.array([.8, .9, 1.1])
+    values = np.array([[1., 0.], [.7, .3], [.2, .8]])
+    trace = np.array([[0., 0., 1.], [.7, .3, 0.], [0., .2, .8]])
+    weights = wall[:, 6] * wall[:, 8]
+    expected = 1. + trace.T @ weights
+    stiffness = trace.T @ np.diag(wall[:, 6] * ratio / wall[:, 8]) @ trace
+    dense = np.diag(expected) - trace.T @ np.diag(weights) @ trace
+    with enable_x64(), build_mesh(min(2, len(jax.local_devices(backend="cpu")))):
+        mass, (active, lu, piv), (rows, gram) = wall_factor(
+            table, SimpleNamespace(period_nodes=4), 0, wall, ratio, np.ones(4),
+            BuildBudget(256 << 20), 0, values=values)
+        np.testing.assert_array_equal(active, np.arange(3))
+        np.testing.assert_array_equal(rows, active)
+        np.testing.assert_allclose(mass, np.r_[expected, 1.], rtol=2e-15)
+        np.testing.assert_allclose(gram, stiffness, rtol=2e-15)
+        x = lu_solve((np.asarray(lu), np.asarray(piv)), np.arange(3.))
+        np.testing.assert_allclose(dense @ x, np.arange(3.), atol=1e-14)

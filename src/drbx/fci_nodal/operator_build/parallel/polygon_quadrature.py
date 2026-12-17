@@ -7,6 +7,7 @@ import jax.numpy as jnp
 from jax.sharding import PartitionSpec as P
 import numpy as np
 
+from ...build_mesh import local_prefix
 from ...geometry_build.compiled_polygons import clip_polygon, cross, flat_moment
 from ...geometry_build.tile_candidates import TileCandidates
 
@@ -223,7 +224,7 @@ class PolygonQuadrature:
                     shard = (parts[0].index[0].start or 0) // rows
                     n = int(diag[shard,0])
                     if n:
-                        blocks.append(tuple(part.data[:n] for part in parts))
+                        blocks.append(tuple(local_prefix(part.data, n) for part in parts))
                 yield moments, blocks
                 continue
 
@@ -233,7 +234,7 @@ class PolygonQuadrature:
                 n = int(diag[shard_number, 0])
                 if not n:
                     continue
-                rid, value, poly = (np.asarray(s.data[:n]) for s in shards)
+                rid, value, poly = (np.asarray(s.data)[:n] for s in shards)
                 radius = np.clip(np.linalg.norm(value[:, 4:], axis=1), 1e-10, 1 - 1e-10)
                 theta = np.arctan2(value[:, 5], value[:, 4]) % (2*np.pi)
                 q = np.column_stack((radius, theta, np.full(n, 0. if measure is None else measure)))

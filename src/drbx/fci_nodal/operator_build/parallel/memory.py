@@ -3,7 +3,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from ...build_mesh import current_mesh
+from ...build_mesh import current_mesh, local_prefix
 from ...geometry_build.face_bank import with_interface
 from ...case.budget import BuildBudget
 from ...operators.parallel.geometry_io import Layout
@@ -71,9 +71,9 @@ def _routes(geometry, layout, rows=32000, *, with_pairs=False):
 
 
 def _routing_keys(geometry, ids, eta_planes):
-    values = take_columns(geometry, "faces", ids, (0,1,4))
-    interface = jnp.rint(values[:,2]*eta_planes/(2*jnp.pi)).astype(jnp.int64)%eta_planes
-    keys = np.asarray(jnp.column_stack((values[:,:2].astype(jnp.int64),interface)))[:len(ids)]
+    values = np.asarray(take_columns(geometry, "faces", ids, (0,1,4)))[:len(ids)]
+    interface = np.rint(values[:,2]*eta_planes/(2*np.pi)).astype(np.int64) % eta_planes
+    keys = np.column_stack((values[:,:2].astype(np.int64), interface))
     provenance = np.asarray(geometry.take("face_splice_provenance",ids))
     return np.column_stack((keys,provenance))
 
@@ -200,14 +200,21 @@ def _stencil_windows(prepared, owners, start, keep_zeros, owner_chunks=None):
         stop = min(at.stop or len(owners),len(owners))
         if stop <= first or shard.replica_id:
             continue
-        data = shard.data[:stop-first]
-        local_cols = jax.device_put(cols[first:stop].astype(np.int32),shard.device)
-        mask = jax.device_put(valid[first:stop],shard.device)
-        ptr,ordered_cols,weights = _pack_stencil(data,local_cols,mask,keep_zeros)
-        nnz = int(ptr[-1])
+        # Mask tail rows before compaction so both the sort and scan reuse
+        # the capacity of the stencil evaluator, independent of the live nnz.
+        live = stop - first
+        data = shard.data
+        local_cols = np.zeros(data.shape, np.int32)
+        mask = np.zeros(data.shape, bool)
+        local_cols[:live] = cols[first:stop]
+        mask[:live] = valid[first:stop]
+        ptr, ordered_cols, weights = _pack_stencil(data, jax.device_put(local_cols, shard.device),
+                                                   jax.device_put(mask, shard.device), keep_zeros)
+        nnz = int(np.asarray(ptr)[live])
         if owner_chunks is not None:
             owner_chunks.append(jax.device_put(owners[first:stop].astype(np.int32),shard.device))
-        yield start+first,start+stop,ptr,ordered_cols[:nnz],weights[:nnz]
+        yield (start+first, start+stop, local_prefix(ptr, live+1),
+               local_prefix(ordered_cols, nnz), local_prefix(weights, nnz))
 
 
 def _records(geometry, layout, table, by_plane, first_plane, cache, budget, retained, face_chunk, *, selection=None):
@@ -289,10 +296,11 @@ def _build_records(geometry, layout, table, by_plane, first_plane, cache, budget
         else:
             f = columns.read(sl, budget, retained+kept+len(selected)*per_row)
         ell.extend(local_chunks(f[:,6],len(at)))
+        rows = np.asarray(f)[:len(at)]
         for side in range(2):
             col = 2+2*side
-            owners = f[:len(at),side]
-            prepared = evaluate_rows(table,owners,f[:len(at),col:col+2])
+            owners = rows[:,side]
+            prepared = evaluate_rows(table,owners,rows[:,col:col+2])
             sides[side].extend(_stencil_windows(prepared,owners,first,True,owner_chunks[side]))
     shape = (len(selected),layout.nodes)
     index,columns,lengths = table.index,table.ids,table.ncol
@@ -329,11 +337,11 @@ def _walls(geometry, table, layout, evaluator, a, b, planes, h0, budget, retaine
     for start in range(0,len(ids),chunk):
         at = ids[start:start+chunk]
         f = take_columns(geometry,'wall',at,tuple(range(10)))
-        owners = f[:len(at),0]
-        geometry_rows = np.asarray(f[:len(at), :4])
+        geometry_rows = np.asarray(f)[:len(at)]
+        owners = geometry_rows[:,0]
         launch_nodes[start:start+len(at)] = geometry_rows[:, 0]
-        endpoint_hits[start:start+len(at)] = geometry_rows[:, 1:]
-        prepared = evaluate_rows(table,owners,f[:len(at),4:6])
+        endpoint_hits[start:start+len(at)] = geometry_rows[:, 1:4]
+        prepared = evaluate_rows(table,owners,geometry_rows[:,4:6])
         windows.extend(_stencil_windows(prepared,owners,start,False))
         if cubic is not None:
             cubic[start:start+len(at)] = np.asarray(prepared[0])[:len(at)]

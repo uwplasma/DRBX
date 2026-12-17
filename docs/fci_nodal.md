@@ -280,6 +280,14 @@ owner count independently.
 
 ## Owner-sharded builds and MMS
 
+The build uses one process and a local CPU mesh. The number of build
+devices controls how work is distributed within that process. JAX kernels
+operate on batches with a limited set of capacities. For irregular polygon
+fragments and sparse rows, the builder packs live entries from local CPU
+buffers in canonical order. This avoids compiling a separate slice for each
+output length. Extra rows in dense wall solves form an uncoupled identity
+block. The exported operators contain only the physical rows.
+
 An owner holds a contiguous slab of whole toroidal (eta) planes. The perpendicular and parallel operators
 use the same slab boundaries and canonical nodal order. Each owner must
 hold at least four planes. For example, at resolution 16 with two owners, the slabs
