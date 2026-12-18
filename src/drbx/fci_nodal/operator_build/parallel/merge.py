@@ -1,11 +1,9 @@
 """Merge short wall pieces beside their owner, then restore canonical row order."""
 
 import jax
-import jax.numpy as jnp
 import numpy as np
 
 from ...geometry_build.indexed import RowBlocks
-from ._rays import merge_extrema
 
 
 _MAX_NEIGHBOR_PAIRS = 65536
@@ -119,13 +117,9 @@ def bind(context):
             ix = np.flatnonzero(count > 1)
             changed = len(ix)
             if changed:
-                field, mag, _, valid = context.field.owner_metric(jax.device_put(merged[ix,1:4],dest))
-                if not bool(valid.all()):
-                    raise ValueError('Invalid field on merged wall rows')
-                beta = field[:,2]
-                merge_extrema(context.evaluator,(float(beta.min()),float(beta.max()),float(merged[ix,1].max())))
-                merged[ix,6] = summed[ix]/np.asarray(mag)
-                merged[ix,7] = np.sign(np.asarray(field[:,0]))
+                metric = context.field.metric(context.evaluator, merged[ix,1:4])
+                merged[ix,6] = summed[ix]/metric['M']
+                merged[ix,7] = np.sign(metric['B'][:,0])
             owner = rows[:,0].astype(np.int64) % len(rings)
             key = 2*owner+(side+1)//2
             physical = rows[:,9] == 0

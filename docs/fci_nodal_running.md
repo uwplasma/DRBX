@@ -33,7 +33,7 @@ backend = "fci_nodal"              # selects this backend
 
 [fci_nodal]
 case_dir = "case"                  # case.nc, tracing checkpoints and MMS output
-resolution = 16                    # nodal resolution = number of eta planes
+resolution = 16                    # perpendicular nodal resolution
 symmetry = "nfp"                   # build one field period and replicate it
 field_periods = 4                  # HSX; owners = 1 and threads = 2 by default
 
@@ -42,7 +42,7 @@ makegrid_path = "mgrid.nc"         # MAKEGRID archive
 vessel_path = "vessel_hsx_flare.txt"
 makegrid_currents = [10722.0, 10722.0, 10722.0, 10722.0, 10722.0, 10722.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
 rings = 9                          # rings in the polygon band
-resolution = [16, 16, 16]          # dense metric output grid
+resolution = [16, 16, 16]          # dense metric normalization grid
 
 [field_filter]
 max_harmonic_per_period = 3
@@ -57,6 +57,15 @@ max_steps = 3                      # omit to advance to t = 5e-3
 
 Relative paths resolve from the deck file. The
 [Deck Reference](decks.md#nodal-fci-manufactured-cases) lists every key; unknown keys are errors.
+
+To refine in the toroidal direction, set `eta_planes = 32` in `[fci_nodal]` for
+a 16 × 32 case. This count covers the full turn and defaults to `resolution`.
+Use a fresh `case_dir` for each grid. Leave `geometry.resolution` fixed when
+comparing grids to preserve the same reference magnetic field normalization.
+
+For a timestep refinement check, repeat the run with `--set mms.dt_scale=0.5`.
+Both runs use the same built case. Each scale has its own output directory
+and restart identity. Omit `max_steps` to compare at the same target times.
 
 ## What a build costs
 
@@ -122,7 +131,7 @@ a CUDA build of the installed jax version.
 ## Owners and launch modes
 
 Owners split the eta planes into slabs of at least four planes, so
-`owners <= resolution / 4`; resolutions must be multiples of 8 from 16 up
+`owners <= eta_planes / 4`. Perpendicular resolutions must be multiples of 8 from 16 up
 (`Zernike core-ring layout needs n divisible by 8`). Build each owner count in
 its own `case_dir`.
 
@@ -201,7 +210,7 @@ The CLI prints `<deck>: <message>` and exits:
 | `mms.device = "gpu"`, fewer visible GPUs than owners | `<owners> owner(s) need <owners> visible GPU(s); JAX sees <visible>.` |
 | `mms.device = "gpu"`, ranked launch | `[mms] GPU runs require local launch mode` |
 | fewer than four planes per owner | `Owner export requires at least four eta planes per owner` |
-| `resolution` not a multiple of `field_periods` with `nfp` | `Eta planes must divide into whole copies` |
+| `eta_planes` not a multiple of `field_periods` with `nfp` | `Eta planes must divide into whole copies` |
 | `mms.stop_after_first` away from resolution 16 | `First-milestone control is resolution 16 only` |
 | `run` before `build` | `No published case at <case_dir>. Run drbx build with this deck first.` |
 

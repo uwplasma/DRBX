@@ -3,7 +3,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from ...build_mesh import current_mesh
+from ...build_mesh import current_mesh, local_prefix
 from ...geometry_build.face_bank import with_interface
 from ...case.budget import BuildBudget
 from ...operators.parallel.geometry_io import Layout
@@ -70,10 +70,10 @@ def _routes(geometry, layout, rows=32000, *, with_pairs=False):
     return (*result, pairs)
 
 
-def _routing_keys(geometry, ids, resolution):
-    values = take_columns(geometry, "faces", ids, (0,1,4))
-    interface = jnp.rint(values[:,2]*resolution/(2*jnp.pi)).astype(jnp.int64)%resolution
-    keys = np.asarray(jnp.column_stack((values[:,:2].astype(jnp.int64),interface)))[:len(ids)]
+def _routing_keys(geometry, ids, eta_planes):
+    values = np.asarray(take_columns(geometry, "faces", ids, (0,1,4)))[:len(ids)]
+    interface = np.rint(values[:,2]*eta_planes/(2*np.pi)).astype(np.int64) % eta_planes
+    keys = np.column_stack((values[:,:2].astype(np.int64), interface))
     provenance = np.asarray(geometry.take("face_splice_provenance",ids))
     return np.column_stack((keys,provenance))
 
@@ -93,7 +93,7 @@ def _pair_batches(geometry, layout, ids, budget, retained):
     for first in range(0, len(ids), tile):
         sl = slice(first, first + tile)
         idx = ids[sl]
-        keys[sl] = _routing_keys(geometry, idx, layout.N)
+        keys[sl] = _routing_keys(geometry, idx, layout.eta_planes)
     order = np.lexsort((ids, *keys.T[::-1]))
     ordered = keys[order]
     boundaries = np.r_[0, np.flatnonzero(np.any(ordered[1:] != ordered[:-1], axis=1)) + 1, len(ids)]
@@ -114,7 +114,7 @@ def _pair_batches(geometry, layout, ids, budget, retained):
 def _select_plane(view, layout, face_ids, plane, budget, held, retain_columns, route=None):
     plane_ids, plane_mu = [], []
     batches = ((face_ids, route),) if route is not None else (
-        (ids, _routing_keys(view, ids, layout.N))
+        (ids, _routing_keys(view, ids, layout.eta_planes))
         for ids in _pair_batches(view, layout, face_ids, budget, held))
     mesh = current_mesh()
     device = mesh.devices.flat[plane % mesh.size] if mesh is not None else jax.local_devices()[0]
@@ -170,7 +170,7 @@ class _InterfaceSelections:
 
     def _prepare(self, plane, view, ids, held, project):
         self.budget.require(len(ids) * (768 + 64), "Shared face interface", retained=held)
-        route = _routing_keys(view, ids, self.layout.N)
+        route = _routing_keys(view, ids, self.layout.eta_planes)
         with view.reserve(route.nbytes):
             payload = _select_plane(view, self.layout, ids, plane, self.budget,
                                     held + route.nbytes, True, route=route)
@@ -200,14 +200,21 @@ def _stencil_windows(prepared, owners, start, keep_zeros, owner_chunks=None):
         stop = min(at.stop or len(owners),len(owners))
         if stop <= first or shard.replica_id:
             continue
-        data = shard.data[:stop-first]
-        local_cols = jax.device_put(cols[first:stop].astype(np.int32),shard.device)
-        mask = jax.device_put(valid[first:stop],shard.device)
-        ptr,ordered_cols,weights = _pack_stencil(data,local_cols,mask,keep_zeros)
-        nnz = int(ptr[-1])
+        # Mask tail rows before compaction so both the sort and scan reuse
+        # the capacity of the stencil evaluator, independent of the live nnz.
+        live = stop - first
+        data = shard.data
+        local_cols = np.zeros(data.shape, np.int32)
+        mask = np.zeros(data.shape, bool)
+        local_cols[:live] = cols[first:stop]
+        mask[:live] = valid[first:stop]
+        ptr, ordered_cols, weights = _pack_stencil(data, jax.device_put(local_cols, shard.device),
+                                                   jax.device_put(mask, shard.device), keep_zeros)
+        nnz = int(np.asarray(ptr)[live])
         if owner_chunks is not None:
             owner_chunks.append(jax.device_put(owners[first:stop].astype(np.int32),shard.device))
-        yield start+first,start+stop,ptr,ordered_cols[:nnz],weights[:nnz]
+        yield (start+first, start+stop, local_prefix(ptr, live+1),
+               local_prefix(ordered_cols, nnz), local_prefix(weights, nnz))
 
 
 def _records(geometry, layout, table, by_plane, first_plane, cache, budget, retained, face_chunk, *, selection=None):
@@ -289,10 +296,11 @@ def _build_records(geometry, layout, table, by_plane, first_plane, cache, budget
         else:
             f = columns.read(sl, budget, retained+kept+len(selected)*per_row)
         ell.extend(local_chunks(f[:,6],len(at)))
+        rows = np.asarray(f)[:len(at)]
         for side in range(2):
             col = 2+2*side
-            owners = f[:len(at),side]
-            prepared = evaluate_rows(table,owners,f[:len(at),col:col+2])
+            owners = rows[:,side]
+            prepared = evaluate_rows(table,owners,rows[:,col:col+2])
             sides[side].extend(_stencil_windows(prepared,owners,first,True,owner_chunks[side]))
     shape = (len(selected),layout.nodes)
     index,columns,lengths = table.index,table.ids,table.ncol
@@ -310,7 +318,12 @@ def _build_records(geometry, layout, table, by_plane, first_plane, cache, budget
 def _walls(geometry, table, layout, evaluator, a, b, planes, h0, budget, retained):
     ids = np.flatnonzero((planes>=a)&(planes<b))
     h,blocks,windows = [],[],[]
+    # Keep the final merged geometry in the same order as the wall trace rows.
+    geometry_bytes = len(ids) * (3 * 8 + 4)
+    budget.require(geometry_bytes, "Wall hit geometry", retained=retained)
+    retained += geometry_bytes
     endpoint_hits = np.empty((len(ids),3))
+    launch_nodes = np.empty(len(ids), np.int32)
     fields = {name:[] for name in ("flux","leg","area_ratio")}
     per_row = 224*table.width + 4096
     budget.require(per_row, "One wall observation", retained=retained)
@@ -324,9 +337,11 @@ def _walls(geometry, table, layout, evaluator, a, b, planes, h0, budget, retaine
     for start in range(0,len(ids),chunk):
         at = ids[start:start+chunk]
         f = take_columns(geometry,'wall',at,tuple(range(10)))
-        owners = f[:len(at),0]
-        endpoint_hits[start:start+len(at)] = np.asarray(f[:len(at),1:4])
-        prepared = evaluate_rows(table,owners,f[:len(at),4:6])
+        geometry_rows = np.asarray(f)[:len(at)]
+        owners = geometry_rows[:,0]
+        launch_nodes[start:start+len(at)] = geometry_rows[:, 0]
+        endpoint_hits[start:start+len(at)] = geometry_rows[:, 1:4]
+        prepared = evaluate_rows(table,owners,geometry_rows[:,4:6])
         windows.extend(_stencil_windows(prepared,owners,start,False))
         if cubic is not None:
             cubic[start:start+len(at)] = np.asarray(prepared[0])[:len(at)]
@@ -368,7 +383,8 @@ def _walls(geometry, table, layout, evaluator, a, b, planes, h0, budget, retaine
             blocks.append((active+(p-a)*layout.P,lu,piv))
             retained += active.nbytes+lu.nbytes+piv.nbytes
     return dict(H=DeviceVector(h), wall_ids=ids, blocks=blocks, wall_fields=fields,
-                endpoint_hits=endpoint_hits, Rwall=RowCSR((len(ids),layout.nodes),windows),dirichlet_grams=grams)
+                endpoint_hits=endpoint_hits, launch_nodes=launch_nodes,
+                Rwall=RowCSR((len(ids),layout.nodes),windows),dirichlet_grams=grams)
 
 
 def build_parallel(options, geometry, evaluator, edges, *, memory_budget_bytes):

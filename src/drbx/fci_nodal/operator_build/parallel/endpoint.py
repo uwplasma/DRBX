@@ -4,6 +4,7 @@ from scipy import sparse
 from scipy.sparse.linalg import factorized
 from scipy.spatial import cKDTree
 
+from ...evaluators.magnetic_field import unit_field_divergence
 from ...operators.nodal.nodal_layout import wall_points
 from ...operators.nodal.sbp_operators import radial_block
 
@@ -206,7 +207,7 @@ def write_endpoint(writer, layout, edges, owners, perp, evaluator, budget):
         block = slice(first,first+2048)
         md = evaluator.derivatives(points[block])
         direction[block] = md['b']
-        divb[block] = md['divB']/md['M']-md['along_logmag']
+        divb[block] = unit_field_divergence(md)
     jac = np.concatenate([np.asarray(perp.read(i,leaves=('jac',))['jac']) for i in range(len(owners))])
     nc = layout.blocks[0].n_nodes
     jac[:,:nc] /= layout.node_u[:nc]

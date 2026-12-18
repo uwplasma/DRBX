@@ -2,10 +2,8 @@ import numpy as np
 from ..operators.nodal.nodal_layout_specs import build_zernike_core_ring_layout
 
 
-def build(N, layout_builder=build_zernike_core_ring_layout):
-    if layout_builder is None:
-        layout_builder = build_zernike_core_ring_layout
-    l = layout_builder(N, n_eta=N)
+def build(N, *, eta_planes):
+    l = build_zernike_core_ring_layout(N, n_eta=eta_planes)
     core = l.blocks[0]
     # Core quadrature is Gauss in s=r^2. Cumulative weights give a positive
     # dual annulus per Gaussian radius, containing its node, with area=wxy.

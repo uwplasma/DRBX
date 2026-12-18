@@ -49,7 +49,7 @@ class CaseOptions:
         for option in (self.polygon, self.parallel, self.perpendicular):
             if (option.resolution, option.symmetry, option.field_periods) != layout:
                 raise ValueError("Stage resolution, symmetry and physical periods must agree")
-        if (self.parallel.eta_planes, self.perpendicular.n_eta) != (e, e):
+        if (self.polygon.planes, self.parallel.eta_planes, self.perpendicular.n_eta) != (e, e, e):
             raise ValueError("Stage plane counts must agree")
         parts = self.owner_parts
         if type(parts) is not int or parts < 1:
@@ -101,6 +101,7 @@ def _case_lock(case):
 
 def _settings(name, *, device, stage_threads=2, host_cpu_devices=1):
     threads = str(stage_threads)
+    jaxlib = tuple(map(int, version("jaxlib").split(".")[:2]))
     settings = {
         **{key: threads for key in ("NPROC", "OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS",
                                   "MKL_NUM_THREADS", "VECLIB_MAXIMUM_THREADS", "NUMEXPR_NUM_THREADS",
@@ -108,8 +109,6 @@ def _settings(name, *, device, stage_threads=2, host_cpu_devices=1):
         "TF_NUM_INTEROP_THREADS": "1",
         "JAX_PLATFORMS": "cpu",
         "JAX_ENABLE_X64": "true",
-        "JAX_ENABLE_COMPILATION_CACHE": "false",
-        "DRBX_DISABLE_COMPILATION_CACHE": "1",
         "CUDA_VISIBLE_DEVICES": "",
         "XLA_FLAGS": f"--xla_force_host_platform_device_count={host_cpu_devices}",
     }
@@ -118,10 +117,15 @@ def _settings(name, *, device, stage_threads=2, host_cpu_devices=1):
         settings.update(JAX_PLATFORMS="cuda,cpu", XLA_PYTHON_CLIENT_PREALLOCATE="false",
                         JAX_BCOO_CUSPARSE_LOWERING="true")
         settings.pop("CUDA_VISIBLE_DEVICES")
+        # Capture eligible PCG loops without overriding explicit compiler policy.
+        if (host_cpu_devices == 1 and jaxlib >= (0, 12)
+                and "xla_gpu_enable_command_buffer" not in os.environ.get("XLA_FLAGS", "")):
+            settings["XLA_FLAGS"] += " --xla_gpu_enable_command_buffer=+WHILE"
     if name in ("mms_run", "physical_run"):
         settings["XLA_FLAGS"] = f"{os.environ.get('XLA_FLAGS', '')} {settings['XLA_FLAGS']}".lstrip()
-        if tuple(map(int, version("jaxlib").split(".")[:2])) >= (0, 10):
-            del settings["JAX_ENABLE_COMPILATION_CACHE"], settings["DRBX_DISABLE_COMPILATION_CACHE"]
+    # Both workers inherit the parent process cache policy on supported runtimes.
+    if jaxlib < (0, 10):
+        settings.update(JAX_ENABLE_COMPILATION_CACHE="false", DRBX_DISABLE_COMPILATION_CACHE="1")
     return settings
 
 
@@ -171,7 +175,7 @@ def run_mms(case_dir, mms_options, *, stage_threads=2, build_options=None, refer
     from ._rank_launch import scheduler_options
     from .storage import CaseReader
     from ..mms.restart import segment_controls
-    from ..options import validate_face_record_chunk, validate_mms_device
+    from ..options import validate_dt_scale, validate_face_record_chunk, validate_mms_device
 
     directory = Path(case_dir).resolve()
     options = dict(mms_options)
@@ -182,6 +186,8 @@ def run_mms(case_dir, mms_options, *, stage_threads=2, build_options=None, refer
         raise ValueError("Invalid MMS launch mode")
     validate_mms_device(device, launch)
     validate_face_record_chunk(options.get("face_record_chunk"))
+    validate_dt_scale(options.setdefault("dt_scale", 1.0))
+    options["dt_scale"] = float(options["dt_scale"])
     if type(stage_threads) is not int or stage_threads < 1:
         raise ValueError("stage_threads must be a positive integer")
     scheduler_options(options, owners=True)
@@ -191,7 +197,14 @@ def run_mms(case_dir, mms_options, *, stage_threads=2, build_options=None, refer
     options["runtime"].check_manufactured()
     with _case_lock(directory):
         case = directory/"case.nc"
+        if not case.is_file():
+            raise ValueError(f"No published case at {directory}. Run drbx build with this deck first.")
         with CaseReader(case) as reader:
+            if build_options is not None:
+                from .pipeline import settings
+
+                if reader.metadata["scientific_settings"] != settings(build_options):
+                    raise ValueError("Built case scientific settings differ from the deck")
             parts = reader.metadata["owners"]
             case_id = reader.case_id
         runtime = options["runtime"]

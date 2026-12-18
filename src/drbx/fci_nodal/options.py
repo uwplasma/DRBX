@@ -18,6 +18,11 @@ PRESCRIBED_WALL_HEAT_FLUX = 'prescribed_wall_heat_flux'
 FIELD_PROFILE_NAMES = (WALL_FLAT_TEMPERATURE, PRESCRIBED_WALL_HEAT_FLUX)
 
 
+def validate_dt_scale(value):
+    if type(value) not in (int, float) or not 0 < value <= 1:
+        raise ValueError("[mms] dt_scale must be a finite number in (0, 1]")
+
+
 def validate_face_record_chunk(value):
     if value is not None and (type(value) is not int or value < 1):
         raise ValueError("[mms] face_record_chunk must be a positive integer")
@@ -153,13 +158,20 @@ class PolygonBuildOptions:
     trace_sizing_workers: int = 127
     trace_substeps: int = DEFAULT_POLYGON_TRACE_SUBSTEPS
     trace_batch_size: int | None = None
+    eta_planes: int | None = None
+
+    @property
+    def planes(self):
+        return self.resolution if self.eta_planes is None else self.eta_planes
 
     def __post_init__(self):
         if self.symmetry not in ("nfp", "none") or self.field_periods < 1:
             raise ValueError("Expected nfp or none and positive physical field periods")
         if self.resolution <= self.rings or self.rings < 2:
             raise ValueError("The source disk needs two certified rings and a positive inner radius")
-        if self.resolution % self.copies:
+        if type(self.planes) is not int or self.planes < 4:
+            raise ValueError("eta_planes must be an integer of at least four")
+        if self.planes % self.copies:
             raise ValueError("Eta planes must divide into whole copies")
         if self.trace_sizing_workers < 1:
             raise ValueError("Trace sizing needs a positive worker count")
@@ -171,6 +183,9 @@ class PolygonBuildOptions:
     def numerical_options(self):
         options = asdict(self)
         options.pop("trace_batch_size")
+        # Keep the existing case and trace identity when both grid sizes agree.
+        if self.planes == self.resolution:
+            options.pop("eta_planes")
         return options
 
     @property
@@ -179,7 +194,7 @@ class PolygonBuildOptions:
 
     @property
     def source_planes(self):
-        return self.resolution // self.copies
+        return self.planes // self.copies
 
     @property
     def period_angle(self):
@@ -201,7 +216,9 @@ class PolygonBuildOptions:
     def max_rays(self):
         if self.ray_budget is not None:
             return self.ray_budget
-        return 1_200_000 if self.resolution == 48 else 2_200_000
+        base = 1_200_000 if self.resolution == 48 else 2_200_000
+        # The ray ledger covers all source planes, including partial multiples of N.
+        return (base * self.planes + self.resolution - 1) // self.resolution
 
 
 DEFAULT_POLYROUTE_OPTIONS = PolygonBuildOptions()

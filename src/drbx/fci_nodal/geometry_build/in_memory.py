@@ -8,7 +8,7 @@ import numpy as np
 from ..build_mesh import current_mesh
 from .clipping import tiles
 from .clipping_primitives import disk
-from .context import layout_context
+from .dual_cells import build as build_cells
 from .indexed import IndexedGeometry, RowBlocks
 from .indexed_kernels import IndexedKernels, topology
 
@@ -29,8 +29,8 @@ def build_indexed_geometry(options, *, evaluator, polygon_faces, polygon_wall,
     p = options.field_periods if options.symmetry == 'nfp' else 1
     if options.symmetry not in ('none', 'nfp') or options.field_periods <= 0:
         raise ValueError('Invalid field symmetry or field-period count')
-    if n <= 0 or n != options.planes or n % p:
-        raise ValueError('Cubic layout requires E=N divisible by the replication count')
+    if n <= 0 or options.planes < 4 or options.planes % p:
+        raise ValueError('Layout requires at least four eta planes divisible by the replication count')
     if not 2 <= options.polygon_rings < n:
         raise ValueError('The polygon band must leave a positive inner radius')
     if min(options.angular_subdivisions, options.geometry_capacity, options.trace_substeps) < 1:
@@ -45,14 +45,14 @@ def build_indexed_geometry(options, *, evaluator, polygon_faces, polygon_wall,
     ev = copy(evaluator)
     ev._evaluate = ev.fn
     ev.beta_min, ev.beta_max = np.inf, -np.inf
-    ns = layout_context(n)
+    layout, cells = build_cells(n, eta_planes=options.planes)[:2]
     angles = options.angular_subdivisions * n
     xy, _, triangles = disk(n, angles)
     # The polygon stage has already supplied the entire outer band. Vertices
     # needed at its inner seam are included by the bulk triangles' own halos.
     band = source_band(xy, triangles, n, options.polygon_rings, angles)
     triangles = triangles[~band]
-    tile_grid = tiles(ns['build']()[1], n, options.angular_subdivisions)
+    tile_grid = tiles(cells, n, options.angular_subdivisions)
     per_triangle = 24 * 1024  # candidate, clip and packed-quadrature workspace estimate
     # Tile boundaries follow source triangles, independently of the physical mesh.
     width = min(options.geometry_capacity, max(1, len(triangles)))
@@ -66,7 +66,7 @@ def build_indexed_geometry(options, *, evaluator, polygon_faces, polygon_wall,
     kernels = IndexedKernels(ev, options, mesh, tile_grid)
     sharding = indexed.waves[0][0].sharding
     source, used = [], 0
-    for plane in range(n // p):
+    for plane in range(options.planes // p):
         eta = jax.device_put(np.full(mesh.size, (plane + 1) * kernels.hop), sharding)
         observations = None
         if indexed.trace_batches and (
@@ -86,4 +86,4 @@ def build_indexed_geometry(options, *, evaluator, polygon_faces, polygon_wall,
             blocks.extend(new)
         del observations
         source.append(RowBlocks(blocks, 11))
-    return IndexedGeometry(options, ns['P'], polygon_faces, polygon_wall, source)
+    return IndexedGeometry(options, layout.P, polygon_faces, polygon_wall, source)

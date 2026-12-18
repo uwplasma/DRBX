@@ -28,7 +28,7 @@ def blob(coords, physical):
 
 
 def setup(options, inputs):
-    """Load the case and return (resolution, force, raw, project, stage, initial state)."""
+    """Load the case and return (resolution, force, raw, update, stage, initial state)."""
     import jax
     import jax.numpy as jnp
     import numpy as np
@@ -52,9 +52,9 @@ def setup(options, inputs):
         if expected is not None and expected != reader.case_id:
             raise ValueError("The selected case changed before the physical run")
         layout = case_layout(reader.metadata)
-        resolution = load_case_resolution(reader, runtime, devices=devices, ampere_preconditioner="shifted")
+        resolution = load_case_resolution(reader, runtime, devices=devices, ampere_preconditioner="shifted", wall_law=law)
     switches = Switches(em="on", wall=law)
-    raw, force, project = owner_actions(resolution, switches=switches, optimistic_recovery=True)
+    raw, force, update = owner_actions(resolution, switches=switches, optimistic_recovery=True)
 
     @cache
     def full_actions():
@@ -71,7 +71,21 @@ def setup(options, inputs):
                         for owner, ids in nodes.ids_by_owner.items()}, resolution.q.mesh)
     neutral = jnp.asarray([*background, 0., 0., 0.])
     u = jax.jit(lambda c, active: jnp.where(active[:, None], blob(c, physical), neutral))(coords, resolution.node_active)
-    return resolution, force, raw, project, stage, project(u, stage)
+    from ..drb.walls import compatible_state
+    return resolution, force, raw, update, stage, compatible_state(u, plan, stage.wall)
+
+
+def _bound_record(bound, plan):
+    """Represent an unbounded step for disabled diffusion as JSON null."""
+    import numpy as np
+
+    result = {k: np.asarray(_local(v)).tolist() for k, v in bound.items()}
+    for name, start in (("bounds_n_Te_Ti", 0), ("bounds_Vi_Ve", 3)):
+        if name in result:
+            for i, value in enumerate(result[name]):
+                if np.isposinf(value) and plan.chi[start + i] == 0:
+                    result[name][i] = None
+    return result
 
 
 def save_step(folder, resolution, u, *, step, time, wall_law=None):
@@ -109,11 +123,14 @@ def run(options, out, inputs):
     import numpy as np
 
     from ..drb.owner_operator import owner_step, owner_timestep
+    from ..drb.walls import compatible_state
 
     physical = options["physical"]
-    resolution, force, _, project, stage, u = setup(options, inputs)
+    resolution, force, _, update, stage, u = setup(options, inputs)
     bound, dt = owner_timestep(resolution)
     dt = float(_local(dt))
+    if not np.isfinite(dt) or dt <= 0:
+        raise ArithmeticError("The owner time step must be finite and positive")
     steps, end = physical["steps"], physical.get("end_time")
     if end is not None and not isfinite(end):
         raise ValueError("end_time must be finite")
@@ -122,10 +139,9 @@ def run(options, out, inputs):
         result, aux = jax.block_until_ready(force(u, m))
         return result, _solver_scalars(aux)
 
-    check = jax.jit(lambda u: jnp.all(jnp.isfinite(u)) & jnp.all(u[:, :3] > 0))
 
-    def observe(u):
-        if not bool(_local(check(u))):
+    def observe(valid):
+        if not bool(_local(valid)):
             raise ArithmeticError("Nonfinite or nonpositive owner state")
 
     H = resolution.plan.wall_ops.H
@@ -133,7 +149,7 @@ def run(options, out, inputs):
     t, start, every = 0., 0, physical.get("history_every")
     if physical.get("restart") is not None:
         u, t, start = load_step(Path(physical["restart"]), resolution, [*physical["background"], 0., 0., 0.],
-                                wall_law=physical["wall_law"], project=lambda x: project(x, stage))
+                                wall_law=physical["wall_law"], project=lambda x: compatible_state(x, resolution.plan, stage.wall))
     if (end is None and steps < start) or (end is not None and end < t):
         raise ValueError("Requested endpoint is before the saved step or time")
     start_time, step = t, start
@@ -143,7 +159,7 @@ def run(options, out, inputs):
         if not isfinite(h) or t + h <= t:
             raise ArithmeticError("Physical timestep cannot advance time")
         begin = perf_counter()
-        u, info, _ = owner_step(rhs, u, t, h, prepare=lambda _: stage, project=project, observe=observe, m0=stage)
+        u, info, _ = owner_step(rhs, u, t, h, prepare=lambda _: stage, update=update, observe=observe, m0=stage)
         seconds.append(perf_counter() - begin)
         step += 1
         t += h
@@ -159,5 +175,5 @@ def run(options, out, inputs):
     summary = out/"result.json"
     write_json(summary, dict(time=t, steps=step, dt=dt, start_step=start, start_time=start_time,
                              step_seconds=seconds, particles=particles, solves=solves,
-                             positivity_bound={k: np.asarray(_local(v)).tolist() for k, v in bound.items()}))
+                             positivity_bound=_bound_record(bound, resolution.plan)))
     return {"owner_state": out/"owners", "summary": summary}, 0

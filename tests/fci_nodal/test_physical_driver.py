@@ -17,7 +17,7 @@ def test_deck_sets_physics_and_starts_the_physical_run(tmp_path, monkeypatch):
     deck = write_deck(tmp_path, tables='[physics]\ntau = 2.0\nmu = 400.0\nnu = 0.01\n'
                       'chi = [1, 2, 3, 4, 5, 6]\n' + PHYSICAL)
     _, config = load_deck(deck)
-    monkeypatch.setattr(nodal_deck, "_check_publication", lambda *_: None)
+    monkeypatch.setattr(nodal_deck, "_verify_publication", lambda *_: None)
     (tmp_path/"case").mkdir()
     (tmp_path/"case/case.nc").touch()
     calls = {}
@@ -139,3 +139,15 @@ def test_restart_uses_remaining_time_and_current_step_bound(tmp_path, monkeypatc
     for steps, end in [(2, None), (None, .25)]:
         with pytest.raises(ValueError, match="before"):
             driver.run(dict(physical=dict(physical, steps=steps, end_time=end)), tmp_path, {})
+
+
+def test_only_disabled_diffusion_is_null_in_json():
+    from types import SimpleNamespace
+
+    from drbx.fci_nodal.case._physical_run import _bound_record
+
+    bound = dict(bounds_n_Te_Ti=[np.inf, .1, np.nan], bounds_Vi_Ve=[np.inf, np.inf])
+    record = _bound_record(bound, SimpleNamespace(chi=[0, 1, 0, 1, 0, .06]))
+    assert record["bounds_n_Te_Ti"][:2] == [None, .1]
+    assert np.isnan(record["bounds_n_Te_Ti"][2])
+    assert record["bounds_Vi_Ve"] == [np.inf, None]

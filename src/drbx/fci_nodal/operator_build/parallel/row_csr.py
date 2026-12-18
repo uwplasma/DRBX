@@ -65,10 +65,10 @@ class RowCSR:
             a, b = max(lo, start), min(hi, stop)
             if a >= b:
                 continue
-            local = np.asarray(ptr[a-start:b-start+1])
+            local = np.asarray(ptr)[a-start:b-start+1]
             first, last = int(local[0]), int(local[-1])
             blocks.append(sparse.csr_matrix(
-                (np.asarray(data[first:last]), np.asarray(indices[first:last]), local - first),
+                (np.asarray(data)[first:last], np.asarray(indices)[first:last], local - first),
                 shape=(b-a, self.shape[1])))
         if not blocks:
             return sparse.csr_matrix((hi-lo, self.shape[1]), dtype=self.dtype)

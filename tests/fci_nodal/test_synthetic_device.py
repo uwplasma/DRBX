@@ -128,6 +128,22 @@ def test_published_case_is_deterministic(device_case):
         assert reader.case_id == before
 
 
+def test_published_hits_follow_the_wall_trace_planes(device_case):
+    from drbx.fci_nodal.case.reference import wall_geometry
+
+    case, _ = device_case
+    assert not (case / "tracing" / "wall_rows.npz").exists()
+    with CaseReader(case / "case.nc") as reader:
+        width = reader.metadata["nodes_per_plane"]
+        nodes = width * reader.metadata["eta_planes"]
+        for owner in range(reader.metadata["owners"]):
+            points, launches = wall_geometry(reader, owner)
+            trace = read_csr(reader, "parallel/wall_hits/trace", owner, nodes)
+            assert trace.shape[0] == len(points) == len(launches)
+            np.testing.assert_array_equal(trace.indices // width,
+                                          np.repeat(launches // width, np.diff(trace.indptr)))
+
+
 PHYSICAL = dict(center=(.5, 0.), width=.15, amplitude=(.5, 0., 0.), background=(1., 1., 1.), wall_law="floating_wall")
 
 
@@ -140,20 +156,20 @@ def blob_case(device_case):
 
     runtime = RuntimeOptions(resolution=16, symmetry="nfp", field_periods=8)
     inputs = dict(case=device_case[0] / "case.nc")
-    resolution, force, _, project, stage, u = setup(dict(runtime=runtime, physical=PHYSICAL), inputs)
+    resolution, force, _, update, stage, u = setup(dict(runtime=runtime, physical=PHYSICAL), inputs)
     options = dict(runtime=runtime, physical=dict(PHYSICAL, amplitude=(0., 0., 0.)))
     background = setup(options, inputs)[-1]
-    return resolution, force, project, stage, u, background, float(owner_timestep(resolution)[1])
+    return resolution, force, update, stage, u, background, float(owner_timestep(resolution)[1])
 
 
 def advance(case, u, steps, plan=None):
     from drbx.fci_nodal.drb.owner_operator import owner_step
 
-    resolution, force, project, stage, *_, dt = case
+    resolution, force, update, stage, *_, dt = case
     plan = resolution.plan if plan is None else plan
     for _ in range(steps):
         u = owner_step(lambda v, m: (force(v, m, plan=plan)[0], None), u, 0., dt, prepare=lambda _: stage,
-                       project=lambda v, m: project(v, m, plan=plan), observe=lambda _: None, m0=stage)[0]
+                       update=update, observe=lambda _: None, m0=stage)[0]
     return u
 
 
@@ -168,12 +184,15 @@ def test_deck_runs_a_seeded_blob(device_case):
     case, deck = device_case
     physical = deck.parent / "physical.toml"
     physical.write_text(deck.read_text().replace("[mms]\nstop_after_first = true\n", "")
+                        + "\n[physics]\nchi = [0.01, 400.0, 11.0, 0.0, 0.0, 0.06]\n"
                         + "\n[physical]\ncenter = [0.5, 0.0]\nwidth = 0.15\nsteps = 3\n")
     assert main(["run", str(physical)]) == 0
     (result,) = (case / "physical_run").glob("*/result.json")
     summary = json.loads(result.read_text())
     assert summary["steps"] == len(summary["step_seconds"]) == 3 and len(summary["particles"]) == 4
-    assert summary["dt"] > 0 and np.isfinite(summary["particles"]).all()
+    assert 0 < summary["dt"] < np.inf and np.isfinite(summary["particles"]).all()
+    assert summary["positivity_bound"]["bounds_Vi_Ve"] == [None, None]
+    assert np.isfinite(summary["positivity_bound"]["bounds_n_Te_Ti"]).all()
     assert (result.parent / "owners" / "owner0000" / "nodal_state.npy").is_file()
 
 

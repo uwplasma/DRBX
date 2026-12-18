@@ -11,7 +11,7 @@ from .limiter_extrema import csr_extrema, interval_extrema
 @dataclass(frozen=True)
 class OwnerLimiterGraph:
     K:object
-    row:object
+    row:object  # CSR entry rows, or the inverse row permutation for grouped bounds.
     i:object
     j:object
     v:object
@@ -20,7 +20,7 @@ class OwnerLimiterGraph:
     edge_valid:object
     j_nodes:object
     j_edges:object
-    interval_slots:object=None
+    interval_tables:object=None
     interval_levels:int=0
 
 
@@ -115,7 +115,7 @@ def _shared_diffusion(graph, heat, edges, u, chi, mass, stiffness):
     def bounds(g, x):
         col, ptr = g.K.arrays[1][0], g.K.arrays[2][0]
         if g.interval_levels:
-            return interval_extrema(x, x, g.row[0], g.interval_slots[0], ptr, col, g.interval_levels)
+            return interval_extrema(x, x, g.row[0], g.interval_tables, ptr, col, g.interval_levels)
         return csr_extrema(x, x, g.row[0], col)
 
     mn, mx = (jnp.column_stack((a[:, 0], b[:, 0], a[:, 1]))
@@ -168,7 +168,7 @@ def owner_action(graph,u,chi,mass,*,stiffness=None):
     def flux(row,col,send,perm,i,v,u,uj,chi,slots,ptr):
         idx=_expand(u,send,graph.K.delta,mesh)[perm[0]]
         if graph.interval_levels:
-            mn, mx = interval_extrema(u, idx, row[0], slots[0], ptr[0], col[0], graph.interval_levels)
+            mn, mx = interval_extrema(u, idx, row[0], slots, ptr[0], col[0], graph.interval_levels)
         else:
             mn, mx = csr_extrema(u, idx, row[0], col[0])
         f=v[0,:,None]*chi*(u[i[0]]-uj)
@@ -176,9 +176,9 @@ def owner_action(graph,u,chi,mass,*,stiffness=None):
     def mapped(fn,inputs,output):
         return jax.shard_map(fn,mesh=mesh,in_specs=inputs,out_specs=output,check_vma=False)
     spec=P('records')
-    mn,mx,f=mapped(flux,(spec,)*8+(P(),spec if graph.interval_levels else None,spec),(spec,)*3)(
+    mn,mx,f=mapped(flux,(spec,)*8+(P(),P() if graph.interval_levels else None,spec),(spec,)*3)(
         graph.row,graph.K.arrays[1],graph.K.arrays[6],graph.K.arrays[8],
-        graph.i,graph.v,u,take_requests(mesh,graph.j_nodes,u),chi,graph.interval_slots,graph.K.arrays[2])
+        graph.i,graph.v,u,take_requests(mesh,graph.j_nodes,u),chi,graph.interval_tables,graph.K.arrays[2])
     fj=take_requests(mesh,graph.j_edges,f)
 
     def budgets(i,j,u,high,diag,mn,mx,f,fj,chi):

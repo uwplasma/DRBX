@@ -1,7 +1,6 @@
 """Build SBP metric slabs and periodic face coefficients on the build owner."""
 import jax
 import jax.numpy as jnp
-from jax.sharding import PartitionSpec
 
 import numpy as np
 
@@ -73,63 +72,6 @@ class PerpendicularGeometry:
                 local_array = xp.concatenate((left, local_array, right))
             values[name] = local_array
         return values
-
-    def read_window(self, name, begin, end):
-        """Collect only the requested periodic plane span from its source shards."""
-        from ...build_mesh import current_mesh
-
-        planes = np.arange(begin, end, dtype=int) % self.layout.n_eta
-        if not len(planes):
-            raise ValueError("Perpendicular windows require a positive number of planes")
-        sample = self._slabs[0][name]
-
-        def spans(ids):
-            owners = np.searchsorted(self.edges, ids, side="right") - 1
-            breaks = np.flatnonzero((np.diff(owners) != 0) | (np.diff(ids) != 1)) + 1
-            for group in np.split(np.arange(len(ids)), breaks):
-                first, last = int(group[0]), int(group[-1])
-                owner = owners[first]
-                yield self._slabs[owner][name], ids[first]-self.edges[owner], ids[last]-self.edges[owner]+1
-
-        if not isinstance(sample, jax.Array):
-            return np.concatenate([x[lo:hi] for x, lo, hi in spans(planes)])
-
-        def placed(array, lo, hi, device):
-            # Slicing across a partitioned eta axis can otherwise collect the
-            # full tensor. Intersect the request with its addressable rectangles.
-            result = None
-            shape = (int(hi-lo), *array.shape[1:])
-            for shard in array.addressable_shards:
-                if shard.replica_id:
-                    continue
-                bounds = [axis.indices(n) for axis, n in zip(shard.index, array.shape, strict=True)]
-                start, stop, _ = bounds[0]
-                a, b = max(start, lo), min(stop, hi)
-                if a >= b:
-                    continue
-                piece = jax.device_put(shard.data[a-start:b-start], device)
-                if piece.shape == shape:
-                    return piece
-                if result is None:
-                    result = jnp.empty(shape, dtype=array.dtype, device=device)
-                target = (slice(a-lo, b-lo), *(slice(u, v) for u, v, _ in bounds[1:]))
-                result = result.at[target].set(piece)
-            return result
-
-        mesh = current_mesh()
-        devices = (jax.local_devices()[0],) if mesh is None else tuple(mesh.devices.flat)
-        # Keep divisible windows plane-sharded. An uneven short window is
-        # collected once before the coefficient kernel redistributes its nodes.
-        if len(planes) % len(devices):
-            devices = devices[:1]
-        blocks = []
-        for ids, device in zip(np.split(planes, len(devices)), devices, strict=True):
-            pieces = [placed(x, lo, hi, device) for x, lo, hi in spans(ids)]
-            blocks.append(pieces[0] if len(pieces) == 1 else jnp.concatenate(pieces))
-        if len(blocks) == 1:
-            return blocks[0]
-        partition = jax.sharding.NamedSharding(mesh, PartitionSpec(mesh.axis_names[0]))
-        return jax.make_array_from_single_device_arrays((len(planes), *sample.shape[1:]), partition, blocks)
 
     def read_owner_sbp(self, owner, *, edges):
         if tuple(edges) != self.edges:

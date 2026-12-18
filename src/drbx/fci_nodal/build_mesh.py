@@ -26,3 +26,11 @@ def build_mesh(devices):
         yield mesh
     finally:
         _active.reset(token)
+
+
+def local_prefix(block, count):
+    """Trim one CPU producer's padded output without specializing JAX on count."""
+    if len(block) == count:
+        return block
+    # Detach the live rows so small windows cannot retain a full padded batch.
+    return jax.device_put(np.asarray(block)[:count].copy(), block.device)

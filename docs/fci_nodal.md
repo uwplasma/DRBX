@@ -65,9 +65,9 @@ coefficient of parallel advection implies; the code does not record \(L\).
 `case/_wall_data.py`). `RuntimeOptions` refuses anything else with
 `Supported model parameters require tau=1 and mu=1836`.
 
-| \(\tau\) | \(\mu\) | \(\nu\) | \(\hat\beta\) | \(\chi\): \(n, T_e, T_i, V_{\parallel i}, V_{\parallel e}, \omega\) | \(D\): \(n, T_e, T_i, \omega\) |
+| \(\tau\) | \(\mu\) | \(\nu\) | \(\hat\beta\) | \(\chi\): \(n, T_e, T_i, V_{\parallel i}, V_{\parallel e}, \omega\) | \(D\): \(n, T_e, T_i, V_{\parallel i}, V_{\parallel e}, \omega\) |
 | ---: | ---: | ---: | ---: | --- | --- |
-| 1 | 1836 | 0.0027 | 19.29 | 0.01, 400, 11, 5.6, 180, 0.06 | (1, 1.2, 1.4, 0.8) × 10⁻⁵ |
+| 1 | 1836 | 0.0027 | 19.29 | 0.01, 400, 11, 5.6, 180, 0.06 | (1, 1.2, 1.4, 0, 0, 0.8) × 10⁻⁵ |
 
 **Absent from the model:** electron–ion energy exchange; temperature-dependent
 resistivity (\(\nu\) is constant) and parallel conduction (\(\chi\) is constant,
@@ -87,10 +87,14 @@ as in the magnetic-presheath conditions of Loizu et al., Phys. Plasmas 19,
 \(n = T_e = T_i = 1\), with its wall matrix built at \(\tau = 1\)
 (`case/_wall_data.py`); it is not a sheath model.
 
-**Time step.** SSPRK3 (Shu–Osher) with
-\(\Delta t = 0.9\min_{f\in\{n,T_e,T_i\}}\min_i H_{p,i}/(\chi_f d_{f,i})\), the
-forward-Euler bound of the AFC low-order parallel diffusion, \(d_{f,i}\) the field-specific
-diagonal (`drb/afc.py`, `owner_timestep`). There is no advective, E×B,
+**Time step.** SSPRK3 (Shu–Osher) uses 0.9 times the smaller of the scalar
+positivity bound and the parallel velocity diffusion bound, multiplied by
+`mms.dt_scale` (default 1). The scalar bound is
+\(\min_{f\in\{n,T_e,T_i\}}\min_i H_{p,i}/(\chi_f d_{f,i})\), with the
+field-specific low-order diffusion diagonal \(d_{f,i}\). The velocity bound is
+\(\min_{f\in\{V_i,V_e\}} 2/(\chi_f\max_i\sum_j |K_{D,ij}|/m_i)\), with Dirichlet
+stiffness \(K_D\) and mass \(m_i\) (`drb/owner_operator.py`, `owner_timestep`).
+The last step to each target is shortened as needed. There is no advective, E×B,
 curvature, electron-wave or Alfvén limit. The MMS targets are \(t = 6.906\times10^{-4}\) and \(t = 5\times10^{-3}\).
 
 ## Device inputs and symmetry
@@ -112,11 +116,11 @@ Use a TOML deck with `[model] backend = "fci_nodal"`. The
 
 | Deck table | Settings |
 | --- | --- |
-| `[fci_nodal]` | `case_dir` holds build and run products. `resolution` sets the nodal resolution and number of eta planes. `symmetry` and `field_periods` set the geometry layout. `owners` sets the number of owner slabs and defaults to one. `threads` is a positive integer and defaults to two. |
+| `[fci_nodal]` | `case_dir` holds build and run products. `resolution` sets the perpendicular resolution. The full-turn plane count `eta_planes` defaults to `resolution`. `symmetry` and `field_periods` set the geometry layout. `owners` sets the number of owner slabs and defaults to one. `threads` is a positive integer and defaults to two. |
 | `[geometry]` | Device paths and currents, polygon `rings` and `polygon_trace_substeps`, dense metric `resolution`, fixed map and fit settings. |
 | `[field_filter]` | `max_harmonic_per_period`, `samples_per_period` and `table_grid` set the shared field table. |
 | `[physics]`, `[physical]` | `[physical]` replaces the manufactured run with a seeded initial-value run; `[physics]` sets its coefficients. See [Physical runs](#physical-runs). |
-| `[mms]` | `wall_law` selects `conducting_wall` or `floating_wall`. `field_profile` selects `wall_flat_temperature` or `prescribed_wall_heat_flux`. `max_steps` caps the advance. `capture_static_rhs` records the initial RHS. The owner launch and device settings select how the advance runs. |
+| `[mms]` | `wall_law` selects `conducting_wall` or `floating_wall`. `field_profile` selects `wall_flat_temperature` or `prescribed_wall_heat_flux`. `max_steps` caps the advance. `dt_scale = 0.5` halves the nominal timestep. `capture_static_rhs` records the RHS on the exact solution at the first milestone. The owner launch and device settings select how the advance runs. |
 
 Set the MAKEGRID and vessel paths in `examples/inputs/fci_nodal_mms.toml`.
 The example uses the shipped vessel and an external MAKEGRID archive.
@@ -152,7 +156,7 @@ settings, device-input digests and stored operator contents.
 In Python, `build_case(options, case_dir)` returns the published NetCDF path.
 `run_mms(case_dir, mms_options, build_options=options)` uses that file and
 regenerates the requested manufactured profile from the original device inputs
-and tracing checkpoints. It returns the owner state directory and summary fields.
+and fitted field checkpoint. It returns the owner state directory and summary fields.
 
 Set `[field_filter].filter_map = true` only for filtered verification
 geometry. It keeps the field filter’s eta harmonics in the solved map’s
@@ -173,7 +177,7 @@ operator assembly in memory.
 | `case.nc:/grid` | Resolution, symmetry, period count `nfp` and owner plane boundaries |
 | `case.nc:/shared` | Model parameters, reference magnetic field and perpendicular penalties |
 | `owners/<id>/layout` | Record and wall-hit ownership |
-| `owners/<id>/parallel/{nodal,faces,wall_hits,mass_solve}` | Sparse weak forms, face quadrature, interpolation, wall observations and local mass factors |
+| `owners/<id>/parallel/{nodal,faces,wall_hits,mass_solve}` | Sparse weak forms, face quadrature, interpolation, wall observations, merged hit coordinates, launch node IDs and local mass factors |
 | `owners/<id>/endpoint` | Weak mapped gradient, surface trace, wall traction and heat transfer, quadrature weights and electron heat stiffness |
 | `owners/<id>/{perpendicular,mass,wall,limiter,electron_limiter}` | Metric and SBP coefficients, parallel mass, boundary maps and flux-correction connectivity |
 
@@ -182,16 +186,18 @@ The paired parallel gradient and divergence use the perpendicular mass and the
 same weak gradient and wall trace. Wall fluxes use a 4 × 4 surface rule per
 angular cell. Electron heat diffusion includes the traced cut-segment energy
 and its prescribed surface load. Algebraic flux correction uses the stiffness
-of each scalar, and the step size is 0.9 times the smallest scalar positivity
-bound. This operator layout requires a v3 case and a fresh trace. For the first
-build after upgrading, point the deck's `case_dir` at a new directory and run
-`drbx build`. Subsequent builds can resume from the new tracing checkpoints.
+of each scalar. The v4 case stores the wall geometry needed for MMS. Rebuild older
+`case.nc` files with `drbx build`. Matching v3 tracing checkpoints can be
+reused. For earlier trace formats, start in a new case directory.
 Each owner also stores its rows of the nodal transposes `CT` and `BT`.
 The Dirichlet stiffness includes the wall contribution. The velocity update
 combines the prescribed wall load and stiffness action before dividing by
 the perpendicular mass.
-MMS restores the fitted continuous field and replays the ray checkpoints to recover
-physical wall hit points before advancing the selected wall law.
+MMS restores the fitted continuous field from the header of `tracing/calls.journal`.
+Each rank reads `points` (three logical coordinates) and `launch_nodes` (global
+node indices) for its owners in the same order as the wall trace rows.
+The manufactured field and wall fluxes are evaluated for the selected profile.
+MMS does not read ray frames or reassemble polygons.
 
 Polygon construction keeps its meshes, quadrature, wall rows and repaired
 geometry in the build process. Dense ray checkpoints live in the case's
@@ -201,8 +207,8 @@ metric, sampled field table, interpolation coefficients and magnetic-field
 normalization once. Its SHA-256 digest binds this fit to `case.nc`. After
 flushing a complete call, the controller appends its seed keys, byte ranges
 and checksums. A restart restores the same fitted field, recomputes the
-polygons and replays the committed rays in their original order. A read-only
-replay checks the original inputs and fit identity.
+polygons and replays the committed rays in their original order. The build
+checks the original inputs and fit identity before resuming.
 
 Before wall refinement, the builder selects in-scope cell sides with more than
 1% unresolved flux and no positive plane-seeded wall flux. It replaces those
@@ -218,17 +224,48 @@ the fans for replacement rows and retained rows with newly resolved barycentres.
 solution by field and region at each reached target. It records the first step
 wall time and the mean over subsequent steps, excluding target diagnostics.
 
+During an advance, each stage uses the previous stage's vector potential and
+polarization solution as initial guesses. The first stage starts from zero.
+The solver uses a guess only if it reduces the initial residual and keeps
+the convergence tolerance relative to the current right hand side. A root
+retry uses the same inputs as the first attempt.
+
+The plane preconditioners eliminate ring blocks from the wall toward
+the core. This keeps the core coupling local. A single owner stores only
+the suffix of blocks needed by any plane, dropping exact zeros. Multiple
+owners pad the coupling to a common size. The conjugate gradient loop
+tests the residual before applying the preconditioner, including when
+the initial guess already meets the tolerance.
+
+Polarization applies the SBP energy form directly to both the current wall
+lift and the projected field. The strong wall condition still fixes the
+trace. Perpendicular diffusion applies the same matrix-free conormal energy
+to the physical fields with nonzero \(D_f\). The owner actions select these
+fields once at setup. The manufactured coefficients select density, both
+temperatures and vorticity. When differentiating with respect to \(D\),
+construct the actions with the traced coefficients so all six fields
+contribute to derivatives even at zero. The wall flux and the inverse
+nodal mass enter separately. Cases store the SBP coefficients and trace maps
+without assembling a global perpendicular stiffness matrix.
+
 Local single-owner MMS runs checkpoint accepted states at targets and every
 600 seconds by default. In `[mms]`, `checkpoint_interval_seconds` changes that
 interval. `segment_steps` and `segment_wall_seconds` limit an invocation while
 `max_steps` remains the total limit. On exit status 3, repeat the same deck to
-resume. The segment controls are available for local single-owner runs.
+resume. Each checkpoint includes the last stage's two potentials so the
+next solve starts with the same guesses after a restart. The published
+nodal state still contains six fields. The segment controls are available
+for local single-owner runs.
 
 The parallel operator uses the absolute-flux action and its analytic derivative in
 `operators/parallel/absolute_flux.py`. Wall preparation evaluates the magnetic
 field direction through `evaluators/magnetic_field.py`, also used for
-metric differentiation in geometry and parallel construction. MMS preparation
-evaluates its divergence.
+metric differentiation in geometry and parallel construction. Both endpoint
+construction and MMS use the fitted field's geometric divergence
+\(\nabla\cdot\mathbf b=(\nabla\cdot\mathbf B)/|\mathbf B|-\mathbf b\cdot\nabla\log|\mathbf B|\).
+The MMS sources retain the fitted field's residual divergence in transport
+\(\nabla\cdot(\mathbf b F)\) and diffusion
+\(\nabla\cdot[\mathbf b(\mathbf b\cdot\nabla f)]\).
 
 Face matrix projection and nonlinear face records share a packed interface when
 it fits the build memory budget. Projection groups by the two nodal owners.
@@ -243,6 +280,14 @@ library threads. The build defaults to 80% of the available host or job memory. 
 owner count independently.
 
 ## Owner-sharded builds and MMS
+
+The build uses one process and a local CPU mesh. The number of build
+devices controls how work is distributed within that process. JAX kernels
+operate on batches with a limited set of capacities. For irregular polygon
+fragments and sparse rows, the builder packs live entries from local CPU
+buffers in canonical order. This avoids compiling a separate slice for each
+output length. Extra rows in dense wall solves form an uncoupled identity
+block. The exported operators contain only the physical rows.
 
 An owner holds a contiguous slab of whole toroidal (eta) planes. The perpendicular and parallel operators
 use the same slab boundaries and canonical nodal order. Each owner must
@@ -278,6 +323,17 @@ wall data and preparation run on CPU. GPU results agree with CPU results to
 round-off, with last-bit differences expected. Supply a GPU-enabled JAX
 installation matching the installed JAX version. DRBX does not install it.
 
+On one GPU, the loader precomputes two small Fourier differentiation
+matrices for rings of up to 128 nodes. Both the scalar Ampère and polarization
+operators apply the nodal and half-node derivatives. For even rings the nodal
+derivative drops the Nyquist mode and the half-node derivative retains its
+cosine contribution. At 48 nodes the matrices use 36 KiB in FP64. Larger rings,
+multifield products, CPU runs and multiple owners keep the FFT implementation.
+For single-GPU MMS workers with jaxlib 0.12 or later, the launcher enables
+XLA command buffers for eligible loops unless the caller has already set
+`--xla_gpu_enable_command_buffer`. This lets the GPU test convergence on
+each iteration with the same residual tolerances and iteration limits.
+
 On a single GPU, the case loader groups faces that interpolate from the same
 nodes. One batch applies up to 32 sets of interpolation weights to the gathered
 nodal fields. Flux deposition uses the transpose of those same weights. Cases
@@ -286,9 +342,14 @@ with little stencil reuse and runs with multiple owners use the sparse matrices.
 For a single GPU with disjoint wall mass blocks, the loader also combines
 the linear wall trace, signed lift and mass solve once per plane. It stores
 these blocks and the active coupling rows in device memory for both the
-forward and transpose actions. The floating wall still computes the ion
-velocity gradient from the original mass factors at every stage. This
-optimization adds no arrays to the case file. Where wall stencils repeat,
+forward and transpose actions. The floating wall also needs the ion
+velocity gradient. For well-conditioned FP64 blocks, the loader solves
+against the identity once and reuses the result on the changing ion data.
+If the estimated condition bound times machine epsilon reaches 1e-13 on
+any plane, all planes retain the factored solve. The derivative rule uses the
+factored solve for the value and tangent to preserve the branch choice at
+the sound speed. Conducting walls skip this extra allocation. These
+optimizations add no arrays to the case file. Where wall stencils repeat,
 the floating wall interpolates four fields and the solved ion gradient
 together and uses the same weights for velocity deposition.
 
@@ -298,6 +359,11 @@ reuse the common parallel stiffness action and apply sparse differences
 computed at load time. No small entries are dropped by tolerance. Timestep
 bounds and limiter neighborhoods still use the full operators.
 
+On a single GPU, the limiter groups rows by the number of intervals needed
+to cover each neighborhood. It reduces the minima and maxima of each field
+independently and restores nodal order. Differentiation uses the original
+sparse neighbors to preserve the derivative convention at ties.
+
 For single-GPU scalar diffusion, the loader matches limiter edges by both
 node IDs and the exact stiffness coefficient. When matches account for at least
 half the combined set of shared and exceptional entries, the three fields
@@ -305,6 +371,11 @@ traverse matching edges together.
 Edges with different weights or endpoints are handled separately. Each
 field keeps its own extrema, budgets and limiting factor. The same limited
 flux is returned with opposite signs at the two endpoints.
+
+On a flat profile with sharp jumps, GPU summation order can move a limiter
+ratio onto or off a clipping threshold. The limited flux can agree to
+roundoff while its derivative changes.
+Check sensitivities near these thresholds before relying on them.
 
 The loader combines fixed geometric factors for face jumps and deposition.
 The wall preparation step lifts prescribed scalar fluxes into nodal rates.
@@ -316,6 +387,16 @@ On every device, each right-hand-side evaluation starts with the analytic
 parallel characteristic roots, with the bracketed recovery branch omitted. If
 any face or wall record needs recovery, the worker repeats that evaluation
 with the full program and uses its result.
+
+The compiled RHS combines the root recovery flag, face validity and solver
+convergence into one decision. On success the worker reads just that decision
+before accepting the new potential guesses. Each SSPRK3 stage then combines
+the state update, strong wall projection and validity reduction in one compiled
+call. The worker checks for finite values and positive density and temperatures
+after projection and before continuing. MMS keeps the
+accepted solver histories on the device for up to 32 timesteps and transfers
+them in batches, including any partial batch before a checkpoint or final
+report. Each stage still has its own entry in the saved history.
 
 With `mms.launch_mode = "local"` (default), a single process uses one JAX
 device per owner on the selected platform. With `"per_owner"`, the advance
@@ -349,6 +430,8 @@ from a seeded state, `examples/inputs/fci_nodal_blob.toml`. `drbx run`
 advances it with the manufactured run's SSPRK3 owner step, AFC limiter,
 polarization and Ampère solves and wall laws, without sources. The time step is
 0.9 of the step bound that `owner_timestep` returns. Give `steps` or `end_time`.
+In `result.json`, a disabled diffusion coefficient has no time step limit.
+Its entry in `positivity_bound` is `null`. The overall step must remain finite and positive.
 
 The seed for (n, Te, Ti) is `background + amplitude * exp(-r**2 / width**2)`,
 where r is the distance to `center = [u, theta]` on the logical disk

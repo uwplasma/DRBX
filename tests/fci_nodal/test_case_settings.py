@@ -21,8 +21,10 @@ def test_runtime_resolution_limits_and_overrides(runtime_module):
 
 
 @pytest.mark.parametrize('override, expected', [({}, '2'), ({'stage_threads': 8}, '8')])
-def test_stage_thread_environment(runtime_module, override, expected):
+def test_stage_thread_environment(runtime_module, override, expected, monkeypatch):
     driver = runtime_module('case.case')
+    monkeypatch.setattr(driver, "version", lambda _: "0.10.0")
+    monkeypatch.setenv("XLA_FLAGS", "--xla_cpu_multi_thread_eigen=false")
     assert driver._settings("build", device="cpu", **override) == {
         'NPROC': expected,
         'OMP_NUM_THREADS': expected,
@@ -34,8 +36,6 @@ def test_stage_thread_environment(runtime_module, override, expected):
         'TF_NUM_INTEROP_THREADS': '1',
         'JAX_PLATFORMS': 'cpu',
         'JAX_ENABLE_X64': 'true',
-        'JAX_ENABLE_COMPILATION_CACHE': 'false',
-        'DRBX_DISABLE_COMPILATION_CACHE': '1',
         'CUDA_VISIBLE_DEVICES': '',
         'XLA_FLAGS': '--xla_force_host_platform_device_count=1',
     }
@@ -63,5 +63,28 @@ def test_mms_worker_reuses_xla_flags_and_cache(runtime_module, monkeypatch):
     assert "JAX_ENABLE_COMPILATION_CACHE" not in settings
     assert "DRBX_DISABLE_COMPILATION_CACHE" not in settings
 
+
+@pytest.mark.parametrize("stage", ["build", "mms_run"])
+def test_older_workers_disable_cache(runtime_module, monkeypatch, stage):
+    driver = runtime_module("case.case")
     monkeypatch.setattr(driver, "version", lambda _: "0.9.9")
-    assert driver._settings("mms_run", device="cpu")["JAX_ENABLE_COMPILATION_CACHE"] == "false"
+    settings = driver._settings(stage, device="cpu")
+    assert settings["JAX_ENABLE_COMPILATION_CACHE"] == "false"
+    assert settings["DRBX_DISABLE_COMPILATION_CACHE"] == "1"
+
+
+@pytest.mark.parametrize("device, owners, lib, capture", [
+    ("gpu", 1, "0.12.1", True), ("gpu", 2, "0.12.1", False),
+    ("cpu", 1, "0.12.1", False), ("gpu", 1, "0.10.0", False),
+])
+def test_command_buffer_policy(runtime_module, monkeypatch, device, owners, lib, capture):
+    driver = runtime_module("case.case")
+    monkeypatch.setattr(driver, "version", lambda _: lib)
+    monkeypatch.delenv("XLA_FLAGS", raising=False)
+    flags = driver._settings("mms_run", device=device, host_cpu_devices=owners)["XLA_FLAGS"]
+    assert ("--xla_gpu_enable_command_buffer=+WHILE" in flags.split()) == capture
+
+    override = "--xla_gpu_enable_command_buffer=-WHILE"
+    monkeypatch.setenv("XLA_FLAGS", override)
+    flags = driver._settings("mms_run", device=device, host_cpu_devices=owners)["XLA_FLAGS"]
+    assert flags.split() == [override, f"--xla_force_host_platform_device_count={owners}"]

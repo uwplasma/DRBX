@@ -13,7 +13,7 @@ import numpy as np
 from jax.sharding import NamedSharding, PartitionSpec as P
 from scipy import sparse
 
-from ...build_mesh import current_mesh
+from ...build_mesh import current_mesh, local_prefix
 from ...geometry_build.face_bank import with_interface
 from ...operators.parallel.weights import POWERS
 from .row_csr import RowCSR
@@ -65,7 +65,7 @@ def take_columns(geometry, name, ids, columns):
 def _groups(geom, ids, table, owners=None):
     """Group by the exact two owners, retaining source ordinal as the last key."""
     if owners is None:
-        owners = np.asarray(take_columns(geom,"faces",ids,(0,1))[:len(ids)], dtype=np.int64)
+        owners = np.asarray(take_columns(geom,"faces",ids,(0,1)), dtype=np.int64)[:len(ids)]
     order = np.lexsort((ids, owners[:, 1], owners[:, 0]))
     ordered = owners[order]
     offsets = np.r_[0, np.flatnonzero(np.any(ordered[1:] != ordered[:-1], axis=1)) + 1, len(ids)]
@@ -211,10 +211,9 @@ def _fit_columns(table, keys, pair, plane_order):
     return np.where(local < ncol[..., None], columns, 0).astype(np.int32)
 
 
-@jax.jit
 def _row_keys(ptr, columns):
-    rows = jnp.searchsorted(ptr[1:], jnp.arange(len(columns), dtype=jnp.int32), side="right")
-    return (rows.astype(jnp.int64) << 32) | columns.astype(jnp.int64)
+    rows = np.repeat(np.arange(len(ptr)-1, dtype=np.int64), np.diff(np.asarray(ptr)))
+    return (rows << 32) | np.asarray(columns, dtype=np.int64)
 
 
 @jax.jit
@@ -236,20 +235,21 @@ def _coalesce(keys, weights, row_offsets):
 
 
 def _sum_parts(parts, nrows, device):
-    """Merge sparse windows on the owner. Only the output length returns to Python."""
-    keys = [_row_keys(jax.device_put(ptr,device),jax.device_put(cols,device))
-            for ptr,cols,_ in parts]
-    data = [jax.device_put(values,device) for _,_,values in parts]
-    count = sum(map(len, keys))
-    if not count:
-        return (jnp.zeros(nrows+1,jnp.int32,device=device), jnp.empty(0,jnp.int32,device=device),
-                jnp.empty(0,jnp.float64,device=device))
-    pad = _power_capacity(count)-count
-    integers = jnp.pad(jnp.concatenate(keys), (0,pad), constant_values=jnp.iinfo(jnp.int64).max)
-    weights = jnp.pad(jnp.concatenate(data), (0,pad))
+    """Put irregular windows into one fixed-capacity owner sort."""
+    count = sum(len(cols) for _, cols, _ in parts)
+    capacity = _power_capacity(count)
+    integers = np.full(capacity, np.iinfo(np.int64).max, dtype=np.int64)
+    weights = np.zeros(capacity)
+    start = 0
+    for ptr, cols, values in parts:
+        end = start + len(cols)
+        integers[start:end] = _row_keys(ptr, cols)
+        weights[start:end] = np.asarray(values)
+        start = end
+    integers, weights = jax.device_put((integers, weights), device)
     ptr,cols,values,nnz = _coalesce(integers,weights,jnp.arange(nrows+1,device=device))
     stop = int(nnz)
-    return ptr,cols[:stop],values[:stop]
+    return ptr, local_prefix(cols, stop), local_prefix(values, stop)
 
 
 def operator_period(geometry, layout, table):
@@ -264,13 +264,13 @@ def operator_period(geometry, layout, table):
 
 def _rotate_columns(window, plane, layout):
     ptr, relative, values = window
-    cols = (relative.astype(np.int64) + (plane - 1)*layout.P) % layout.nodes
+    cols = (np.asarray(relative, np.int64) + (plane - 1)*layout.P) % layout.nodes
     device = next(iter(values.devices()))
     if plane in (0, layout.eta_planes-1) and len(cols):
         # Wrapping the first/last plane moves the periodic neighbors across the
         # CSR sorting boundary. Every other rotated window reuses its values.
-        order = jnp.argsort(_row_keys(ptr,cols))
-        cols, values = cols[order], values[order]
+        order = np.argsort(_row_keys(ptr,cols), kind="stable")
+        cols, values = cols[order], jax.device_put(np.asarray(values)[order], device)
     return ptr, jax.device_put(cols.astype(np.int32),device), values
 
 
@@ -318,7 +318,7 @@ def _merged_face_matrices(geometry, layout, table, plane_ids, edges, budget, ret
             base = start % period_nodes
             size = stop - start
             # Canonical relative column order is previous, current, next plane.
-            rel = (c[1].astype(jnp.int64) - (plane-1)*layout.P) % layout.nodes
+            rel = (np.asarray(c[1], np.int64) - (plane-1)*layout.P) % layout.nodes
             partial[base,base+size].append(((c[0],rel,c[2]),(k[0],rel,k[2])))
             slot = (base,base+size)
             if slot in masses:
@@ -514,6 +514,7 @@ def _project_plane(geometry, ids, table, budget, retained, *, selection=None, pl
             pointer = jax.device_put(ptr-first,device)
             indices = jax.device_put(global_cols[local.indices[first:last]],device)
             start = p*table.P+s['a']
-            result.append((start,start+size,(pointer,indices,c[first:last]),
-                           (pointer,indices,k[first:last]),h[sl]))
+            cv, kv, hv = (jax.device_put(np.asarray(x)[span].copy(), device)
+                          for x, span in ((c, slice(first,last)), (k, slice(first,last)), (h,sl)))
+            result.append((start,start+size,(pointer,indices,cv),(pointer,indices,kv),hv))
     return sorted(result,key=lambda r:r[0])

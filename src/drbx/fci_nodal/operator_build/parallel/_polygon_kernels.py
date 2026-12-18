@@ -15,12 +15,12 @@ from ._repair import seeds
 def bind(options, trace_sides):
  N=options.resolution
  TAU=2*np.pi
- HOP=TAU/N
+ HOP=TAU/options.planes
  SUB=options.face_subdivision
 
  @lru_cache(maxsize=1)
  def build():
-  return build_cells(N)
+  return build_cells(N, eta_planes=options.planes)
 
 
  @lru_cache(maxsize=2)
@@ -105,7 +105,7 @@ def bind(options, trace_sides):
 
 
  def aggregate(w,psi,side,P):
-  out=np.zeros((N*P,2));ids=w[:,9]==0
+  out=np.zeros((options.planes*P,2));ids=w[:,9]==0
   np.add.at(out,(w[ids,0].astype(int),((side[ids]+1)//2).astype(int)),psi[ids]);return out
 
 

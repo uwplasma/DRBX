@@ -176,8 +176,11 @@ def bind(context):
         dump(OUT / f'plane_data/wall_sources_{k}', sources)
         device = context.mesh.devices.flat[k % context.mesh.size] if context.mesh is not None else jax.local_devices()[0]
         if face_blocks:
+            # Compact fragments, one contiguous plane and its placed copy can coexist.
+            context.require(3 * sum(x.nbytes for block in face_blocks for x in block),
+                            "base plane face packing")
             faces, fpsi, parents = (
-                jnp.concatenate([jax.device_put(v, device) for v in group]) for group in zip(*face_blocks))
+                jax.device_put(np.concatenate(group), device) for group in zip(*face_blocks))
         else:
             faces = jnp.empty((0, 11), device=device)
             fpsi = jnp.empty(0, device=device)
