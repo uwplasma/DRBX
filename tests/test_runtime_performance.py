@@ -166,3 +166,42 @@ def test_host_device_flag_replaces_only_its_own_token(monkeypatch: pytest.Monkey
     performance._configure_host_device_count_xla_flags(4)
     assert os.environ["XLA_FLAGS"] == f"--xla_a=1 {flag}4"
     assert performance._extract_host_device_count_from_flags(f"{flag}x") is None
+
+
+def test_cache_reuse_depends_on_cpu_count_not_cpu_ids(tmp_path, monkeypatch):
+    from drbx.runtime.performance import _compilation_cache_dir
+
+    monkeypatch.delenv("DRBX_CACHE_DIR", raising=False)
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path))
+    monkeypatch.setattr(os, "sched_getaffinity", lambda _: {0}, raising=False)
+    single = _compilation_cache_dir()
+    monkeypatch.setattr(os, "sched_getaffinity", lambda _: {2, 3})
+    pair = _compilation_cache_dir()
+    assert single != pair
+    monkeypatch.setattr(os, "sched_getaffinity", lambda _: {0, 1})
+    assert _compilation_cache_dir() == pair
+    monkeypatch.delattr(os, "sched_getaffinity")
+    monkeypatch.setattr(os, "process_cpu_count", lambda: 1, raising=False)
+    assert _compilation_cache_dir() == single
+    monkeypatch.setenv("DRBX_CACHE_DIR", str(tmp_path))
+    assert _compilation_cache_dir() == tmp_path
+
+
+def test_configured_jax_cache_is_respected(tmp_path, monkeypatch):
+    import jax
+    from drbx.runtime import configure_jax_runtime
+
+    monkeypatch.delenv("DRBX_CACHE_DIR", raising=False)
+    monkeypatch.delenv("DRBX_DISABLE_COMPILATION_CACHE", raising=False)
+    monkeypatch.delenv("JAX_ENABLE_COMPILATION_CACHE", raising=False)
+    monkeypatch.setattr(jax, "__version__", "0.12.0")
+    old = jax.config.jax_compilation_cache_dir, jax.config.jax_enable_compilation_cache
+    try:
+        jax.config.update("jax_compilation_cache_dir", str(tmp_path))
+        jax.config.update("jax_enable_compilation_cache", True)
+        assert configure_jax_runtime() == tmp_path
+        jax.config.update("jax_enable_compilation_cache", False)
+        assert configure_jax_runtime() is None
+    finally:
+        jax.config.update("jax_compilation_cache_dir", old[0])
+        jax.config.update("jax_enable_compilation_cache", old[1])

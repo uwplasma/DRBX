@@ -282,30 +282,6 @@ def test_partial_replay_keeps_plane_prefix_and_hides_future_barycentres(tmp_path
     with pytest.raises(ValueError, match='checkpoint inputs differ'):
         RayCache(tmp_path, options, _stub_trace, identity='metric B')
 
-def test_read_only_replay_preserves_missing_and_partial_checkpoints(runtime_module, tmp_path):
-    from drbx.fci_nodal.operator_build.parallel._rays import RayCache
-
-    options = runtime_module().PolygonBuildOptions()
-    absent = tmp_path / 'absent'
-    with pytest.raises(FileNotFoundError, match='ray ledger'):
-        RayCache(absent, options, None, identity='A', replay_only=True)
-    assert not absent.exists()
-    fresh = RayCache(tmp_path, options, _stub_trace, identity='A')
-    ev = SimpleNamespace(beta_min=np.inf, beta_max=-np.inf, max_u=0.)
-    seeds = np.array([[.2, 0., 0.], [.4, 0., 0.]])
-    with fresh.plane_archive('trace', 0):
-        fresh.trace_cached(ev, seeds[:1], .1, 'prefix')
-    fresh.close()
-    snapshot = {p: p.read_bytes() for p in tmp_path.iterdir()}
-    replay = RayCache(tmp_path, options, None, identity='A', replay_only=True)
-    with replay.plane_archive('trace', 0):
-        replay.trace_cached(ev, seeds[:1], .1, 'prefix')
-        with pytest.raises(ValueError, match='no committed rays'):
-            replay.trace_cached(ev, seeds[1:], .1, 'missing')
-    replay.close()
-    assert snapshot == {p: p.read_bytes() for p in tmp_path.iterdir()}
-
-
 def test_polygon_budget_accounts_for_mesh_and_retained_inputs(runtime_module):
     from dataclasses import replace
     from drbx.fci_nodal.operator_build.parallel.driver import PolygonState, _polygon_budget

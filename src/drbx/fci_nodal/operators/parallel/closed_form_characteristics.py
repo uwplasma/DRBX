@@ -86,11 +86,20 @@ def _bracketed_roots(d, c, b, a, xp, steps=80):
     leftpos = [True, False, True, False]   # sign of p at the left bracket end
     roots = []
     for lo, hi, lp in zip(los, his, leftpos):
-        for _ in range(steps):
-            mid = lo + (hi - lo) / 2.0
+        def bisect(_, bounds):
+            lower, upper = bounds
+            mid = lower + (upper - lower) / 2.0
             val = _p(mid, d, c, b, a)
             same = (val > 0) if lp else (val < 0)
-            lo, hi = xp.where(same, mid, lo), xp.where(same, hi, mid)
+            return xp.where(same, mid, lower), xp.where(same, upper, mid)
+
+        if xp is np:
+            for step in range(steps):
+                lo, hi = bisect(step, (lo, hi))
+        else:
+            # Keep all 80 bisections in a device loop to bound GPU compilation on first retry.
+            import jax
+            lo, hi = jax.lax.fori_loop(0, steps, bisect, (lo, hi))
         x = lo + (hi - lo) / 2.0
         for _ in range(2):
             dpx = _dp(x, d, c, b)

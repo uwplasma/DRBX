@@ -227,7 +227,7 @@ def test_periodic_faces_and_wall_merge_keep_seam_and_row_order():
     from drbx.fci_nodal.operator_build.parallel.field_quadrature import FieldQuadrature
     from drbx.fci_nodal.operator_build.parallel.polygon_quadrature import _mapped
 
-    n, planes, nodes = 4, 2, 2
+    n, planes, nodes = 8, 2, 2
     devices = jax.local_devices()[:2]
     mesh = jax.sharding.Mesh(np.asarray(devices), ('work',))
     state = PolygonState()
@@ -263,7 +263,7 @@ def test_periodic_faces_and_wall_merge_keep_seam_and_row_order():
     assert len(faces) == 8 and sum(len(a) for a in faces.blocks)==4
     unordered = np.array([7,0,4,3,1])
     expected=np.vstack(all_faces*2); expected[4:,:2]+=nodes*planes
-    expected[:,:2]%=n*nodes; expected[4:,4]+=np.pi
+    expected[:,:2]%=2*planes*nodes; expected[4:,4]+=np.pi
     actual=np.empty((len(unordered),11))
     for pos, rows in faces.pieces(unordered):
         actual[pos] = np.asarray(rows)

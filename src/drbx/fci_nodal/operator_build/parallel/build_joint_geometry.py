@@ -4,7 +4,6 @@
 from ._classes import MIDPOINT_WALL_CLASSES, REACH_CLASSES, REACH_OUTPUT_STEMS
 import numpy as np
 import jax
-import jax.numpy as jnp
 
 
 def bind(context):
@@ -32,7 +31,7 @@ def bind(context):
      dest=OUT/f'plane_data/geometry_N{N}_{k}'
      ev=EVALUATOR;cache=Lookup();cells=gu.build()[1];gap_centroid_trace_audit=load(OUT/f'arrays/gap_centroid_trace_audit_N{N}_{k}');ids=gap_centroid_trace_audit['parent'];validation=[];faceout=[];faceflux=[];walls=[];wp=[];ws=[];flags=[];overrides=[];changed=[]
      old=load(ROOT/f'base_polygon/arrays/geometry_{k}');oldface=old['faces'];oldw=old;oldvr=context.report(ROOT/f'base_polygon/plane_data/interpolation_{k}');oldkind=old['wall_kind'];oldside=old['wall_side'];oldwp=old['wall_flux']
-     facekeep=~jnp.isin(old['face_parent'],jax.device_put(ids,oldface.device));wallkeep=np.ones(len(oldw['wall']),bool);new_face_blocks=[]
+     facekeep=~np.isin(np.asarray(old['face_parent']),ids);wallkeep=np.ones(len(oldw['wall']),bool);new_face_blocks=[]
      for c,name in enumerate(REACH_CLASSES[:3]):
       changed_ids=ids
       extra=OUT/f'supplemental_tiny_gaps_N{N}'
@@ -59,16 +58,22 @@ def bind(context):
      nw=np.asarray(walls).reshape(-1,10)
      if len(nw):m=metric_chunks(ev,nw[:,1:4]);nw[:,6]/=m['M'];nw[:,7]=np.sign(m['B'][:,0])
      dev=oldface.device
-     def combine(column, empty):
-      if not new_face_blocks:return jax.device_put(empty,dev)
-      return jnp.concatenate([jax.device_put(b[column],dev) for b in new_face_blocks])
-     nf=combine(0,np.empty((0,11)));newfp=combine(1,np.empty(0))
-     kept=jnp.nonzero(facekeep,size=int(facekeep.sum()))[0]
-     fullf=jnp.concatenate((oldface[kept],nf));fullfp=jnp.concatenate((old['face_flux'][kept],newfp))
+     kept = np.flatnonzero(facekeep)
+     count = len(kept) + sum(len(block[0]) for block in new_face_blocks)
+     context.require(3 * count * 13 * 8, "joint plane face packing")
+     # Keep original ordinals first, then append the repaired fragments in producer order.
+     def combine(original, column):
+      rows = [np.asarray(original)[kept]]
+      rows.extend(np.asarray(block[column]) for block in new_face_blocks)
+      return jax.device_put(np.concatenate(rows), dev)
+     fullf = combine(oldface, 0)
+     fullfp = combine(old['face_flux'], 1)
+     mapping = np.full(len(fullf), -1, dtype=np.int64)
+     mapping[:len(kept)] = kept
      fullw=np.vstack([oldw['wall'][wallkeep],nw]);allpsi=np.r_[oldwp[wallkeep],wp];alls=np.r_[oldside[wallkeep],ws].astype(int);allk=np.r_[oldkind[wallkeep],np.ones(len(nw),int)];allflags=np.r_[oldw['grazing_flag'][wallkeep],flags];allover=np.r_[oldw['used_traced_barycentre'][wallkeep],overrides]
-     save(OUT/f'arrays/geometry_N{N}_{k}',faces=fullf,face_flux=fullfp,wall=fullw,wall_flux=allpsi,wall_side=alls,wall_kind=allk,grazing_flag=allflags,used_traced_barycentre=allover,old_face_index=jnp.concatenate((kept,jnp.full(len(nf),-1,dtype=jnp.int64,device=dev))))
-     dump(dest,dict(complete=True,N=N,plane=k,untouched_both_planes_reached_rows=len(kept),removed_both_planes_reached_rows=len(oldface)-len(kept),new_both_planes_reached_rows=len(nf),new_midpoint_wall_row_count=len(nw),wall_interpolation=validation,new_rays=0))
-     log(f'N{N} geometry plane{k}: {len(kept)} face rows retained, {len(oldface)-len(kept)} replaced by {len(nf)}; no rays')
+     save(OUT/f'arrays/geometry_N{N}_{k}',faces=fullf,face_flux=fullfp,wall=fullw,wall_flux=allpsi,wall_side=alls,wall_kind=allk,grazing_flag=allflags,used_traced_barycentre=allover,old_face_index=mapping)
+     dump(dest,dict(complete=True,N=N,plane=k,untouched_both_planes_reached_rows=len(kept),removed_both_planes_reached_rows=len(oldface)-len(kept),new_both_planes_reached_rows=len(fullf)-len(kept),new_midpoint_wall_row_count=len(nw),wall_interpolation=validation,new_rays=0))
+     log(f'N{N} geometry plane{k}: {len(kept)} face rows retained, {len(oldface)-len(kept)} replaced by {len(fullf)-len(kept)}; no rays')
 
 
     return {'classpath': classpath, 'main': main}

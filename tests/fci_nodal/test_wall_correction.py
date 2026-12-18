@@ -64,3 +64,55 @@ def test_wall_correction_requires_disjoint_support():
         mixed = trace.toarray()
         mixed[0, column] = .25
         assert pack_wall_correction(blocks, sparse.csr_matrix(mixed), signed, coupling, device) is None
+
+
+def test_floating_ion_gradient_pivoting_and_state_derivatives():
+    blocks, trace, signed, coupling = wall_inputs()
+    device = jax.devices("cpu")[0]
+    mesh = jax.sharding.Mesh(np.array([device]), ("records",))
+    ids, lu, pivots, valid, support = blocks
+    lu[0], pivots[0] = lu_factor(np.array([[.25, .4], [.4, 1.]]))
+    assert pivots[0, 0] == 1
+    with enable_x64(), jax.default_device(device):
+        wall = pack_wall_correction(blocks, trace, signed, coupling, device, need_ion=True)
+        assert wall.ion_inverse is not None
+        np.testing.assert_array_equal(wall.ion_inverse[1, 1], 0.)
+        arrays = tuple(jnp.asarray(a[None]) for a in blocks[:4]) + (jnp.asarray(support),)
+        p = dict(blocks=OwnedSolve(arrays, mesh, 4), R=jnp.asarray(trace.toarray()), H=jnp.ones(4))
+        x, dx = jnp.asarray(np.random.default_rng(42).normal(size=(2, 4, 6)))
+
+        def gradient(w, u):
+            return records.corrected_with_traces(dict(p, wall_correction=w), u, u, need_ion=True)[1][:, 4]
+
+        def probe(w):
+            def apply(u):
+                return gradient(w, u)
+            value, tangent = jax.jvp(apply, (x,), (dx,))
+            return value, tangent, jax.vjp(apply, x)[1](jnp.arange(len(value), dtype=x.dtype))[0]
+
+        for actual, ref in zip(probe(wall), probe(wall._replace(ion_inverse=None)), strict=True):
+            np.testing.assert_allclose(actual, ref, rtol=2e-13, atol=2e-13)
+        assert pack_wall_correction(blocks, trace, signed, coupling, device).ion_inverse is None
+        lu[0] = np.diag([1.e-10, 1.])
+        pivots[0] = [0, 1]
+        assert pack_wall_correction(blocks, trace, signed, coupling, device, need_ion=True).ion_inverse is None
+
+
+def test_ion_sensitivity_uses_lu_branch_at_sound_speed():
+    from drbx.fci_nodal.operators.parallel.wall_correction import _apply_inverse
+
+    with enable_x64():
+        lu = jnp.ones((1, 1, 1))
+        pivots = jnp.zeros((1, 1), dtype=jnp.int32)
+        # Model a one-ULP difference between the two orders of evaluation.
+        inverse = jnp.nextafter(lu, 2 * lu)
+
+        def arrival(x):
+            v = _apply_inverse(inverse, lu, pivots, x)
+            return jnp.where(v > 1., v, 1.)
+
+        assert bool(jnp.all(arrival(lu) > 1.))
+        value, tangent = jax.jvp(arrival, (lu,), (lu,))
+        np.testing.assert_array_equal(value, lu)
+        np.testing.assert_array_equal(tangent, 0.)
+        np.testing.assert_array_equal(jax.vjp(arrival, lu)[1](lu)[0], 0.)

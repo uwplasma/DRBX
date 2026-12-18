@@ -1,6 +1,7 @@
 """Data-free checks for owner layout, setup, and limiter transport."""
 
 import json
+from dataclasses import replace
 
 import jax
 import jax.numpy as jnp
@@ -180,52 +181,75 @@ def test_owner_mms_cache_and_stage(tmp_path):
         np.testing.assert_array_equal(a,b)
 
 
-@pytest.mark.parametrize("partition_axis", [0, 1])
-def test_perpendicular_windows_read_only_intersecting_device_rectangles(partition_axis):
-    from drbx.fci_nodal.build_mesh import build_mesh
-
-    values = np.arange(48 * 2, dtype=np.float32).reshape(8, 6, 2)
-    edges = (0, 4, 8)
-    with build_mesh(min(2, len(jax.local_devices()))) as mesh:
-        spec = jax.sharding.NamedSharding(mesh, P("work") if partition_axis == 0 else P(None, "work"))
-        slabs = [dict(tensor=jax.device_put(values[a:b], spec)) for a, b in zip(edges[:-1], edges[1:])]
-        geom = PerpendicularGeometry(SimpleNamespace(n=8, n_eta=8, P=6), edges, slabs, (1., 1., 1),
-                                     SimpleNamespace(symmetry="none", field_periods=1))
-        for a, b in [(-2, 2), (2, 7), (6, 12)]:
-            result = geom.read_window("tensor", a, b)
-            np.testing.assert_array_equal(result, values[np.arange(a, b) % 8])
-            if (b-a) % mesh.size == 0:
-                assert len(result.addressable_shards) == mesh.size
-
-
-def test_sharded_wall_energy_matches_the_periodic_neumann_action():
-    from drbx.fci_nodal.build_mesh import build_mesh
-    from drbx.fci_nodal.case._wall_data import _wall_map_window
+def test_exported_wall_traces_match_sbp_on_nonzero_owner():
+    from drbx.fci_nodal.case._wall_data import _wall_rows
+    from drbx.fci_nodal.operators.nodal.nodal_layout_specs import build_noncubic_zernike_core_ring_layout
     from drbx.fci_nodal.operators.nodal.sbp_laplacian_assembly import LaplacianAssembly
-    from drbx.fci_nodal.operators.perp.sbp_laplacian_apply import F_HALO, PLAN_HALO
+
+    layout = build_noncubic_zernike_core_ring_layout(16, 24, 8)
+    e, p, n = layout.n_eta, layout.P, layout.blocks[-1].N
+    jac = np.ones((e, p))
+    metric = LaplacianMetric(np.eye(3)*jac[..., None, None], jac)
+    assembly = LaplacianAssembly(build_laplacian_plan(layout, metric))
+    wall = dict(wall_J=np.ones((4, n)), wall_ginv_u=np.ones((4, n, 3)))
+    geom = PerpendicularGeometry(layout, (0, 4, 8), [{}, wall], (1., 1., 1),
+                                 SimpleNamespace(symmetry="none", field_periods=1))
+    vec = np.ones((4, p, 3))
+    with enable_x64():
+        _, traces, measure = _wall_rows(geom, 1, layout, dict(b=vec.reshape(-1, 3)),
+                                        dict(jac=jac[4:], B=jac[4:], h=vec, K=vec))
+    assert measure == assembly.Om[0]
+    assert (traces["T"] != assembly.Tw[4*n:]).nnz == 0
+    values = np.random.default_rng(286).normal(size=(e*p, 6))
+    ring = layout.blocks[-1]
+    outer = values[4*p:].reshape(4, p, 6)[:, -ring.m*n:].reshape(4, ring.m, n, 6)
+    expected = np.einsum("r,erjf->ejf", ring.radial.tR, outer)
+    np.testing.assert_allclose(traces["Tc"] @ values, expected.reshape(-1, 6), atol=1e-14)
+
+
+@pytest.mark.parametrize("parts, fields", [(1, (0, 1, 2, 5)), (3, (0, 1, 2, 5)), (1, (3, 4)), (3, (3, 4))])
+def test_matrix_free_diffusion_on_periodic_slabs(parts, fields):
+    from drbx.fci_nodal.drb.owner_operator import _diffusion_energy
+    from drbx.fci_nodal.operators.nodal.sbp_laplacian_assembly import LaplacianAssembly
+    from drbx.fci_nodal.operators.perp import sbp_owner as sbp
 
     layout = build_zernike_core_ring_layout(16, n_eta=16)
     e, p = layout.n_eta, layout.P
+    mesh, slabs = cpu_mesh(parts), SlabLayout(e, parts)
     rng = np.random.default_rng(405)
     raw = rng.standard_normal((e, p, 3, 3))
     tensor = np.eye(3) + raw.swapaxes(-1, -2) @ raw
-    jac = rng.uniform(1, 2, (e, p))
-    ginv = np.broadcast_to(np.array([1., 0., 0.]), (e, p, 3))
-    metric = LaplacianMetric(tensor, jac, ginv)
-    with enable_x64(), build_mesh(min(2, len(jax.local_devices()))) as mesh:
-        plan = build_laplacian_plan(layout, metric)
-        reference = LaplacianAssembly(plan).matrix("neumann")[:p]
-        a = np.arange(-F_HALO, 1 + F_HALO) % e
-        f = np.arange(-PLAN_HALO, 1 + PLAN_HALO) % e
-        # A runtime window may include metric rows on the mesh and a Fourier
-        # coefficient buffer already committed to just one of its devices.
-        tensor_slice = jax.device_put(tensor[a], jax.sharding.NamedSharding(mesh, P(None, "work")))
-        faces = jax.device_put(plan.aee_h[f], mesh.devices.flat[0])
-        _, rows, _ = _wall_map_window(layout, 0, 1, {"A": tensor_slice}, faces,
-                                     plan.tau, plan.tau_w, 512 << 20)
-        result = sparse.vstack([block for _, _, block in rows.windows()])
-    v = rng.standard_normal(e * p)
-    np.testing.assert_allclose(result @ v, reference @ v, rtol=2e-13, atol=2e-11)
+    metric = LaplacianMetric(tensor, rng.uniform(1, 2, (e, p)))
+    # The shorter owner's unused plane should never enter a neighbour's stencil.
+    active = np.concatenate([np.arange(slabs.capacity) < c for c in slabs.counts])
+    windows = np.stack([sbp._pad_axis(slabs.plane_ids(i, sbp.PLAN_HALO), slabs.capacity-c)
+                        for i, c in enumerate(slabs.counts)])
+    values = rng.normal(size=(len(active), p, 6))
+    values[~active] = 1.e6
+    with enable_x64():
+        full = build_laplacian_plan(layout, metric)
+        reference = LaplacianAssembly(full).matrix("neumann")
+        plans = sbp.window_laplacian_plan(full, windows)
+        sh = P("records")
+        spec = jax.tree.map(lambda _: P(), plans)
+        spec = replace(spec, **{k: sh for k in sbp.PLANE_FIELDS if getattr(plans, k) is not None})
+
+        def local(plan, x):
+            plan = jax.tree.map(lambda a, s: a[0] if s else a, plan, spec)
+
+            def positive(u):
+                return sbp.laplacian_owner(plan, u, slabs, kinds="neumann", positive=True)
+
+            return _diffusion_energy(x, positive, fields)
+
+        action = jax.jit(jax.shard_map(local, mesh=mesh, in_specs=(spec, sh),
+                                        out_specs=sh, check_vma=False))
+        actual = np.asarray(action(plans, values)).reshape(len(active), p, len(fields))
+        selected = values[..., fields]
+        expected = reference @ selected[active].reshape(e*p, len(fields))
+        np.testing.assert_array_equal(actual[~active], 0.)
+        np.testing.assert_allclose(actual[active].reshape(expected.shape), expected, rtol=2e-12, atol=2e-11)
+        assert np.all((actual[active]*selected[active]).sum(axis=(0, 1)) >= 0.)
 
 
 def test_shift_blocks_streams_one_plane_blocks_and_refuses_wider_ones():
@@ -314,3 +338,30 @@ def test_shared_face_stencils_preserve_rows_and_adjoint(runtime_module):
     np.testing.assert_allclose(vjp(flux)[0], deposit(op, flux), rtol=1e-13, atol=1e-13)
     # A case with one face per stencil is smaller in CSR.
     assert pack((ptr, nodes), np.arange(3), data[:7], 3, 4, jax.devices("cpu")[0]) is None
+
+
+def test_matrix_free_polarization_energy_includes_wall_lift():
+    from drbx.fci_nodal.operators.nodal.sbp_laplacian_assembly import LaplacianAssembly
+    from drbx.fci_nodal.operators.perp.sbp_laplacian_apply import PLAN_HALO, window_laplacian_plan
+    from drbx.fci_nodal.operators.perp.sbp_owner import laplacian_owner
+
+    layout = build_zernike_core_ring_layout(16, n_eta=8)
+    e, p = layout.n_eta, layout.P
+    slabs = SlabLayout(e, 1)
+    rng = np.random.default_rng(421)
+    raw = rng.normal(size=(e, p, 3, 3))
+    metric = LaplacianMetric(np.eye(3) + raw.swapaxes(-1, -2) @ raw, np.ones((e, p)))
+    with enable_x64():
+        full = build_laplacian_plan(layout, metric)
+        plan = window_laplacian_plan(full, slabs.plane_ids(0, PLAN_HALO))
+        reference = LaplacianAssembly(full).matrix("neumann")
+        # The second vector is a pure nonzero wall lift. Using Dirichlet
+        # penalties inside the lift would change the projected forcing.
+        values = rng.normal(size=(e, p, 2))
+        values[:, :, 1] = 0.
+        n = full.structure.N
+        rows = rng.normal(size=(e, n))
+        values[:, -4*n:, 1] = (full.t_out[None, -4:, None]*rows[:, None, :]).reshape(e, -1)
+        actual = laplacian_owner(plan, jnp.asarray(values), slabs, kinds="neumann", positive=True)
+        expected = reference @ values.reshape(-1, 2)
+        np.testing.assert_allclose(actual.reshape(-1, 2), expected, rtol=1e-11, atol=1e-10)

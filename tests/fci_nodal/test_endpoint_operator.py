@@ -101,3 +101,24 @@ def test_grouped_extrema_preserve_neighbours_and_derivatives_at_ties():
     _, reference_pullback = jax.vjp(ref,*args)
     for a,b in zip(pullback((owner,owner+1)),reference_pullback((owner,owner+1)),strict=True):
         np.testing.assert_array_equal(a,b)
+
+
+def test_grouped_extrema_restore_row_order_and_keep_empty_neighbourhoods():
+    import jax
+    import jax.numpy as jnp
+    from drbx.fci_nodal.drb.limiter_extrema import csr_extrema, interval_extrema, interval_indices
+
+    rng = np.random.default_rng(17)
+    # Cross a load-time chunk boundary, with unsorted row lengths and odd field width.
+    n = 1033
+    counts = rng.choice([0, 1, 2, 5, 13, 31], size=n)
+    counts[:1024] = 0
+    ptr = np.r_[0, counts.cumsum()].astype(np.int32)
+    col = np.concatenate([np.sort(rng.choice(n, k, replace=False)) for k in counts]).astype(np.int32)
+    inverse, tables, levels = interval_indices(ptr, col, n)
+    assert len(tables) > 1
+    u = jnp.asarray(rng.normal(size=(n, 2)))
+    rows = np.repeat(np.arange(n), counts)
+    actual = jax.jit(interval_extrema, static_argnums=6)(u, u, inverse, tables, ptr, col, levels)
+    expected = csr_extrema(u, u, rows, col)
+    np.testing.assert_array_equal(actual, expected)

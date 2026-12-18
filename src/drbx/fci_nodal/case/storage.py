@@ -11,7 +11,7 @@ from netCDF4 import Dataset
 import numpy as np
 
 
-SCHEMA = "drbx.fci_nodal.case.v3"
+SCHEMA = "drbx.fci_nodal.case.v4"
 
 
 def _json(value):
@@ -34,7 +34,7 @@ def _row_chunks(array):
     row_bytes = array.dtype.itemsize * int(np.prod(array.shape[1:], dtype=np.int64))
     step = max(1, (8 << 20) // max(1, row_bytes))
     for lo in range(0, len(array), step):
-        yield array[lo:lo + step]
+        yield np.asarray(array)[lo:lo + step]
 
 
 def _array_chunks(array):
@@ -67,7 +67,7 @@ def _array_chunks(array):
             start, stop = max(span[0].start, lo), min(span[0].stop, hi)
             if start < stop:
                 dest = (slice(start - lo, stop - lo), *span[1:])
-                block[dest] = np.asarray(shard.data[start - span[0].start:stop - span[0].start])
+                block[dest] = np.asarray(shard.data)[start - span[0].start:stop - span[0].start]
         yield block
 
 
@@ -238,7 +238,7 @@ class CaseReader:
                 raise ValueError("Case manifest checksum mismatch")
             data = json.loads(manifest)
             if data["schema"] != SCHEMA:
-                raise ValueError(f"Unsupported case schema {data['schema']}. Run drbx build in a new case directory.")
+                raise ValueError(f"Unsupported case schema {data['schema']}. Run drbx build to regenerate case.nc.")
             self.entries = data["arrays"]
             self.metadata = {k:v for values in sections.values() for k,v in values.items()}
         except BaseException:

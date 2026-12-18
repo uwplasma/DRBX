@@ -3,17 +3,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from ...build_mesh import current_mesh
-
-
-@jax.jit
-def _gather(values, indices):
-    return jnp.take(values, indices, mode="clip")
-
-
-@jax.jit
-def _place(values, positions, chunk):
-    return values.at[positions].set(chunk, mode="drop")
+from ...build_mesh import current_mesh, local_prefix
 
 
 def _devices():
@@ -30,7 +20,7 @@ def local_chunks(array, count):
         start = shard.index[0].start or 0
         rows = min(len(shard.data), count - start)
         if rows > 0:
-            yield shard.data if rows == len(shard.data) else shard.data[:rows]
+            yield local_prefix(shard.data, rows)
 
 
 class DeviceVector:
@@ -56,15 +46,16 @@ class DeviceVector:
             return jnp.empty(0, self.dtype)
         i = int(np.searchsorted(self.ends, lo, side="right"))
         device = self.chunks[i].device
-        pieces = []
+        if lo == (self.ends[i-1] if i else 0) and hi == self.ends[i]:
+            return self.chunks[i]
+        output = np.empty(hi-lo, self.dtype)
+        offset = lo
         while lo < hi:
             start = self.ends[i-1] if i else 0
             stop = min(int(self.ends[i]), hi)
-            block = self.chunks[i]
-            local = block if lo == start and stop == self.ends[i] else block[lo-start:stop-start]
-            pieces.append(jax.device_put(local, device))
+            output[lo-offset:stop-offset] = np.asarray(self.chunks[i])[lo-start:stop-start]
             lo, i = stop, i+1
-        return pieces[0] if len(pieces) == 1 else jnp.concatenate(pieces)
+        return jax.device_put(output, device)
 
     def take(self, ids, device):
         ids = np.asarray(ids, np.int64)
@@ -77,20 +68,13 @@ class DeviceVector:
         source = np.searchsorted(self.ends, ids, side="right")
         order = np.argsort(source, kind="stable")
         bounds = np.r_[0, np.flatnonzero(np.diff(source[order]))+1, len(order)]
-        capacity = 1 << (len(ids)-1).bit_length()
-        result = jnp.zeros(capacity, self.dtype, device=device)
+        result = np.empty(len(ids), self.dtype)
         for a,b in zip(bounds[:-1],bounds[1:]):
             at = order[a:b]
             source_id = source[at[0]]
             start = self.ends[source_id-1] if source_id else 0
-            local = (ids[at]-start).astype(np.int32)
-            pad = (1 << (len(at)-1).bit_length())-len(at)
-            index = np.pad(local,(0,pad),mode="edge")
-            put = np.pad(at,(0,pad),constant_values=capacity).astype(np.int32)
-            block = self.chunks[source_id]
-            piece = _gather(block,jax.device_put(index,block.device))
-            result = _place(result,jax.device_put(put,device),jax.device_put(piece,device))
-        return result if capacity == len(ids) else result[:len(ids)]
+            result[at] = np.asarray(self.chunks[source_id])[ids[at]-start]
+        return jax.device_put(result, device)
 
     def permute(self, order, chunk):
         if len(order) != len(self):

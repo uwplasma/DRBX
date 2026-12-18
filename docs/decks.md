@@ -388,7 +388,7 @@ The examples are `examples/inputs/fci_nodal_mms.toml` and `examples/inputs/fci_n
 | Key | Type | Default | Meaning |
 | --- | --- | --- | --- |
 | `fci_nodal.case_dir` | `Path` | `required` | Directory for case.nc, tracing checkpoints and MMS run outputs. |
-| `fci_nodal.resolution` | `int` | `required` | Nodal resolution and total number of eta planes. |
+| `fci_nodal.resolution` | `int` | `required` | Perpendicular nodal resolution. |
 | `fci_nodal.symmetry` | `str` | `required` | `nfp` replicates the source period. `none` builds the full turn. |
 | `fci_nodal.field_periods` | `int` | `required` | Number of physical field periods, shared by the filter and map. |
 | `fci_nodal.initial_state` | `Path | None` | `None` | A supplied path is refused with a missing physical-state loader and layout validation error. |
@@ -396,6 +396,7 @@ The examples are `examples/inputs/fci_nodal_mms.toml` and `examples/inputs/fci_n
 | `fci_nodal.threads` | `int` | `2` | Positive numerical library thread limit per process. |
 | `fci_nodal.memory_budget_bytes` | `int | None` | `None` | Total build memory budget in bytes. With the default, the build uses 80% of the available host or job allocation. |
 | `fci_nodal.build_devices` | `int` | `1` | Number of local CPU devices in the build mesh. Independent of MMS owner count. |
+| `fci_nodal.eta_planes` | `int | None` | `None` | Total toroidal plane count over a full turn. Defaults to `resolution`. With `nfp` symmetry it must be divisible by `field_periods`. |
 | `geometry.makegrid_path` | `Path` | `required` | MAKEGRID magnetic field archive. |
 | `geometry.vessel_path` | `Path` | `required` | Material vessel data. |
 | `geometry.makegrid_currents` | `tuple[float, ...]` | `required` | Currents in the archive's coil-group order. |
@@ -427,6 +428,9 @@ The examples are `examples/inputs/fci_nodal_mms.toml` and `examples/inputs/fci_n
 | `mms.device` | `str` | `'auto'` | `auto` advances on the first GPU that JAX finds with local launch and one owner, and on CPU otherwise. Set `cpu` or `gpu` to choose. Explicit `gpu` requires local launch, a GPU-enabled JAX installation and one visible GPU per owner. |
 | `mms.ampere_rtol` | `float` | `2e-13` | Relative residual of the Ampère solve. |
 | `mms.ampere_preconditioner` | `str` | `'shifted'` | `shifted` applies the plane factors of the shifted Ampère operator at unit density (built once per run; 9-10 iterations at resolutions 16-48); `plane` applies those of the Laplacian (33-37 iterations at beta_hat = 1 and 119-141 at the manufactured 19.29). |
+| `mms.dt_scale` | `float` | `1.0` | Multiplier of the automatically selected timestep. Use a finite value in (0, 1] and keep the case unchanged for timestep refinement. |
+
+
 | `physics.tau` | `float` | `1.0` | Ion to electron temperature ratio. Recorded in the case at build time. |
 | `physics.mu` | `float` | `1836.0` | Ion to electron mass ratio. Recorded in the case at build time. |
 | `physics.rho_star` | `float` | `0.00045` | Normalized sound gyroradius. |

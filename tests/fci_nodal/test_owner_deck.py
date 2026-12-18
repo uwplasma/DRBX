@@ -50,6 +50,59 @@ table_grid = [257, 256, 1.02]
     return deck
 
 
+def test_eta_planes_control_build_and_case_identity(tmp_path):
+    deck = write_deck(tmp_path)
+    def options(**overrides):
+        _, config = load_deck(deck, overrides={"fci_nodal": overrides})
+        return nodal_deck.resolve_case_options(config)
+
+    default = options()
+    assert default.polygon.planes == 16
+    assert settings(options(eta_planes=16)) == settings(default)
+    assert "eta_planes" not in settings(default)["polygon"]
+    selected = options(eta_planes=32)
+    assert selected.metric == default.metric
+    assert selected.polygon.resolution == 16
+    assert selected.polygon.source_planes == 8
+    assert selected.polygon.max_rays == 2 * default.polygon.max_rays
+    assert selected.geometry.planes == selected.parallel.eta_planes == selected.perpendicular.n_eta == 32
+    assert settings(selected)["polygon"]["eta_planes"] == 32
+    assert options(eta_planes=32, owners=8).owner_parts == 8
+    assert options(eta_planes=17, symmetry="none").polygon.source_planes == 17
+
+    directory = tmp_path / "case"
+    directory.mkdir()
+    with CaseWriter(directory / "case.nc", {"scientific_settings": settings(selected)}) as writer:
+        writer.write("grid/nfp", selected.geometry.field_periods)
+    assert main(["build", str(deck), "--verify-only", "--set", "fci_nodal.eta_planes=32"]) == 0
+    for command in (["build", str(deck), "--verify-only"], ["run", str(deck)]):
+        with pytest.raises(SystemExit, match="scientific settings differ"):
+            main(command)
+
+
+def test_step_scale_selects_run_and_checkpoint_without_rebuilding(tmp_path, monkeypatch):
+    from drbx.fci_nodal.case import case as driver
+
+    deck = write_deck(tmp_path, tables='[mms]\ndevice = "cpu"')
+    _, config = load_deck(deck)
+    directory = config["fci_nodal"].case_dir
+    directory.mkdir()
+    metadata = dict(owners=1, scientific_settings=settings(nodal_deck.resolve_case_options(config)))
+    with CaseWriter(directory / "case.nc", metadata) as writer:
+        writer.write("grid/owner_plane_offsets", [0, 16])
+
+    calls = []
+    def execute(stage, options, out, inputs, environment):
+        calls.append((out, options["checkpoint"]["options"]["dt_scale"]))
+        return {"steps": 3, "time": 0.001}
+
+    monkeypatch.setattr(driver, "_execute", execute)
+    assert main(["run", str(deck)]) == 0
+    assert main(["run", str(deck), "--set", "mms.dt_scale=0.5"]) == 0
+    assert calls[0][0] != calls[1][0]
+    assert [scale for _, scale in calls] == [1., .5]
+
+
 def test_polygon_trace_substeps_are_independent_and_bind_the_case(tmp_path):
     deck = write_deck(tmp_path)
     _, config = load_deck(deck)
@@ -77,8 +130,9 @@ def test_polygon_trace_substeps_are_independent_and_bind_the_case(tmp_path):
     assert custom.polygon.numerical_options() == selected.polygon.numerical_options()
     assert settings(custom) == settings(selected)
     assert main(["build", str(deck), "--verify-only", "--set", "geometry.polygon_trace_batch_size=256"]) == 0
-    with pytest.raises(SystemExit, match="scientific settings differ"):
-        main(["build", str(deck), "--verify-only", "--set", "geometry.polygon_trace_substeps=16"])
+    for command in (["build", str(deck), "--verify-only"], ["run", str(deck)]):
+        with pytest.raises(SystemExit, match="scientific settings differ"):
+            main([*command, "--set", "geometry.polygon_trace_substeps=16"])
 
 
 @pytest.mark.parametrize("value", ["0", "-1", "1.5", "true"])
@@ -186,6 +240,17 @@ def test_owner_count_reaches_case_driver(tmp_path, monkeypatch, owner_setting, t
 @pytest.mark.parametrize(
     "owner_setting, tables, error",
     [
+        ("eta_planes = 3", "", "eta_planes"),
+        ("eta_planes = 17", "", "divide into whole copies"),
+        ("eta_planes = true", "", "eta_planes"),
+        ("eta_planes = 16.5", "", "eta_planes"),
+        ("eta_planes = 8\nowners = 3", "", "four eta planes per owner"),
+        ("", "[mms]\ndt_scale = 0.0", "dt_scale"),
+        ("", "[mms]\ndt_scale = -0.5", "dt_scale"),
+        ("", "[mms]\ndt_scale = 1.1", "dt_scale"),
+        ("", "[mms]\ndt_scale = true", "dt_scale"),
+        ("", "[mms]\ndt_scale = nan", "dt_scale"),
+        ("", "[mms]\ndt_scale = inf", "dt_scale"),
         ("owners = 0", "", "owners must be a positive integer"),
         ("threads = 0", "", "threads must be a positive integer"),
         ("threads = -1", "", "threads must be a positive integer"),
@@ -236,10 +301,6 @@ def test_deck_forwards_run_settings_and_device_selection(tmp_path, monkeypatch, 
                                                         visible, expected, selection):
     deck = write_deck(tmp_path, owner_setting, tables=f"[mms]\n{settings}")
     _, config = load_deck(deck)
-    publication = tmp_path / "case/case.nc"
-    publication.parent.mkdir(parents=True)
-    publication.touch()
-    monkeypatch.setattr(nodal_deck, "_check_publication", lambda *_: None)
     monkeypatch.setattr(nodal_deck, "gpu_visible", lambda: visible)
 
     def run_mms(directory, options, *, stage_threads, build_options):
@@ -285,10 +346,6 @@ def test_verify_only_without_a_case(tmp_path):
 def test_deck_forwards_ampere_solve_settings(tmp_path, monkeypatch):
     deck = write_deck(tmp_path, tables='[mms]\nampere_preconditioner = "plane"\nampere_rtol = 1e-12')
     _, config = load_deck(deck)
-    publication = tmp_path / "case/owner_inputs/receipt.json"
-    publication.parent.mkdir(parents=True)
-    publication.touch()
-    monkeypatch.setattr(nodal_deck, "_check_publication", lambda *_: None)
     seen = {}
     monkeypatch.setattr(case, "run_mms", lambda _, options, **__: seen.update(options) or {"steps": 1, "time": .001})
     nodal_deck.run(config, lambda _: None)

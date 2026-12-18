@@ -413,6 +413,8 @@ class LaplacianPlan:
     wall_beta_th: np.ndarray | None
     wall_beta_eta: np.ndarray | None
     structure: LaplacianStructure
+    # Optional runtime templates for scalar nodal and half-node derivatives.
+    ring_derivatives: tuple[np.ndarray, np.ndarray] | None = None
 
 
 jax.tree_util.register_dataclass(

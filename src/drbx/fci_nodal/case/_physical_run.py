@@ -26,7 +26,7 @@ def blob(coords, physical):
 
 
 def setup(options, inputs):
-    """Load the case and return (resolution, force, raw, project, stage, initial state)."""
+    """Load the case and return (resolution, force, raw, update, stage, initial state)."""
     import jax
     import jax.numpy as jnp
     import numpy as np
@@ -50,9 +50,9 @@ def setup(options, inputs):
         if expected is not None and expected != reader.case_id:
             raise ValueError("The selected case changed before the physical run")
         layout = case_layout(reader.metadata)
-        resolution = load_case_resolution(reader, runtime, devices=devices, ampere_preconditioner="shifted")
+        resolution = load_case_resolution(reader, runtime, devices=devices, ampere_preconditioner="shifted", wall_law=law)
     switches = Switches(em="on", wall=law)
-    raw, force, project = owner_actions(resolution, switches=switches, optimistic_recovery=True)
+    raw, force, update = owner_actions(resolution, switches=switches, optimistic_recovery=True)
 
     @cache
     def full_actions():
@@ -69,7 +69,8 @@ def setup(options, inputs):
                         for owner, ids in nodes.ids_by_owner.items()}, resolution.q.mesh)
     neutral = jnp.asarray([*background, 0., 0., 0.])
     u = jax.jit(lambda c, active: jnp.where(active[:, None], blob(c, physical), neutral))(coords, resolution.node_active)
-    return resolution, force, raw, project, stage, project(u, stage)
+    from ..drb.walls import compatible_state
+    return resolution, force, raw, update, stage, compatible_state(u, plan, stage.wall)
 
 
 def run(options, out, inputs):
@@ -81,7 +82,7 @@ def run(options, out, inputs):
     from ..drb.owner_operator import owner_step, owner_timestep
 
     physical = options["physical"]
-    resolution, force, _, project, stage, u = setup(options, inputs)
+    resolution, force, _, update, stage, u = setup(options, inputs)
     bound, dt = owner_timestep(resolution)
     dt = float(_local(dt))
     steps, end = physical["steps"], physical.get("end_time")
@@ -92,10 +93,9 @@ def run(options, out, inputs):
         result, aux = jax.block_until_ready(force(u, m))
         return result, _solver_scalars(aux)
 
-    check = jax.jit(lambda u: jnp.all(jnp.isfinite(u)) & jnp.all(u[:, :3] > 0))
 
-    def observe(u):
-        if not bool(_local(check(u))):
+    def observe(valid):
+        if not bool(_local(valid)):
             raise ArithmeticError("Nonfinite or nonpositive owner state")
 
     H = resolution.plan.wall_ops.H
@@ -104,7 +104,7 @@ def run(options, out, inputs):
     for step in range(steps):
         h = end - t if end is not None and step == steps - 1 else dt
         begin = perf_counter()
-        u, info, _ = owner_step(rhs, u, t, h, prepare=lambda _: stage, project=project, observe=observe, m0=stage)
+        u, info, _ = owner_step(rhs, u, t, h, prepare=lambda _: stage, update=update, observe=observe, m0=stage)
         seconds.append(perf_counter() - begin)
         t += h
         particles.append(float(_local(content(u))))

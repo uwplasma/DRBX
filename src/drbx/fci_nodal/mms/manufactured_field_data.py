@@ -33,7 +33,7 @@ def base_jets(points,coeff,aw,c_j=C_J,*,modes,field_profile='wall_flat_temperatu
     A=.01*P3*s
     return ExactJet(values,grad,hess,jnp.zeros_like(values)),ExactJet(A.v,A.g,A.h,jnp.zeros(nn))
 
-def _manufactured_field_rows(ref,hits,parallel,divb,coeff,modes,chi,D,*,wall_law,field_profile,c_j):
+def _manufactured_field_rows(ref,hits,parallel,coeff,modes,chi,D,*,wall_law,field_profile,c_j):
     nn=np.prod(ref.points.shape[:-1])
     kw=dict(modes=modes,field_profile=field_profile,wall_law=wall_law)
     aw=.5 if wall_law==FLOATING_WALL else 0.;jets,A=base_jets(ref.points,coeff,aw,c_j,**kw);pjets,_=base_jets(ref.wall_points,coeff,aw,c_j,**kw)
@@ -56,6 +56,6 @@ def _manufactured_field_rows(ref,hits,parallel,divb,coeff,modes,chi,D,*,wall_law
         pflux=pflux.at[:,1:].set(0.)
         if wall_law==CONDUCTING_WALL:pflux=jnp.zeros_like(pflux)
     result=dict(current_coefficient=jnp.asarray(c_j),nodal=jets,A=A,g=g,ds=ds,lap=lap,parallel_wall_flux_base=flux,perpendicular_wall_flux_base=pflux,uses_nonlinear_manufactured_potential=jnp.asarray(True),
-        divb=jnp.asarray(divb),h=ref.h.reshape(nn,3),jac=ref.jac.reshape(nn),K=ref.K.reshape(nn,3),B=ref.B.reshape(nn),metric=ref.A.reshape(nn,3,3),divA=ref.divA.reshape(nn,3))
+        divb=jnp.asarray(parallel['divb']),h=ref.h.reshape(nn,3),jac=ref.jac.reshape(nn),K=ref.K.reshape(nn,3),B=ref.B.reshape(nn),metric=ref.A.reshape(nn,3,3),divA=ref.divA.reshape(nn,3))
     if field_profile==PRESCRIBED_WALL_HEAT_FLUX and wall_law==CONDUCTING_WALL:result['uses_grounded_wall_potential']=jnp.asarray(True)
     return result

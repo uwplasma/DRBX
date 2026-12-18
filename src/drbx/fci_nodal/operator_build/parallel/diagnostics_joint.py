@@ -38,7 +38,7 @@ def bind(context, repaired_tiling_audit_stats):
         mask=scope[:,:,s]&reg[None]
         if group=='with_plane_seeded_wall_rows':mask&=has_plane_seeded_wall[:,:,s]
         elif group=='without_plane_seeded_wall_rows':mask&=~has_plane_seeded_wall[:,:,s]
-        rows.append(dict(N=N,eta_planes=N,BC='no PDE BC',measurement='static geometry',region=region,side=label,group=group,cells_full=COPIES*int(mask.sum()),residual=repaired_tiling_audit_stats(rd[:,:,s][mask]),prior=repaired_tiling_audit_stats(base['delta_over_phi'][:NP,:,s][mask]),face_only_floor=repaired_tiling_audit_stats(floor[:,:,s][mask])))
+        rows.append(dict(N=N,eta_planes=NP*COPIES,BC='no PDE BC',measurement='static geometry',region=region,side=label,group=group,cells_full=COPIES*int(mask.sum()),residual=repaired_tiling_audit_stats(rd[:,:,s][mask]),prior=repaired_tiling_audit_stats(base['delta_over_phi'][:NP,:,s][mask]),face_only_floor=repaired_tiling_audit_stats(floor[:,:,s][mask])))
      save(OUT/f'arrays/delta_N{N}',phi=phi,face=face,midpoint_wall_rows=midpoint_wall_flux,plane_seeded_wall_rows=plane_seeded_wall_flux,delta=delta,delta_over_phi=rd,scope=scope,with_plane_seeded_wall_rows=has_plane_seeded_wall,negative_complement=negative,complement=comp,face_overcoverage_floor=floor,**{'G_'+k:v for k,v in groups.items()})
      dump(OUT/f'balance_N{N}',dict(complete=True,N=N,metric='Unweighted cell RMS of signed delta/Phi; full-torus counts, original complete geometric scope retained; merge preserves every owner-side wall flux.',rows=rows,negative_complements_full=COPIES*int(negative.sum()),negative_rows=[dict(plane=int(k),cell=int(j),side=int(2*s-1),complement=float(comp[k,j,s]),delta_over_phi=float(rd[k,j,s])) for k,j,s in np.argwhere(negative)],face_floor_definition='min(Phi-G,0)/Phi',new_rays=0))
      cov=context.report(source/'coverage');total=float(joint['total']);gap=cov['reference']-total;account={};support=[]
@@ -52,7 +52,7 @@ def bind(context, repaired_tiling_audit_stats):
       save(OUT/f'arrays/support_N{N}_{k}',category=cat,flux=sf)
      supported=account.pop('supported',0);account['supported_reference_minus_polygon']=supported-total;account['surface_minus_slivers_minus_reaching_reference']=cov['reference']-refsum
      assert abs(sum(account.values())-gap)<1e-12,(account,gap)
-     dump(OUT/f'coverage_N{N}',dict(complete=True,N=N,eta_planes=N,measurement='static magnetic-flux geometry; no PDE BC',reference=cov['reference'],physical=total,gap=gap,gap_fraction=gap/cov['reference'],remaining_accounting=account,limitation='Disjoint cached-ray support accounting, not causal attribution. Signed supported remainder retains quadrature and source-to-image flux differences. Original wall reference reused unchanged.',new_rays=0));log(f'N{N} diagnostics: coverage gap {gap:.8g} ({gap/cov["reference"]:.3%}); negative complements {COPIES*int(negative.sum())}; no rays')
+     dump(OUT/f'coverage_N{N}',dict(complete=True,N=N,eta_planes=NP*COPIES,measurement='static magnetic-flux geometry; no PDE BC',reference=cov['reference'],physical=total,gap=gap,gap_fraction=gap/cov['reference'],remaining_accounting=account,limitation='Disjoint cached-ray support accounting, not causal attribution. Signed supported remainder retains quadrature and source-to-image flux differences. Original wall reference reused unchanged.',new_rays=0));log(f'N{N} diagnostics: coverage gap {gap:.8g} ({gap/cov["reference"]:.3%}); negative complements {COPIES*int(negative.sum())}; no rays')
 
 
     return {'in_triangles': in_triangles, 'main': main}

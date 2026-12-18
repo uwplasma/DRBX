@@ -78,7 +78,7 @@ def _cartesian_on_shards(polar, mesh, device):
     polar = jax.device_put(polar, placement)
     pieces = {}
     for shard in polar.addressable_shards:
-        coordinates = np.asarray(shard.data[..., :2])
+        coordinates = np.asarray(shard.data)[..., :2]
         radius, angle = coordinates[..., 0], coordinates[..., 1]
         xy = np.stack((radius*np.cos(angle), radius*np.sin(angle)),axis=-1)
         pieces[shard.device] = jax.device_put(xy,shard.device)
@@ -115,8 +115,8 @@ def select(f, keys, ids, degree, *, output_device=None, gather=None, batch_rows=
         at = order[np.repeat(short, sizes)]
         for first in range(0, len(at), batch_rows or 8192):
             group = at[first:first+(batch_rows or 8192)]
-            small = jax.device_put(gather(group)[:len(group),2],output_device)
-            if not bool(jnp.all(jnp.isfinite(small) & (small > 0))):
+            small = np.asarray(gather(group))[:len(group),2].copy()
+            if not np.all(np.isfinite(small) & (small > 0)):
                 raise ArithmeticError("Nonpositive source cubature weight")
             selected.append(ids[group])
             values.append(small)
@@ -151,8 +151,7 @@ def select(f, keys, ids, degree, *, output_device=None, gather=None, batch_rows=
                 raise ArithmeticError("Face pair cubature moment/positivity failure")
             keep = np.arange(capacity) < length[:, None]
             selected.append(ids[np.take_along_axis(at[:n], loc, axis=1)[keep]])
-            which = jax.device_put(np.flatnonzero(keep),output_device)
-            values.append(jnp.take(jax.device_put(ans,output_device).ravel(),which,mode="clip"))
-    sel, w = np.concatenate(selected), jnp.concatenate(values)
+            values.append(np.asarray(ans)[:n][keep])
+    sel, w = np.concatenate(selected), np.concatenate(values)
     perm = np.argsort(sel)
-    return sel[perm], jnp.take(w,jax.device_put(perm,output_device),mode="clip"), len(sizes)
+    return sel[perm], jax.device_put(w[perm], output_device), len(sizes)

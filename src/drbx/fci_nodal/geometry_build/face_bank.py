@@ -1,6 +1,6 @@
 """A bounded, row-sharded view of one physical face interface."""
 from contextlib import contextmanager
-from functools import lru_cache, partial
+from functools import lru_cache
 
 import jax
 import jax.numpy as jnp
@@ -8,12 +8,22 @@ import numpy as np
 from jax.sharding import NamedSharding, PartitionSpec as P
 
 
-@partial(jax.jit, static_argnames=("columns","slices"))
-def _project_owners(blocks, columns, slices):
-    # Fuse the slice/cast on each contributing device. Only integer owner
-    # columns leave a producer, even if its original block is split.
-    return jnp.concatenate([block[a:b,:columns].astype(jnp.int64)
-                            for block,(a,b) in zip(blocks,slices,strict=True)])
+def _capacity(count, devices):
+    """Round the physical stripe to a small set of widths with at most 1/8 extra."""
+    width = (int(count) + devices - 1) // devices
+    tile = 1 << max(0, (width - 1).bit_length() - 4)
+    return devices * ((width + tile - 1) // tile) * tile
+
+
+def _trim(rows, count):
+    """Return the requested mesh-aligned prefix without compiling a variable slice."""
+    if len(rows) == count:
+        return rows
+    mesh = rows.sharding.mesh
+    # Repartition the contiguous prefix. Trimming each shard independently
+    # would drop live rows in the middle of the interface.
+    blocks = [s.data for s in sorted(rows.addressable_shards, key=lambda s: s.index[0].start or 0)]
+    return _stripes(blocks, count, mesh, count)
 
 
 def block_owners(blocks, columns, row_limit):
@@ -25,26 +35,9 @@ def block_owners(blocks, columns, row_limit):
     count = 0
 
     def flush():
-        groups = {}
-        for offset,block,a,b in window:
-            # RowBlocks accepts NumPy buffers for standalone work. Production
-            # geometry blocks are single-device shards.
-            device = None if isinstance(block,np.ndarray) else block.sharding
-            groups.setdefault(device,[]).append((offset,block,a,b))
-        output = np.empty((count,columns),np.int64)
-        for device,group in groups.items():
-            if device is None:
-                for offset,block,a,b in group:
-                    output[offset:offset+b-a] = block[a:b,:columns]
-            else:
-                data = tuple(block for _,block,_,_ in group)
-                spans = tuple((a,b) for _,_,a,b in group)
-                owners = np.asarray(_project_owners(data,columns,spans))
-                cursor = 0
-                for offset,_,a,b in group:
-                    length = b-a
-                    output[offset:offset+length] = owners[cursor:cursor+length]
-                    cursor += length
+        output = np.empty((count, columns), np.int64)
+        for offset, block, a, b in window:
+            output[offset:offset+b-a] = np.asarray(block)[a:b, :columns]
         return output
 
     for block in blocks:
@@ -86,27 +79,27 @@ def _exchange(mesh, columns):
 
 
 def _pack(blocks, count, mesh):
-    """Concatenate once per owner and split only where canonical stripes cross a block."""
-    width = (count + mesh.size - 1)//mesh.size
-    ends = np.r_[0,np.cumsum([len(block) for block in blocks])]
+    return _stripes(blocks, count, mesh, _capacity(count, mesh.size))
+
+
+def _stripes(blocks, count, mesh, capacity):
+    """Pack in canonical order, with padding only at the end of the last live stripe."""
+    width = capacity // mesh.size
+    ends = np.r_[0, np.cumsum([len(block) for block in blocks])]
     parts = []
-    for i,device in enumerate(mesh.devices.flat):
-        lo,hi = min(i*width,count), min((i+1)*width,count)
-        chunks = []
-        first = np.searchsorted(ends,lo,side="right")-1
-        last = np.searchsorted(ends,hi,side="left")
-        for k in range(first,last):
-            a,b = int(max(lo,ends[k])-ends[k]), int(min(hi,ends[k+1])-ends[k])
-            rows = blocks[k]
-            if a or b < len(rows):
-                rows = rows[a:b]
-            chunks.append(jax.device_put(rows,device))
+    for i, device in enumerate(mesh.devices.flat):
+        lo, hi = min(i*width, count), min((i+1)*width, count)
+        out = np.empty((width, blocks[0].shape[1]), dtype=blocks[0].dtype)
+        first = np.searchsorted(ends, lo, side="right") - 1
+        last = np.searchsorted(ends, hi, side="left")
+        for k in range(first, last):
+            a, b = max(lo, ends[k]), min(hi, ends[k+1])
+            out[a-lo:b-lo] = np.asarray(blocks[k])[a-ends[k]:b-ends[k]]
         if hi-lo < width:
-            last_row = jax.device_put(blocks[-1][-1:],device)
-            chunks.append(jnp.broadcast_to(last_row,(width-(hi-lo),11)))
-        parts.append(chunks[0] if len(chunks)==1 else jnp.concatenate(chunks))
-    return jax.make_array_from_single_device_arrays((mesh.size*width,11),
-                NamedSharding(mesh,P("work")),parts)
+            out[hi-lo:] = np.asarray(blocks[-1])[-1]
+        parts.append(jax.device_put(out, device))
+    return jax.make_array_from_single_device_arrays((capacity, blocks[0].shape[1]),
+                NamedSharding(mesh, P("work")), parts)
 
 
 def interface_view(geometry, ids, budget, retained):
@@ -117,7 +110,7 @@ def interface_view(geometry, ids, budget, retained):
     if np.any(np.diff(ids)<=0):
         ids = np.unique(ids)
     mesh = geometry.mesh
-    count = mesh.size*((len(ids)+mesh.size-1)//mesh.size)
+    count = _capacity(len(ids), mesh.size)
     peak = 4*count*11*8 + 64*len(ids)
     room = min(budget.remaining("Face interface packing"),budget.limit-retained)
     if peak > room:
@@ -180,7 +173,8 @@ class InterfaceFaces:
             n = self.mesh.size*((len(ids)+self.mesh.size-1)//self.mesh.size)
             return jnp.empty((n,len(columns)),jnp.float64,device=sharding)
         if np.array_equal(ids,self.ids):
-            return self.rows[:,columns]
+            n = self.mesh.size*((len(ids)+self.mesh.size-1)//self.mesh.size)
+            return _trim(self.rows[:,columns], n)
         local = np.searchsorted(self.ids,ids)
         if np.any(local==len(self.ids)) or np.any(self.ids[local]!=ids):
             raise IndexError("Face ordinal outside the current interface")
@@ -192,11 +186,15 @@ def gather_rows(rows, local, columns, budget, retained):
     mesh = rows.sharding.mesh
     sharding = rows.sharding
     d = mesh.size
-    n = d*((len(local)+d-1)//d)
+    count = d*((len(local)+d-1)//d)
+    n = _capacity(count, d)
     # Integer planning, sharded output, and padded source/destination packet.
     base = n*(48 + 2*len(columns)*8)
     per_slot = d*d*(8 + 2*len(columns)*8)
     room = min(budget.remaining("Face row exchange"),budget.limit-retained)
+    if base + per_slot > room:
+        n = count
+        base = n*(48 + 2*len(columns)*8)
     budget.require(base+per_slot,"Face row exchange",retained=retained)
     local_rows = len(rows) // d
     points = np.pad(local,(0,n-len(local)),mode="edge").reshape(d,-1)
@@ -218,4 +216,4 @@ def gather_rows(rows, local, columns, budget, retained):
         take = jax.device_put(take.reshape(d*d,slots),sharding)
         put = jax.device_put(put.reshape(d*d,slots),sharding)
         output = _exchange(mesh,columns)(rows,output,take,put)
-    return output
+    return _trim(output, count)

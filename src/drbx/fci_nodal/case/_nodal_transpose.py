@@ -27,17 +27,6 @@ def _same_pattern(left, right):
     return True
 
 
-@jax.jit
-def _take(data, order):
-    return jnp.take(data, order, mode="clip")
-
-
-@jax.jit
-def _take_scaled(data, order, mass, rows):
-    # Keep the forward operator's exact reciprocal-then-multiply convention.
-    return _take(data, order) * (1. / _take(mass, rows))
-
-
 def _workspace(matrices, value_bytes):
     count = sum(m.nnz for m in matrices)
     largest = max((len(cols) for m in matrices for _, _, _, cols, _ in m.device_windows()), default=0)
@@ -84,8 +73,8 @@ def _collect_parts(blocks, masses, cuts, bounds, owners, in_flight):
             if len(outstanding) == in_flight:
                 jax.block_until_ready(outstanding.popleft())
             # CSR -> CSC is a stable counting transpose. The output stores
-            # indices into this source window. Only integer topology reaches
-            # the controller, with one bounded source window active at a time.
+            # indices into this source window. Pack the variable-length
+            # permutation directly from the local CPU buffers.
             source = sparse.csr_matrix(
                 (np.arange(len(columns), dtype=np.int32), np.asarray(columns), np.asarray(ptr)),
                 shape=(stop - start, int(bounds[-1])))
@@ -94,14 +83,12 @@ def _collect_parts(blocks, masses, cuts, bounds, owners, in_flight):
             order, rows = target.data, target.indices
             arrays = []
             for item, mass in zip(items, masses, strict=True):
-                data = item[-1]
-                device = data.device
-                permutation = jax.device_put(order, device)
-                if mass is None:
-                    arrays.append(_take(data, permutation))
-                else:
-                    h = jax.device_put(mass[owner][start:stop], device)
-                    arrays.append(_take_scaled(data, permutation, h, jax.device_put(rows, device)))
+                values = np.asarray(item[-1])[order]
+                if mass is not None:
+                    # Preserve the forward operator's reciprocal-then-multiply order.
+                    inverse = 1. / np.asarray(mass[owner][start:stop])
+                    values *= inverse[rows]
+                arrays.append(values)
             pending = []
             for index in np.flatnonzero(np.diff(spans)):
                 a, b = map(int, spans[index:index+2])
@@ -110,7 +97,7 @@ def _collect_parts(blocks, masses, cuts, bounds, owners, in_flight):
                 counts = np.diff(target.indptr[lo:hi+1])
                 occupied = np.flatnonzero(counts).astype(np.int32)
                 cols = jax.device_put(rows[a:b] + np.int32(int(cuts[owner]) + start), device)
-                pieces = [jax.device_put(x[a:b], device) for x in arrays]
+                pieces = [jax.device_put(x[a:b].copy(), device) for x in arrays]
                 parts[index].append((occupied, counts[occupied], cols, pieces))
                 pending.append((cols, pieces))
             outstanding.append(pending)
@@ -143,9 +130,8 @@ def _stitch(parts, size, device, dtypes):
         order[slots] = offset + positions
         cursors[occupied] += length
         offset += len(columns)
-    permutation = jax.device_put(order, device)
-    columns = _take(jnp.concatenate([p[2] for p in parts]), permutation)
-    values = [_take(jnp.concatenate(pieces), permutation)
+    columns = jax.device_put(np.concatenate([p[2] for p in parts])[order], device)
+    values = [jax.device_put(np.concatenate(pieces)[order], device)
               for pieces in zip(*(p[3] for p in parts), strict=True)]
     return pointer, columns, values
 

@@ -14,24 +14,51 @@ def _local(value):
     return value.addressable_data(0) if hasattr(value,"addressable_data") and not value.is_fully_addressable else value
 
 
-def _solver_scalars(aux):
-    import numpy as np
-
+def _raise_stage_error(aux):
     if int(_local(aux["invalid_records"])):
         raise ArithmeticError("Invalid coupled owner Q record")
-    result = {name: {key: np.asarray(_local(value)).item() for key,value in aux[name].items()}
-              for name in ("ampere", "polarization")}
-    if any(not value["converged"] for value in result.values()):
-        raise ArithmeticError("Coupled owner solve did not converge")
-    return result
+    raise ArithmeticError("Coupled owner solve did not converge")
+
+
+def _check_stage(aux):
+    if not bool(_local(aux["stage_ok"])):
+        _raise_stage_error(aux)
+
+
+def _solver_scalars(aux):
+    """Materialize a full report for a standalone evaluation."""
+    import numpy as np
+
+    _check_stage(aux)
+    return {name: {key: np.asarray(_local(value)).item() for key,value in aux[name].items()}
+            for name in ("ampere", "polarization")}
+
+
+def _flush_reports(pending, stages):
+    """Read only accepted MMS diagnostics, batched by field on the local device."""
+    if not pending:
+        return
+    import jax
+    import jax.numpy as jnp
+
+    rows = [stage for step in pending for stage in step]
+    columns = jax.tree.map(lambda *values: jnp.stack(values), *rows)
+    host = jax.device_get(columns)
+    for step in range(len(pending)):
+        stages.append([jax.tree.map(lambda column: column[i].item(), host)
+                       for i in range(3*step, 3*step+3)])
+    pending.clear()
 
 
 def _with_root_recovery(action, recover):
-    """Discard the optimistic evaluation before inspecting its solver status if roots failed."""
+    """One host decision on success. A root retry takes precedence over other errors."""
     def evaluate(*args, **kwargs):
         result, aux = action(*args, **kwargs)
-        if bool(_local(aux["needs_root_recovery"])):
-            return recover(*args, **kwargs)
+        if not bool(_local(aux["stage_ok"])):
+            if not bool(_local(aux["needs_root_recovery"])):
+                _raise_stage_error(aux)
+            result, aux = recover(*args, **kwargs)
+            _check_stage(aux)
         return result, aux
     return evaluate
 
@@ -84,7 +111,7 @@ def run(options, out, inputs, *, rank=None):
     from ...runtime._mms_resources import emit_mms_resources
     from ..drb import Switches
     from ..drb.owner_load import load_case_resolution
-    from ..drb.owner_operator import owner_actions, owner_step, owner_timestep
+    from ..drb.owner_operator import owner_actions, owner_step, owner_timestep, state_valid
     from ..mms.prepare import prepare_case_rows
     from ..mms.error_report import merge_reports, owner_masks, owner_partials, owner_weights, target_partials
     from ..mms.evolved import owner_stage
@@ -110,19 +137,20 @@ def run(options, out, inputs, *, rank=None):
                 raise ValueError("Expected one CPU device per owner in global rank order")
         platform = devices[0].platform if devices else "cpu"
         log(f"MMS N={n}, {parts} owner(s), {platform}, Ampère {preconditioner}: load operators", flush=True)
+        wall_law = options["wall_law"]
         resolution = load_case_resolution(
             reader, runtime, devices=devices, mms=True, ampere_preconditioner=preconditioner,
+            wall_law=wall_law,
         )
-    if (selection := inputs.get("device_selection")) is not None and (rank is None or rank["owner"] == 0):
-        emit_mms_resources(resolution.q.mesh, parts, selection, ranked=rank is not None)
-    log("MMS operators ready", flush=True)
-    max_steps = options.get("max_steps")
-    if max_steps is not None and max_steps<0:
-        raise ValueError("max_steps must be nonnegative")
-    wall_law = options["wall_law"]
-    log("MMS prepare manufactured data", flush=True)
-    data, launches = prepare_case_rows(resolution,inputs["mms_reference"],wall_law=wall_law,
-        field_profile=options["field_profile"],chi=CHI,diffusion=D)
+        if (selection := inputs.get("device_selection")) is not None and (rank is None or rank["owner"] == 0):
+            emit_mms_resources(resolution.q.mesh, parts, selection, ranked=rank is not None)
+        log("MMS operators ready", flush=True)
+        max_steps = options.get("max_steps")
+        if max_steps is not None and max_steps<0:
+            raise ValueError("max_steps must be nonnegative")
+        log("MMS prepare manufactured data", flush=True)
+        data, launches = prepare_case_rows(resolution,reader,inputs["mms_reference"],wall_law=wall_law,
+            field_profile=options["field_profile"],chi=CHI,diffusion=D)
     if rank is not None:
         from ..drb.rank_runtime import verify_replicas
         verify_replicas(resolution.q.mesh,(resolution.plan,resolution.q.arrays(),data),
@@ -131,7 +159,7 @@ def run(options, out, inputs, *, rank=None):
     switches = Switches(em="on",wall=wall_law)
     chunk = options.get("face_record_chunk")
     # Optimistic roots on every device: 20 % of the CPU RHS at resolution 32, bracketed recovery when a root fails.
-    raw,force,project = owner_actions(
+    raw,force,update = owner_actions(
         resolution, switches=switches, face_record_chunk=chunk, optimistic_recovery=True, **solve,
     )
     recoveries = 0
@@ -150,6 +178,7 @@ def run(options, out, inputs, *, rank=None):
     outputs = out/"owners"
     outputs.mkdir(exist_ok=True)
     stats = {"stages":[]}
+    pending = []
     if options.get("capture_static_rhs"):
         log("MMS compile and evaluate static RHS", flush=True)
         manufactured = stage(TARGET_TIMES[0])
@@ -163,24 +192,26 @@ def run(options, out, inputs, *, rank=None):
     rhs_stage = 0
 
     def rhs(u,m):
-        nonlocal first_rhs, rhs_stage
+        nonlocal first_rhs, rhs_stage, guesses
         rhs_stage += 1
         action = "compile and evaluate" if first_rhs else "evaluate"
         log(f"MMS step {steps + 1}, stage {rhs_stage}/3: {action} RHS", flush=True)
-        result, aux = jax.block_until_ready(force(u,m))
+        result, aux = force(u,m,guesses)
         if first_rhs:
             log("MMS first stage RHS ready", flush=True)
             first_rhs = False
-        return result, _solver_scalars(aux)
+        status = jax.tree.map(_local, {key: aux[key] for key in ("ampere", "polarization")})
+        # Reuse only the successful evaluation, including any root retry.
+        guesses = (aux["A"], aux["psi"])
+        return result, status
 
-    check = jax.jit(lambda u: jnp.all(jnp.isfinite(u)) & jnp.all(u[:,:3]>0))
-    def observe(u):
-        if not bool(_local(check(u))):
+    def observe(valid):
+        if not bool(_local(valid)):
             raise ArithmeticError("Nonfinite or nonpositive owner MMS state")
 
     log("MMS compile timestep bound and prepare initial stage", flush=True)
     bound,dt = owner_timestep(resolution)
-    dt = float(_local(dt))
+    dt = float(_local(dt)) * options.get("dt_scale", 1.0)
     bound = {name:np.asarray(_local(value)).tolist() for name,value in bound.items()}
     targets = TARGET_TIMES[:1] if first else TARGET_TIMES
     masks = owner_masks(resolution, launches)
@@ -202,17 +233,22 @@ def run(options, out, inputs, *, rank=None):
         t, cache_time, steps = 0., 0., 0
         m0 = stage(cache_time)
         u = m0.exact
+        # Use the same compiled stage for the first step and all later steps.
+        guesses = (jnp.zeros_like(u[:, 0]),) * 2
     else:
         saved, progress = restored
         if json.dumps(progress["bounds"], sort_keys=True) != json.dumps(bounds, sort_keys=True):
             raise ValueError("MMS checkpoint time step or positivity bound differs")
         t, cache_time, steps = (progress[key] for key in ("time", "cache_time", "steps"))
         m0 = stage(cache_time)
-        if saved.shape != m0.exact.shape or saved.dtype != m0.exact.dtype:
+        if saved.shape != (len(m0.exact), m0.exact.shape[1] + 2) or saved.dtype != m0.exact.dtype:
             raise ValueError("MMS checkpoint state shape or precision differs")
-        u = jax.device_put(saved, m0.exact.sharding)
+        restored_rows = jax.device_put(saved, m0.exact.sharding)
+        u = restored_rows[:, :-2]
+        guesses = (restored_rows[:, -2], restored_rows[:, -1])
         stats["stages"] = progress["stages"]
         report.update(targets=progress["targets"], seconds=progress["seconds"])
+    observe(jax.jit(state_valid)(u))  # Initial or restored state. The stepper checks each new stage and accepted state.
     start_step = steps
     longest = max(report["seconds"], default=0.)
     interval = controls.get("checkpoint_interval_seconds", 600.)
@@ -222,15 +258,19 @@ def run(options, out, inputs, *, rank=None):
     while t<targets[-1]-2e-15 and (max_steps is None or steps<max_steps):
         target = next(x for x in targets if x>t+2e-15)
         h = min(dt,target-t)
+        if t + h <= t:
+            raise ValueError("dt_scale is too small to advance the MMS clock")
         log(f"MMS step {steps + 1}: t={t:.6g}, dt={h:.6g}", flush=True)
         rhs_stage = 0
         begin = perf_counter()
-        u,info,m0 = owner_step(rhs,u,t,h,prepare=stage,project=project,observe=observe,m0=m0)
+        u,info,m0 = owner_step(rhs,u,t,h,prepare=stage,update=update,observe=observe,m0=m0)
+        pending.append(info)
+        if len(pending) >= 32:
+            _flush_reports(pending, stats["stages"])
         report["seconds"].append(perf_counter()-begin)
         t += h
         cache_time = t
         steps += 1
-        stats["stages"].append(info)
         log(f"MMS step {steps} ready in {report['seconds'][-1]:.3f} s", flush=True)
         reached = abs(t-target)<2e-15
         if reached:
@@ -238,7 +278,6 @@ def run(options, out, inputs, *, rank=None):
             milestone = m0 if t == target else stage(target)
             t = target
             _, aux = jax.block_until_ready(raw(u,milestone.wall))
-            _solver_scalars(aux)
             partials = target_partials(resolution,weights,masks,u,milestone,data,t,aux)
             report["targets"].append(dict(time=t,steps=steps,partials=partials))
         if checkpoint is not None:
@@ -247,13 +286,16 @@ def run(options, out, inputs, *, rank=None):
             finished = t >= targets[-1]-2e-15 or steps == max_steps
             pause = not finished and (steps-start_step >= segment_steps or now-started+1.5*longest > wall_budget)
             if reached or now >= next_checkpoint or pause or finished:
-                checkpoint.save(u, dict(time=t, cache_time=cache_time, steps=steps, bounds=bounds,
+                _flush_reports(pending, stats["stages"])
+                rows = jnp.column_stack((u, *guesses))
+                checkpoint.save(rows, dict(time=t, cache_time=cache_time, steps=steps, bounds=bounds,
                                         stages=stats["stages"], targets=report["targets"], seconds=report["seconds"]))
                 next_checkpoint = perf_counter()+interval
             if pause:
                 log(f"MMS RHS evaluations using bracketed recovery: {recoveries}", flush=True)
                 return Paused(t, steps), 0
     log(f"MMS RHS evaluations using bracketed recovery: {recoveries}", flush=True)
+    _flush_reports(pending, stats["stages"])
     _write_rows(outputs,resolution,dict(U=u),name="state")
     info = dict(time=t,steps=steps,dt=dt,positivity_bound=bound,
                 field_profile=options["field_profile"],solves=stats,edges=resolution.slabs.edges)

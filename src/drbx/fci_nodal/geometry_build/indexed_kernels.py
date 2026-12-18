@@ -341,4 +341,5 @@ class IndexedKernels:
             raise ValueError("Invalid frozen field or metric")
         if np.any(stats[:, 2]):
             raise ArithmeticError(("Incomplete bulk triangle coverage", plane))
-        return [s.data[0, :int(n)] for s, n in zip(compact.addressable_shards, stats[:, 0], strict=True) if n]
+        return [jax.device_put(np.asarray(s.data)[0, :int(n)].copy(), s.device)
+                for s, n in zip(compact.addressable_shards, stats[:, 0], strict=True) if n]

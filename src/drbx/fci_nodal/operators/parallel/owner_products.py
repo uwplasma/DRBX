@@ -77,7 +77,7 @@ def _solve(reader,mesh,nodes):
     return OwnedSolve(arrays,mesh,nodes.cap), pieces
 
 
-def load_owner_parallel(reader, options, *, devices=None):
+def load_owner_parallel(reader, options, *, devices=None, need_ion=False):
     md = reader.metadata
     for name,key in (("owner_count","owners"),("resolution","resolution"),("symmetry","symmetry"),
                      ("field_periods","nfp"),("tau","tau"),("mu","mu")):
@@ -115,7 +115,7 @@ def load_owner_parallel(reader, options, *, devices=None):
         coupling = {0: read_csr(reader, "parallel/nodal/C", 0, n.n)}
         trace = {0: read_csr(reader, "parallel/wall_hits/trace", 0, n.n)}
         correction = pack_wall_correction(blocks[0], trace[0], flux[0] * np.sign(legs[0]),
-                                          coupling[0], selected[0])
+                                          coupling[0], selected[0], need_ion=need_ion)
         if correction is not None:
             rt.p["wall_correction"] = correction
             packed = pack_wall_stencils(trace[0], selected[0])

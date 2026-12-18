@@ -17,7 +17,7 @@ def test_deck_sets_physics_and_starts_the_physical_run(tmp_path, monkeypatch):
     deck = write_deck(tmp_path, tables='[physics]\ntau = 2.0\nmu = 400.0\nnu = 0.01\n'
                       'chi = [1, 2, 3, 4, 5, 6]\n' + PHYSICAL)
     _, config = load_deck(deck)
-    monkeypatch.setattr(nodal_deck, "_check_publication", lambda *_: None)
+    monkeypatch.setattr(nodal_deck, "_verify_publication", lambda *_: None)
     (tmp_path/"case").mkdir()
     (tmp_path/"case/case.nc").touch()
     calls = {}

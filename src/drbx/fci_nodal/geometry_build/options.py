@@ -26,7 +26,7 @@ class GeometryOptions:
         requested = inputs.pop('clip_bisections', None)
         if requested is not None and requested != bisections:
             raise ValueError('Geometry clip_bisections must match polygon boundary bisections')
-        return cls(resolution=polygon.resolution, planes=polygon.resolution,
+        return cls(resolution=polygon.resolution, planes=polygon.planes,
                    field_periods=polygon.field_periods, symmetry=polygon.symmetry,
                    field_filter=polygon.field_filter, polygon_rings=polygon.rings,
                    angular_subdivisions=polygon.disk_angles // polygon.resolution,

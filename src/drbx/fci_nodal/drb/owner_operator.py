@@ -1,8 +1,8 @@
 """Device-resident strong-wall parallel and perpendicular evaluation and nonautonomous SSPRK3."""
 from ..options import CONDUCTING_WALL, DEFAULT_AMPERE_PRECONDITIONER
 import jax
-from jax.experimental.sparse import BCSR, CSR
 import jax.numpy as jnp
+import numpy as np
 from jax.sharding import PartitionSpec as P
 
 from ..operators.perp import sbp_owner as sbp
@@ -10,20 +10,9 @@ from ..operators.perp.sbp_boundary import SatBoundaryData
 from ..operators.perp.sbp_curvature import curvature_flux
 from ..operators.parallel.record_runtime import corrected_with_traces
 from ..operators.parallel.owner_runtime import coupled_action
-from ..operators.parallel.owner_sparse import LocalCSR, _expand
 from . import afc, endpoint, walls
 from .owner_load import perpendicular_partition_specs
-from .stepper import ssprk3_step
-
-
-def _sparse_local(matrix, arrays, value):
-    # Same owner sparse apply as operators.parallel.owner_sparse.csr_kernel, inside the PCG map.
-    data, index, ptr, order = (x[0] for x in (*arrays[:3], arrays[8]))
-    if isinstance(matrix, LocalCSR):
-        return CSR((data, index, ptr), shape=(matrix.rows, matrix.cols)) @ value
-    expanded = _expand(value,arrays[6],matrix.delta,matrix.mesh)[order]
-    shape = (matrix.rows, matrix.cols+len(matrix.delta)*matrix.width)
-    return BCSR((data,index,ptr),shape=shape,indices_sorted=True,unique_indices=True) @ expanded
+from .stepper import ssprk3_step, stage_value
 
 
 def _wall_trace(field, weights, nodes_per_ring):
@@ -39,10 +28,49 @@ def _wall_lift(rows, gram, weights, shape, nodes_per_ring, slabs):
     return sbp._mask_owned(lifted, slabs)
 
 
+def _stage_ok(aux):
+    """Combine the replicated face and solve decisions inside the RHS executable."""
+    valid = (aux["invalid_records"] == 0) & aux["polarization"]["converged"]
+    if "ampere" in aux:
+        valid = valid & aux["ampere"]["converged"]
+    if "needs_root_recovery" in aux:
+        valid = valid & jnp.logical_not(aux["needs_root_recovery"])
+    return valid
+
+
+def state_valid(u):
+    return jnp.all(jnp.isfinite(u)) & jnp.all(u[:, :3] > 0)
+
+
+def _projected_update(index, initial, current, tendency, h, plan, wall):
+    raw = stage_value(index, initial, current, tendency, h)
+    projected = walls.compatible_state(raw, plan, wall)
+    return projected, state_valid(projected)
+
+
+def _diffusion_fields(D):
+    """Choose the static Laplacian columns once when constructing the owner actions."""
+    if isinstance(D, jax.core.Tracer):
+        # A coefficient differentiated at zero still has a nonzero tangent.
+        return tuple(range(D.shape[0]))
+    # D is replicated, so each process needs only its local copy.
+    local = D.addressable_data(0) if isinstance(D, jax.Array) else D
+    return tuple(np.flatnonzero(np.asarray(local)).tolist())
+
+
+def _diffusion_energy(u, positive, fields):
+    if not fields:
+        return None
+    return positive(u[..., fields]).reshape(-1, len(fields))
+
+
 def owner_actions(resolution, *, switches, face_record_chunk=None, optimistic_recovery=False,
                   ampere_rtol=None, ampere_preconditioner=DEFAULT_AMPERE_PRECONDITIONER,
                   stage_status_only=False):
     """Compile raw/forced evaluation and stage projection on the shared owner mesh.
+
+    The forced action accepts the previous stage potentials (A, psi) as guesses.
+    Construct new actions when changing which perpendicular coefficients are zero.
 
     ``ampere_rtol`` replaces the perpendicular solve tolerance for the Ampère solve; ``ampere_preconditioner``
     is ``"shifted"`` (plane factors of the shifted operator) or ``"plane"`` (those of the Laplacian).
@@ -54,6 +82,7 @@ def owner_actions(resolution, *, switches, face_record_chunk=None, optimistic_re
     if ampere_preconditioner == "shifted" and plan.ctx.shifted is None:
         raise ValueError('ampere_preconditioner="shifted" needs a resolution loaded with ampere_preconditioner="shifted"')
     mesh, grid, opts = q.mesh, resolution.wall_grid, plan.opts
+    diffusion_fields = _diffusion_fields(plan.params.D)
     sh = P(sbp.AXIS)
     spec = perpendicular_partition_specs(plan.ctx)
     shape = (slabs.capacity, plan.ctx.nodal.structure.P)
@@ -65,24 +94,24 @@ def owner_actions(resolution, *, switches, face_record_chunk=None, optimistic_re
     def unpack(ctx):
         return jax.tree.map(lambda a,s:a[0] if s else a,ctx,spec)
 
-    def ampere(ctx,U,source,beta):
+    def ampere(ctx,U,source,beta,guess):
         ctx = unpack(ctx)
         u = U.reshape(*shape,6)
         return sbp.ampere_owner(
             ctx.laplacian,ctx.shifted if ampere_preconditioner=="shifted" else ctx.factors,slabs,
             u[...,0],u[...,3],u[...,4],beta=beta,mu=mu,
             rtol=opts.phi_rtol if ampere_rtol is None else ampere_rtol,maxit=opts.phi_maxit,
+            initial=None if guess is None else guess.reshape(shape),
             c_kappa=opts.laplacian_c_kappa,source=None if source is None else source.reshape(shape))
 
-    def ampere_flat(ctx,U,source,beta):
-        A,j,ve,info = ampere(ctx,U,source,beta)
+    def ampere_flat(ctx,U,source,beta,guess):
+        A,j,ve,info = ampere(ctx,U,source,beta,guess)
         return A.ravel(),j.ravel(),ve.ravel(),info
 
-    ampere_map = jax.shard_map(ampere_flat,mesh=mesh,in_specs=(spec,sh,sh,P()),
+    ampere_map = jax.shard_map(ampere_flat,mesh=mesh,in_specs=(spec,sh,sh,P(),sh),
                               out_specs=(sh,sh,sh,P()),check_vma=False)
-    maps = plan.wall_ops
 
-    def p_stage(ctx,U,datum,gram,H,sigma,own,K,rho):
+    def p_stage(ctx,U,datum,gram,H,sigma,own,guess,rho):
         ctx = unpack(ctx)
         u = U.reshape(*shape,6)
         coeff = ctx.laplacian.t_out[-4:]
@@ -91,27 +120,34 @@ def owner_actions(resolution, *, switches, face_record_chunk=None, optimistic_re
         def project(x):
             return x - lift(_wall_trace(x, coeff, N))
         def positive(x):
-            return _sparse_local(maps.K,K,x.reshape(-1,1)).reshape(shape)
+            # Polarization and diffusion use the same homogeneous conormal energy.
+            # Strong traces and prescribed wall fluxes are applied separately.
+            return sbp.laplacian_owner(ctx.laplacian, x, slabs, kinds="neumann",
+                                       c_kappa=opts.laplacian_c_kappa, positive=True)
         psi,info = sbp.strong_psi_owner(u[...,5],H.reshape(shape),datum,
             None if sigma is None else sigma.reshape(shape),ctx.factors,slabs,
-            rho_star=rho,rtol=opts.phi_rtol,maxit=opts.phi_maxit,positive=positive,project=project,lift=lift)
+            rho_star=rho,rtol=opts.phi_rtol,maxit=opts.phi_maxit,positive=positive,project=project,lift=lift,
+            initial=None if guess is None else guess.reshape(shape))
         phi = psi-tau*u[...,0]*u[...,2]
         br = rho*sbp.sbp_bracket_owner(ctx.nodal,phi,u,SatBoundaryData((own.reshape(-1,N,6),)),
                                       1.,slabs,opts.bracket_c_kappa)
         fields = jnp.concatenate((u[...,:3],u[...,5:6],phi[...,None]),axis=-1)
         curv = sbp.curvature_derivative_owner(ctx.nodal,curvature_flux(ctx.nodal),fields,slabs)
-        return psi.ravel(),br.reshape(-1,6),curv.reshape(-1,5),ctx.nodal.B.ravel(),info
+        energy = _diffusion_energy(u, positive, diffusion_fields)
+        return (psi.ravel(), br.reshape(-1, 6), curv.reshape(-1, 5),
+                energy, ctx.nodal.B.ravel(), info)
 
     p_map = jax.shard_map(p_stage,mesh=mesh,in_specs=(spec,)+(sh,)*7+(P(),),
-                         out_specs=(sh,sh,sh,sh,P()),check_vma=False)
+                         out_specs=(sh,sh,sh,sh if diffusion_fields else None,sh,P()),check_vma=False)
 
-    def evaluate(U,plan,q_arrays,wall,node_active,hit_active):
+    def evaluate(U,plan,q_arrays,wall,node_active,hit_active,guesses):
         cl = wall.closure
         if cl is None or switches.wall!=cl.wall_law:
             raise ValueError('The owner operator needs the selected strong-wall closure')
+        a0, psi0 = guesses
         aux = {}
         if switches.em == 'on':
-            A,j,ve,info = ampere_map(plan.ctx,U,wall.ampere_source,plan.beta_hat)
+            A,j,ve,info = ampere_map(plan.ctx,U,wall.ampere_source,plan.beta_hat,a0)
             physical = U.at[:,4].set(ve)
             aux = dict(A=A,current=j,ampere=info)
         else:
@@ -119,9 +155,9 @@ def owner_actions(resolution, *, switches, face_record_chunk=None, optimistic_re
         w = plan.wall_ops
         pd = walls.perpendicular_wall_relations(physical,plan,cl,owner_grid=grid)
         own = w.Tc @ physical
-        psi,br,curv,B,pol = p_map(plan.ctx,physical,pd['psi'],w.trace_gram,w.H,
-                wall.polarization_source,own,w.K.arrays,plan.params.rho_star)
-        p = walls.perpendicular_wall_rows(physical,psi,plan,pd,br,curv,B)
+        psi,br,curv,energy,B,pol = p_map(plan.ctx,physical,pd['psi'],w.trace_gram,w.H,
+                wall.polarization_source,own,psi0,plan.params.rho_star)
+        p = walls.perpendicular_wall_rows(physical,psi,plan,pd,br,curv,energy,B,diffusion_fields)
         data,Bmap,BT,KN,KD,L,R,meta = q_arrays
         hp = w.H
         hit,jwall = endpoint.wall_state(plan,physical,psi,cl)
@@ -165,33 +201,33 @@ def owner_actions(resolution, *, switches, face_record_chunk=None, optimistic_re
         if cl.wall_law == CONDUCTING_WALL:
             hard.append((1,(w.curvature_flux!=0).astype(U.dtype)))
         value = walls.project_mass(w,p+parallel+local,hard)
-        return jnp.where(node_active[:,None],value,0), dict(
-            aux, psi=psi, polarization=pol, records=status, invalid_records=status[0])
+        aux.update(psi=psi, polarization=pol, records=status, invalid_records=status[0])
+        aux["stage_ok"] = _stage_ok(aux)
+        return jnp.where(node_active[:,None],value,0), aux
 
-    def forced(U,plan,q_arrays,stage,node_active,hit_active):
-        raw,aux = evaluate(U,plan,q_arrays,stage.wall,node_active,hit_active)
+    def forced(U,plan,q_arrays,stage,node_active,hit_active,guesses):
+        raw,aux = evaluate(U,plan,q_arrays,stage.wall,node_active,hit_active,guesses)
         if stage_status_only:
             # Select outputs inside the JIT so unused reporting reductions can be eliminated.
             aux = {key: aux[key] for key in
-                   ("invalid_records", "ampere", "polarization", "needs_root_recovery") if key in aux}
+                   ("A", "psi", "stage_ok", "invalid_records", "ampere", "polarization", "needs_root_recovery") if key in aux}
         return walls.moving_rate(raw+stage.source,stage.rate,plan,stage.wall),aux
 
     raw_ex, force_ex = jax.jit(evaluate), jax.jit(forced)
-    project_ex = jax.jit(walls.compatible_state)
-    q_arrays = q.arrays()[:-1]
+    update_ex = jax.jit(_projected_update, static_argnums=0)
+    args = (plan,q.arrays()[:-1])
     active = (resolution.node_active,resolution.hit_active)
 
-    # A caller may pass a plan with other coefficient leaves, for example to differentiate the step.
-    def raw(U,wall,plan=plan):
-        return raw_ex(U,plan,q_arrays,wall,*active)
+    def raw(U,wall):
+        return raw_ex(U,*args,wall,*active,(None,None))
 
-    def force(U,stage,plan=plan):
-        return force_ex(U,plan,q_arrays,stage,*active)
+    def force(U,stage,guesses=(None,None),*,plan=plan):
+        return force_ex(U,plan,args[1],stage,*active,guesses)
 
-    def project(U,stage,plan=plan):
-        return project_ex(U,plan,stage.wall)
+    def update(index, initial, current, tendency, h, stage):
+        return update_ex(index, initial, current, tendency, h, plan, stage.wall)
 
-    return raw,force,project
+    return raw, force, update
 
 
 def owner_timestep(resolution):
@@ -216,6 +252,10 @@ def owner_timestep(resolution):
     return bound,.9*minimum
 
 
-def owner_step(rhs,U,t,h,*,prepare,project,observe,m0):
-    """Advance the owner state with the same SSPRK3 stage and projection order."""
-    return ssprk3_step(rhs,U,t,h,prepare=prepare,project=project,observe=observe,m0=m0)
+def owner_step(rhs,U,t,h,*,prepare,update,observe,m0):
+    """Advance an already validated owner state and observe each newly projected state."""
+    def checked(*args):
+        state, valid = update(*args)
+        observe(valid)
+        return state
+    return ssprk3_step(rhs, U, t, h, prepare=prepare, update=checked, m0=m0)

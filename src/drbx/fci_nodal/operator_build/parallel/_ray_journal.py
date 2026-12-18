@@ -57,7 +57,7 @@ class RayJournal:
                 raise ValueError("Ray checkpoint fitted evaluator checksum mismatch")
             return payload
 
-    def __init__(self, root, header, replay_only, check_memory, make_fit=None):
+    def __init__(self, root, header, check_memory, make_fit=None):
         self.path = root / "calls.journal"
         self.end = 0
         self.calls = deque()
@@ -79,8 +79,6 @@ class RayJournal:
                         raise ValueError("Ray checkpoint calls are out of order")
                     self.calls.append(call)
                     self.end = stream.tell()
-        elif replay_only:
-            raise FileNotFoundError(f"Polygon replay requires the completed ray ledger at {self.path}")
         else:
             pending = root / "calls.journal.tmp"
             root.mkdir(parents=True, exist_ok=True)

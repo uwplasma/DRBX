@@ -51,21 +51,6 @@ class FieldQuadrature:
         merge_extrema(ev, (b[:, 2].min(), b[:, 2].max(), points[:, 0].max()))
         return dict(B=b, M=mag, J=jac, b=b / mag[:,None])
 
-    def owner_metric(self, points):
-        """Evaluate changed wall rows on the table mesh and return them to their owner."""
-        owner = points.device
-        width = self.devices * 128
-        outputs = []
-        for start in range(0, len(points), width):
-            batch = points[start:start + width]
-            padded = jnp.pad(batch, ((0, width - len(batch)), (0, 0)), mode='edge')
-            if self.mesh is not None:
-                partition = jax.sharding.PartitionSpec(self.mesh.axis_names[0])
-                padded = jax.device_put(padded, jax.sharding.NamedSharding(self.mesh, partition))
-            result = self.metric_kernel(padded)
-            outputs.append(tuple(jax.device_put(a, owner)[:len(batch)] for a in result))
-        return tuple(jnp.concatenate(column) for column in zip(*outputs))
-
     def flux(self, points):
         blocks = list(self.blocks(self.flux_kernel, self.devices * 256, np.asarray(points)))
         return np.concatenate(blocks) if blocks else np.empty((0, 3))

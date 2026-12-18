@@ -1,6 +1,5 @@
 """Retain the interpolation inputs of selected faces for one build owner."""
 import jax
-import jax.numpy as jnp
 import numpy as np
 
 from ...geometry_build.face_bank import InterfaceFaces, gather_rows
@@ -55,7 +54,7 @@ class SelectedFaces:
             width += len(data)//len(devices)
             for shard in data.addressable_shards:
                 chunks[shard.device].append(shard.data)
-        packed = [jnp.concatenate(chunks[device]) for device in devices]
+        packed = [jax.device_put(np.concatenate(chunks[device]), device) for device in devices]
         self.rows = jax.make_array_from_single_device_arrays((len(devices)*width, len(COLUMNS)), sharding, packed)
 
         addresses = np.empty(len(permutation), np.int64)

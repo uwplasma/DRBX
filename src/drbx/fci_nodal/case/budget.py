@@ -5,11 +5,10 @@ from pathlib import Path
 import psutil
 
 
-def _cgroup_headroom():
+def _cgroup_headroom(root=Path("/sys/fs/cgroup"), membership=Path("/proc/self/cgroup")):
     # Include enclosing job limits when the process runs in a nested step.
-    root = Path("/sys/fs/cgroup")
     try:
-        lines = Path("/proc/self/cgroup").read_text().splitlines()
+        lines = membership.read_text().splitlines()
     except FileNotFoundError:
         return
     for line in lines:
@@ -24,20 +23,70 @@ def _cgroup_headroom():
             if not path.is_relative_to(base):
                 break
             try:
-                yield max(0, int((path / limit).read_text()) - int((path / usage).read_text()))
+                # Slurm's task_<n> level caps one task; the levels above it are shared.
+                yield (max(0, int((path / limit).read_text()) - int((path / usage).read_text())),
+                       path.name.startswith("task_"))
             except (OSError, ValueError):
                 continue
 
 
-def available_budget(requested=None):
+def local_tasks():
+    """Tasks of this run on this node (Open MPI or Slurm); each plans its own build."""
+    local = os.environ.get("OMPI_COMM_WORLD_LOCAL_SIZE", "")
+    if local.isdecimal() and int(local) > 0:
+        return int(local)
+    # Slurm lists tasks per node as "4(x2),2"; take the largest node.
+    counts = [entry.split("(")[0] for entry in os.environ.get("SLURM_STEP_TASKS_PER_NODE", "").split(",")]
+    return max([int(c) for c in counts if c.isdecimal() and int(c) > 0], default=1)
+
+
+def _solvax_memory():
+    """SOLVAX's ``available_memory`` (absent before SOLVAX 0.39.0) and whether it takes ``local_tasks``."""
+    from inspect import signature
+
+    import solvax
+
+    reader = getattr(solvax, "available_memory", None)
+    return reader, reader is not None and "local_tasks" in signature(reader).parameters
+
+
+def _legacy_limit(tasks):
+    """Shared limits divided among ``tasks``, per-task caps as they are, and older SOLVAX's figure divided."""
+    shared, own = [psutil.virtual_memory().available], []
+    for headroom, per_task in _cgroup_headroom():
+        (own if per_task else shared).append(headroom)
+    env, rss = os.environ, psutil.Process().memory_info().rss
+    per_cpu = int(env.get("SLURM_MEM_PER_CPU", 0)) << 20
+    if node := int(env.get("SLURM_MEM_PER_NODE", 0)) << 20:
+        shared.append(max(0, node - rss))
+    elif per_cpu and env.get("SLURM_CPUS_PER_TASK", "").isdecimal():
+        own.append(max(0, per_cpu * int(env["SLURM_CPUS_PER_TASK"]) - rss))
+    elif per_cpu:
+        shared.append(max(0, per_cpu * int(env.get("SLURM_CPUS_ON_NODE", 1)) - rss))
+    reader, _ = _solvax_memory()
+    try:
+        free = None if reader is None else reader()
+    except Exception:  # noqa: BLE001  (a cgroup or rlimit file that cannot be read)
+        free = None
+    if free is not None:
+        shared.append(free)
+    return min([min(shared) // tasks, *own])
+
+
+def available_budget(requested=None, *, tasks=None):
+    """Four fifths of the host memory one local task may plan for, or ``requested`` if it fits."""
     if requested is not None and (type(requested) is not int or requested <= 0):
         raise ValueError("memory_budget_bytes must be a positive integer")
-    limits = [psutil.virtual_memory().available, *_cgroup_headroom()]
-    mib = int(os.environ.get("SLURM_MEM_PER_NODE", 0)) or (
-        int(os.environ.get("SLURM_MEM_PER_CPU", 0)) * int(os.environ.get("SLURM_CPUS_ON_NODE", 1)))
-    if mib:
-        limits.append(max(0, (mib << 20) - psutil.Process().memory_info().rss))
-    limit = min(limits)
+    tasks = local_tasks() if tasks is None else tasks
+    reader, splits = _solvax_memory()
+    limit = None
+    if splits:  # SOLVAX divides shared limits among the tasks and keeps per-task ones
+        try:
+            limit = reader(local_tasks=tasks)
+        except Exception:  # noqa: BLE001  (a cgroup or rlimit file that cannot be read)
+            limit = None
+    if limit is None:
+        limit = _legacy_limit(tasks)
     if requested is not None and requested > limit:
         raise MemoryError(f"Requested {requested} build bytes, available {limit}")
     return requested or (4 * limit // 5)
