@@ -60,3 +60,15 @@ def test_blob_is_a_gaussian_on_the_logical_disk():
     expected = np.exp(-((x - .5)**2 + y**2)/.01)
     np.testing.assert_allclose(state[:, :3], [1., 2., 3.] + np.outer(expected, [.5, .2, 0.]), rtol=0, atol=1e-6)
     assert state.shape == (len(coords), 6) and not state[:, 3:].any()
+
+
+def test_only_disabled_diffusion_is_null_in_json():
+    from types import SimpleNamespace
+
+    from drbx.fci_nodal.case._physical_run import _bound_record
+
+    bound = dict(bounds_n_Te_Ti=[np.inf, .1, np.nan], bounds_Vi_Ve=[np.inf, np.inf])
+    record = _bound_record(bound, SimpleNamespace(chi=[0, 1, 0, 1, 0, .06]))
+    assert record["bounds_n_Te_Ti"][:2] == [None, .1]
+    assert np.isnan(record["bounds_n_Te_Ti"][2])
+    assert record["bounds_Vi_Ve"] == [np.inf, None]

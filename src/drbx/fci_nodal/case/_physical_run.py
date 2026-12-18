@@ -73,6 +73,19 @@ def setup(options, inputs):
     return resolution, force, raw, update, stage, compatible_state(u, plan, stage.wall)
 
 
+def _bound_record(bound, plan):
+    """Represent an unbounded step for disabled diffusion as JSON null."""
+    import numpy as np
+
+    result = {k: np.asarray(_local(v)).tolist() for k, v in bound.items()}
+    for name, start in (("bounds_n_Te_Ti", 0), ("bounds_Vi_Ve", 3)):
+        if name in result:
+            for i, value in enumerate(result[name]):
+                if np.isposinf(value) and plan.chi[start + i] == 0:
+                    result[name][i] = None
+    return result
+
+
 def run(options, out, inputs):
     """Advance the seeded state; write the final owner state and result.json to out."""
     import jax
@@ -85,6 +98,8 @@ def run(options, out, inputs):
     resolution, force, _, update, stage, u = setup(options, inputs)
     bound, dt = owner_timestep(resolution)
     dt = float(_local(dt))
+    if not np.isfinite(dt) or dt <= 0:
+        raise ArithmeticError("The owner time step must be finite and positive")
     steps, end = physical["steps"], physical.get("end_time")
     if end is not None:
         steps = ceil(end/dt - 1e-12)
@@ -113,5 +128,5 @@ def run(options, out, inputs):
     _write_rows(out/"owners", resolution, dict(U=u), name="state")
     summary = out/"result.json"
     write_json(summary, dict(time=t, steps=steps, dt=dt, step_seconds=seconds, particles=particles, solves=solves,
-                             positivity_bound={k: np.asarray(_local(v)).tolist() for k, v in bound.items()}))
+                             positivity_bound=_bound_record(bound, resolution.plan)))
     return {"owner_state": out/"owners", "summary": summary}, 0

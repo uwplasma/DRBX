@@ -184,12 +184,15 @@ def test_deck_runs_a_seeded_blob(device_case):
     case, deck = device_case
     physical = deck.parent / "physical.toml"
     physical.write_text(deck.read_text().replace("[mms]\nstop_after_first = true\n", "")
+                        + "\n[physics]\nchi = [0.01, 400.0, 11.0, 0.0, 0.0, 0.06]\n"
                         + "\n[physical]\ncenter = [0.5, 0.0]\nwidth = 0.15\nsteps = 3\n")
     assert main(["run", str(physical)]) == 0
     (result,) = (case / "physical_run").glob("*/result.json")
     summary = json.loads(result.read_text())
     assert summary["steps"] == len(summary["step_seconds"]) == 3 and len(summary["particles"]) == 4
-    assert summary["dt"] > 0 and np.isfinite(summary["particles"]).all()
+    assert 0 < summary["dt"] < np.inf and np.isfinite(summary["particles"]).all()
+    assert summary["positivity_bound"]["bounds_Vi_Ve"] == [None, None]
+    assert np.isfinite(summary["positivity_bound"]["bounds_n_Te_Ti"]).all()
     assert (result.parent / "owners" / "owner0000" / "nodal_state.npy").is_file()
 
 

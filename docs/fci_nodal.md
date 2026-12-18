@@ -430,6 +430,8 @@ from a seeded state, `examples/inputs/fci_nodal_blob.toml`. `drbx run`
 advances it with the manufactured run's SSPRK3 owner step, AFC limiter,
 polarization and Ampère solves and wall laws, without sources. The time step is
 0.9 of the step bound that `owner_timestep` returns. Give `steps` or `end_time`.
+In `result.json`, a disabled diffusion coefficient has no time step limit.
+Its entry in `positivity_bound` is `null`. The overall step must remain finite and positive.
 
 The seed for (n, Te, Ti) is `background + amplitude * exp(-r**2 / width**2)`,
 where r is the distance to `center = [u, theta]` on the logical disk
