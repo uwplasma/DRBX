@@ -16,7 +16,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 # Runs in a fresh interpreter: the host device count is fixed before JAX starts.
 CASE = r"""
-import json, sys
+import json, re, sys
 import jax
 import numpy as np
 from drbx.geometry import build_rotating_ellipse_geometry
@@ -30,7 +30,7 @@ if sys.argv[1] == "drop":
     fci_operators._plane_block_fits = lambda *a, **k: (False, "forced off in the test")
 states, advance = [], st.advance_checked
 
-placements = []
+placements, collectives = [], set()
 
 
 def where(state):
@@ -42,6 +42,10 @@ def where(state):
 
 def keep_states(*args, **kwargs):
     placements.append(("in", where(args[1])))
+    if args[1].density.sharding.num_devices == 2 and not collectives:
+        checked, carry = args[0], (jax.numpy.zeros((), "int32"), args[1], args[2], jax.numpy.asarray(True))
+        text = checked.func.lower(*checked.args, carry, *args[4:]).compile().as_text()
+        collectives.update(re.findall(r" (all-gather|all-to-all|all-reduce|collective-permute)(?:-start)?\(", text))
     out = advance(*args, **kwargs)
     placements.append(("out", where(out[0])))
     states.append({name: np.asarray(value, dtype=np.float64) for name, value in out[0].field_items()})
@@ -64,6 +68,7 @@ print(json.dumps({
     "split": sum("split over 2 devices" in line for line in said),
     "placements": placements[len(placements) // 2:],  # the split run's inputs and step outputs
     "steps": half,
+    "collectives": sorted(collectives),
 }))
 """
 
@@ -102,6 +107,9 @@ def test_split_step_matches_the_single_device_step(preconditioner):
         for slabs in fields.values():
             assert slabs == [[0, 0, 2], [1, 2, 4]], fields
     assert result["state"] <= 1e-14 and result["outputs"] <= 1e-14, result
+    # The split step exchanges halo planes and reduces scalars. Only the A_par solve still gathers.
+    gathers = {"all-gather"} if preconditioner == "electromagnetic" else set()
+    assert set(result["collectives"]) <= {"all-reduce", "collective-permute", *gathers}, result["collectives"]
 
 
 class _Device:

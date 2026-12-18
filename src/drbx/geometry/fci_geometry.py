@@ -2443,10 +2443,10 @@ def _lift_cell_field_to_faces(field: jnp.ndarray, *, axis: int, periodic: bool) 
     if axis_n == 1:
         return jnp.broadcast_to(values_3d, tuple(face_shape))
 
-    first = jnp.take(values_3d, 0, axis=axis)
-    second = jnp.take(values_3d, 1, axis=axis)
-    last = jnp.take(values_3d, -1, axis=axis)
-    penultimate = jnp.take(values_3d, -2, axis=axis)
+    first = lax.index_in_dim(values_3d, 0, axis, keepdims=False)
+    second = lax.index_in_dim(values_3d, 1, axis, keepdims=False)
+    last = lax.index_in_dim(values_3d, -1, axis, keepdims=False)
+    penultimate = lax.index_in_dim(values_3d, -2, axis, keepdims=False)
 
     if periodic:
         lower_ghost = last
@@ -2454,8 +2454,8 @@ def _lift_cell_field_to_faces(field: jnp.ndarray, *, axis: int, periodic: bool) 
     elif axis_n >= 3:
         # Quadratic (three-point) ghost extrapolation keeps the boundary-face
         # average reconstruction second-order accurate for curved profiles.
-        third = jnp.take(values_3d, 2, axis=axis)
-        antepenultimate = jnp.take(values_3d, -3, axis=axis)
+        third = lax.index_in_dim(values_3d, 2, axis, keepdims=False)
+        antepenultimate = lax.index_in_dim(values_3d, -3, axis, keepdims=False)
         lower_ghost = 3.0 * first - 3.0 * second + third
         upper_ghost = 3.0 * last - 3.0 * penultimate + antepenultimate
     else:
@@ -2471,8 +2471,8 @@ def _lift_cell_field_to_faces(field: jnp.ndarray, *, axis: int, periodic: bool) 
         axis=axis,
     )
     return 0.5 * (
-        jnp.take(ext, jnp.arange(axis_n + 1), axis=axis)
-        + jnp.take(ext, jnp.arange(1, axis_n + 2), axis=axis)
+        lax.slice_in_dim(ext, 0, axis_n + 1, axis=axis)
+        + lax.slice_in_dim(ext, 1, axis_n + 2, axis=axis)
     )
 
 
@@ -2491,7 +2491,9 @@ def _global_axis_stencil_from_field(
     periodic_axes = _normalize_periodic_axes(periodic_axes)
 
     def _face_spacing(field_spacing: jnp.ndarray, *, face_axis: int) -> jnp.ndarray:
-        return _lift_cell_field_to_faces(field_spacing, axis=face_axis, periodic=periodic_axes[face_axis])
+        # Fixed geometry lifts once at trace time; a traced geometry stays traced.
+        with jax.ensure_compile_time_eval():
+            return _lift_cell_field_to_faces(field_spacing, axis=face_axis, periodic=periodic_axes[face_axis])
 
     def _face_gradient_for_axis(face_axis: int) -> jnp.ndarray:
         face_values = _lift_cell_field_to_faces(values, axis=face_axis, periodic=periodic_axes[face_axis])
@@ -2522,15 +2524,15 @@ def _global_axis_stencil_from_field(
         if periodic:
             minus = jnp.concatenate(
                 (
-                    jnp.expand_dims(jnp.take(values, -1, axis=axis), axis=axis),
-                    jnp.take(values, jnp.arange(axis_n - 1), axis=axis),
+                    lax.index_in_dim(values, -1, axis),
+                    lax.slice_in_dim(values, 0, axis_n - 1, axis=axis),
                 ),
                 axis=axis,
             )
             plus = jnp.concatenate(
                 (
-                    jnp.take(values, jnp.arange(1, axis_n), axis=axis),
-                    jnp.expand_dims(jnp.take(values, 0, axis=axis), axis=axis),
+                    lax.slice_in_dim(values, 1, axis_n, axis=axis),
+                    lax.index_in_dim(values, 0, axis),
                 ),
                 axis=axis,
             )
@@ -2539,12 +2541,12 @@ def _global_axis_stencil_from_field(
             dx_min_1d = jnp.concatenate((jnp.asarray([deltas[0] - (deltas[-1] - period)], dtype=jnp.float64), deltas[1:] - deltas[:-1]))
             dx_plus_1d = jnp.concatenate((deltas[1:] - deltas[:-1], jnp.expand_dims((deltas[0] + period) - deltas[-1], axis=0)))
         else:
-            first = jnp.take(values, 0, axis=axis)
-            second = jnp.take(values, 1, axis=axis)
-            last = jnp.take(values, -1, axis=axis)
-            penultimate = jnp.take(values, -2, axis=axis)
-            minus = jnp.concatenate((jnp.expand_dims(2.0 * first - second, axis=axis), jnp.take(values, jnp.arange(axis_n - 1), axis=axis)), axis=axis)
-            plus = jnp.concatenate((jnp.take(values, jnp.arange(1, axis_n), axis=axis), jnp.expand_dims(2.0 * last - penultimate, axis=axis)), axis=axis)
+            first = lax.index_in_dim(values, 0, axis, keepdims=False)
+            second = lax.index_in_dim(values, 1, axis, keepdims=False)
+            last = lax.index_in_dim(values, -1, axis, keepdims=False)
+            penultimate = lax.index_in_dim(values, -2, axis, keepdims=False)
+            minus = jnp.concatenate((jnp.expand_dims(2.0 * first - second, axis=axis), lax.slice_in_dim(values, 0, axis_n - 1, axis=axis)), axis=axis)
+            plus = jnp.concatenate((lax.slice_in_dim(values, 1, axis_n, axis=axis), jnp.expand_dims(2.0 * last - penultimate, axis=axis)), axis=axis)
             deltas = jnp.asarray(grid_axis.centers, dtype=jnp.float64)
             lower_width = 2.0 * jnp.asarray(grid_axis.lower_center_to_face, dtype=jnp.float64)
             upper_width = 2.0 * jnp.asarray(grid_axis.upper_center_to_face, dtype=jnp.float64)
