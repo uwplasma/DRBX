@@ -1,4 +1,4 @@
-"""Run a build or an MMS invocation with the requested JAX environment."""
+"""Run a build, an MMS invocation or a physical run with the requested JAX environment."""
 import os
 from pathlib import Path
 import pickle
@@ -27,6 +27,12 @@ def main():
             value = dict(paused=True, steps=product.steps, time=product.time)
         else:
             value = dict(owner_state=product["owner_state"], **read_json(product["summary"]))
+    elif name == "physical_run":
+        from ._physical_run import run
+        from ._receipts import read_json
+
+        product, _ = run(options, directory, inputs)
+        value = dict(owner_state=product["owner_state"], **read_json(product["summary"]))
     else:
         raise ValueError(f"Unknown case operation {name!r}")
     with os.fdopen(int(reply_fd), "wb") as stream:
