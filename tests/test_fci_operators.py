@@ -1769,6 +1769,8 @@ def test_cut_wall_flux_traced_kinds_and_values() -> None:
     invalid = kinds.at[0].set(999)
     with pytest.raises(NotImplementedError, match="cut-wall"):
         flux(invalid, one)
+    with pytest.raises(NotImplementedError, match="cut-wall"):
+        jax.jit(lambda value: flux(invalid, value))(one)
     np.testing.assert_array_equal(
         jnp.isnan(compiled(invalid, one)), [True, False, False, False, False]
     )
