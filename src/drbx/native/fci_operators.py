@@ -1041,9 +1041,9 @@ def _build_cut_wall_flux_payload(
         | (cut_wall_kind == BC_NORMALFLUX)
         | (cut_wall_kind == BC_NOFLUX)
     )
-    if not bool(jnp.all(supported)):
+    if not isinstance(supported, jax.core.Tracer) and not bool(jnp.all(supported)):
         raise NotImplementedError(
-            "cut-wall BC kinds other than NONE, NOFLUX, and NORMALFLUX are not implemented"
+            "unsupported cut-wall BC kind (expected NONE, DIRICHLET, NEUMANN, NORMALFLUX or NOFLUX)"
         )
 
     owner_i = jnp.asarray(cut_wall_geometry.owner_i, dtype=jnp.int32)
@@ -1102,7 +1102,8 @@ def _build_cut_wall_flux_payload(
         raise ValueError(
             f"cut_wall_geometry.sign must have shape {wall_flux_area.shape}, got {sign.shape}"
         )
-    return sign * wall_flux_area
+    # A traced kind cannot raise here. Mark unsupported faces for the finiteness check.
+    return jnp.where(supported, sign * wall_flux_area, jnp.nan)
 
 
 def divergence_conservative_op(
