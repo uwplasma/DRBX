@@ -2536,10 +2536,11 @@ def _global_axis_stencil_from_field(
                 ),
                 axis=axis,
             )
-            period = jnp.asarray(grid_axis.faces[-1] - grid_axis.faces[0], dtype=jnp.float64)
-            deltas = jnp.asarray(grid_axis.centers, dtype=jnp.float64)
-            dx_min_1d = jnp.concatenate((jnp.asarray([deltas[0] - (deltas[-1] - period)], dtype=jnp.float64), deltas[1:] - deltas[:-1]))
-            dx_plus_1d = jnp.concatenate((deltas[1:] - deltas[:-1], jnp.expand_dims((deltas[0] + period) - deltas[-1], axis=0)))
+            with jax.ensure_compile_time_eval():
+                period = jnp.asarray(grid_axis.faces[-1] - grid_axis.faces[0], dtype=jnp.float64)
+                deltas = jnp.asarray(grid_axis.centers, dtype=jnp.float64)
+                dx_min_1d = jnp.concatenate((jnp.asarray([deltas[0] - (deltas[-1] - period)], dtype=jnp.float64), deltas[1:] - deltas[:-1]))
+                dx_plus_1d = jnp.concatenate((deltas[1:] - deltas[:-1], jnp.expand_dims((deltas[0] + period) - deltas[-1], axis=0)))
         else:
             first = lax.index_in_dim(values, 0, axis, keepdims=False)
             second = lax.index_in_dim(values, 1, axis, keepdims=False)
