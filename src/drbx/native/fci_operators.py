@@ -2382,7 +2382,9 @@ class PerpLaplacianInverseSolver:
                 # right-hand side has the exact solution 0 (its tolerance is 0,
                 # which a nonzero x0 cannot meet); a missed tolerance gives NaN.
                 zero = jnp.all(target == 0)
-                x = jnp.where(zero, jnp.zeros_like(x), jnp.where(solution.converged, x, jnp.nan))
+                # An overflowing RHS norm makes the relative threshold infinite.
+                valid = solution.converged & jnp.isfinite(jnp.vdot(target, target))
+                x = jnp.where(zero, jnp.zeros_like(x), jnp.where(valid, x, jnp.nan))
             return x, jnp.asarray(solution.iterations, dtype=jnp.int32)
 
         # Implicit-function VJP: reverse mode costs one transposed Krylov solve

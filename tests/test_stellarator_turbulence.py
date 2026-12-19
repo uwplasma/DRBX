@@ -453,3 +453,5 @@ def test_ampere_rejects_an_unconverged_solve() -> None:
     solve = jax.jit(lambda w: closure.solve_apar(jnp.ones_like(w), zero, w, face_bc=bc))
     np.testing.assert_array_equal(solve(zero), zero)
     assert jnp.isnan(solve(jnp.arange(zero.size, dtype=zero.dtype).reshape(zero.shape))).all()
+    for bad in (jnp.inf, -jnp.inf, 1e308):
+        assert jnp.isnan(solve(zero.at[2, 3, 1].set(bad))).all()
