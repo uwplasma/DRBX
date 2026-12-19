@@ -438,3 +438,18 @@ def test_step_limit_includes_the_radial_parallel_term(shape, expected) -> None:
 
     assert float(jax.jit(limit)(state.density)) == pytest.approx(expected, rel=1e-5)
     assert np.all(np.isfinite(np.asarray(jax.grad(limit)(state.density))))
+
+
+def test_ampere_rejects_an_unconverged_solve() -> None:
+    """A finite first GMRES iterate is insufficient for a nonuniform source."""
+    geometry = build_rotating_ellipse_geometry((6, 8, 6), limiter_radius=0.6)
+    closure = st.build_fci_em_closure(
+        geometry, st.EmPhysics(electromagnetic=True, ampere_iterations=1),
+        conservative_stencil_builder=ConservativeStencilBuilder(build_conservative_stencil_from_field.build_fn),
+        maxiter=1, restart=1,
+    )
+    bc = st.build_free_decay_boundary_conditions(geometry).v_electron_parallel_face_bc
+    zero = jnp.zeros(geometry.shape)
+    solve = jax.jit(lambda w: closure.solve_apar(jnp.ones_like(w), zero, w, face_bc=bc))
+    np.testing.assert_array_equal(solve(zero), zero)
+    assert jnp.isnan(solve(jnp.arange(zero.size, dtype=zero.dtype).reshape(zero.shape))).all()

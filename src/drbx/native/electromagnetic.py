@@ -274,7 +274,8 @@ def build_fci_em_closure(geometry, physics: EmPhysics, *, conservative_stencil_b
         geometry, conservative_stencil_builder, tol=physics.ampere_tol, maxiter=maxiter, restart=restart,
         face_projectors=face_projectors, periodic_axes=periodic_axes,
         regularization_epsilon=physics.beta * physics.mi_over_me * physics.reference_density,
-        check_residual=False,
+        # Signal a missed GMRES tolerance to the checked step and frame recorder.
+        check_residual=False, require_converged=True,
     )
     return FciEmClosure(physics.beta, physics.mi_over_me, physics.reference_density,
                         physics.ampere_iterations, solver)
