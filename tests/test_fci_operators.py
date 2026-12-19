@@ -1716,6 +1716,64 @@ def test_parallel_laplacian_direct_op_matches_1d_quadratic_second_derivative() -
     assert jnp.allclose(actual, 2.0)
 
 
+def test_cut_wall_flux_traced_kinds_and_values() -> None:
+    from drbx.native.fci_boundaries import (
+        BC_NOFLUX,
+        BC_NONE,
+        BC_NORMALFLUX,
+        CutWallGeometry3D,
+        FaceGradientStencil3D,
+    )
+    from drbx.native.fci_operators import _build_cut_wall_flux_payload
+
+    cell = jnp.ones((2, 2, 2))
+    line = LocalStencil1D(center=cell, minus=cell, plus=cell, dx_min=cell, dx_plus=cell)
+    faces = FaceGradientStencil3D(
+        x=jnp.zeros((3, 2, 2, 3)),
+        y=jnp.zeros((2, 3, 2, 3)),
+        z=jnp.zeros((2, 2, 3, 3)),
+    )
+    local = ConservativeStencil3D(x=line, y=line, z=line, face_grad=faces)
+    kinds = jnp.array([BC_DIRICHLET, BC_NEUMANN, BC_NORMALFLUX, BC_NOFLUX, BC_NONE])
+    one = jnp.ones(kinds.shape)
+    owner = jnp.zeros_like(kinds)
+    normal = jnp.tile(jnp.array([[1.0, 0.0, 0.0]]), (5, 1))
+    metric = jnp.tile(jnp.eye(3), (5, 1, 1))
+    wall = CutWallGeometry3D(
+        owner_i=owner,
+        owner_j=owner,
+        owner_k=owner,
+        center=jnp.zeros_like(normal),
+        normal_contra=normal,
+        area_covector=2 * normal,
+        distance=one / 2,
+        J=one,
+        g_contra=metric,
+        g_cov=metric,
+        B_contra=jnp.roll(normal, 1, axis=1),
+        Bmag=one,
+        sign=one,
+    )
+
+    def flux(kind, value):
+        return _build_cut_wall_flux_payload(
+            local=local,
+            cut_wall_geometry=wall,
+            cut_wall_bc=CutWallBC3D(kind, value),
+        )
+
+    compiled = jax.jit(flux)
+    np.testing.assert_allclose(compiled(kinds, 3 * one), [8, 6, 3, 0, 0])
+    grad = jax.jit(jax.grad(lambda v: flux(kinds, v).sum()))
+    np.testing.assert_allclose(grad(one), [4, 2, 1, 0, 0])
+    invalid = kinds.at[0].set(999)
+    with pytest.raises(NotImplementedError, match="cut-wall"):
+        flux(invalid, one)
+    np.testing.assert_array_equal(
+        jnp.isnan(compiled(invalid, one)), [True, False, False, False, False]
+    )
+
+
 if __name__ == "__main__":
     import math
 
