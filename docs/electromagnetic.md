@@ -44,8 +44,21 @@ and the vorticity equation carries the flutter current divergence
 `(B^2/n) grad_par (v_i - v_e)`. The fixed-coefficient Helmholtz operator
 `-lap_perp + beta (mi/me) n_ref` is the potential solver with
 `regularization_epsilon`; the density variation about `n_ref`
-(`reference_density`) is iterated `ampere_iterations` times (one pass is exact
-for uniform density).
+(`reference_density`) is iterated `ampere_iterations` times. When `n = n_ref`
+everywhere, one pass solves the full equation to the linear solver tolerance.
+
+`ampere_tol` bounds the relative residual of each fixed-coefficient GMRES
+solve. If a solve misses this tolerance, it returns NaN so the checked step
+or frame recorder can detect the failure. For `n != n_ref`, check the residual
+of the full equation separately. With `A` the returned parallel potential,
+the residual is
+
+```text
+(-lap_perp + beta (mi/me) n) A - beta n (v_i - w)
+```
+
+Increasing `ampere_iterations` changes the density correction. Tightening
+`ampere_tol` alone cannot guarantee a small full residual.
 
 The linear waves are
 
@@ -145,8 +158,7 @@ passes (A/B/A/B) on a shared host; temporary buffers of the compiled step are
 | `ampere_iterations = 1`, `ampere_tol = 1e-5` | 118, 117 |
 | `ampere_iterations = 2`, `ampere_tol = 1e-5` | 182, 117 |
 
-One iteration is exact for uniform density; with density variation about
-`reference_density` it leaves the defect uncorrected. The timings vary by
+One pass leaves the density correction unapplied whenever `n != n_ref`. The timings vary by
 about 30% between passes, so the ordering of the last two rows is not resolved.
 Sharing the potential-solve preconditioner, solving once per stage, fusing the
 flutter brackets and warm-starting A from the previous step are not implemented.
