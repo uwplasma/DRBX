@@ -47,8 +47,15 @@ and the vorticity equation carries the flutter current divergence
 (`reference_density`) is iterated `ampere_iterations` times. When `n = n_ref`
 everywhere, one pass solves the full equation to the linear solver tolerance.
 
-`ampere_tol` bounds the relative residual of each fixed-coefficient GMRES
-solve. A missed tolerance or nonfinite source norm returns NaN so the checked step
+Set `ampere_full_density = true` under `[physics]` to solve with the local
+density in the diagonal at every stage. This mode uses one GMRES solve
+and bypasses the fixed passes. The positive `reference_density` and
+`ampere_iterations` settings have no effect on its solution. The default
+remains `false` for comparisons with fixed-pass runs.
+
+`ampere_tol` bounds the relative residual of each GMRES solve using the
+right-hand side after subtraction of the boundary source. A missed
+tolerance or nonfinite source norm returns NaN so the checked step
 or frame recorder can detect the failure. For `n != n_ref`, check the residual
 of the full equation separately. With `A` the returned parallel potential,
 the residual is
@@ -57,8 +64,8 @@ the residual is
 (-lap_perp + beta (mi/me) n) A - beta n (v_i - w)
 ```
 
-The outer density correction runs a fixed number of passes without a residual
-test. Increasing `ampere_iterations` can amplify the error if the iteration
+With the default mode, the outer density correction runs a fixed number of
+passes without a residual test. Increasing `ampere_iterations` can amplify the error if the iteration
 diverges. Tightening `ampere_tol` alone cannot guarantee a small full residual.
 
 The linear waves are

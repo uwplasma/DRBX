@@ -240,6 +240,7 @@ class EmPhysics:
     reference_density: float = 1.0  # n_ref of the fixed-coefficient Helmholtz operator
     ampere_iterations: int = 2  # defect-correction passes for the density variation
     ampere_tol: float = 1.0e-8
+    ampere_full_density: bool = False
 
 
 @dataclass(frozen=True)
@@ -249,12 +250,16 @@ class FciEmClosure:
     reference_density: float
     iterations: int
     solver: PerpLaplacianInverseSolver
+    full_density: bool = False
 
     def solve_apar(self, density, v_ion_parallel, w, *, face_bc, cut_wall_bc=None):
-        """A_par from the canonical electron momentum ``w`` (differentiable; ``n_ref`` exact for uniform n)."""
+        """Solve for A_par with a density-dependent diagonal or fixed defect corrections."""
 
         beta_mu = self.beta * self.mi_over_me
         source = self.beta * density * (v_ion_parallel - w)
+        if self.full_density:
+            return self.solver(source, face_bc=face_bc, cut_wall_bc=cut_wall_bc,
+                               diagonal_shift=beta_mu * density)
         apar = jnp.zeros_like(density)
         for _ in range(self.iterations):
             rhs = source - beta_mu * (density - self.reference_density) * apar
@@ -273,12 +278,12 @@ def build_fci_em_closure(geometry, physics: EmPhysics, *, conservative_stencil_b
     solver = PerpLaplacianInverseSolver(
         geometry, conservative_stencil_builder, tol=physics.ampere_tol, maxiter=maxiter, restart=restart,
         face_projectors=face_projectors, periodic_axes=periodic_axes,
-        regularization_epsilon=physics.beta * physics.mi_over_me * physics.reference_density,
+        regularization_epsilon=0.0 if physics.ampere_full_density else physics.beta * physics.mi_over_me * physics.reference_density,
         # Signal a missed GMRES tolerance to the checked step and frame recorder.
         check_residual=False, require_converged=True,
     )
     return FciEmClosure(physics.beta, physics.mi_over_me, physics.reference_density,
-                        physics.ampere_iterations, solver)
+                        physics.ampere_iterations, solver, physics.ampere_full_density)
 
 
 def em_energies(closure: FciEmClosure, state, phi, apar, jacobian):

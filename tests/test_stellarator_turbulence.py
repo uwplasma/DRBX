@@ -455,3 +455,47 @@ def test_ampere_rejects_an_unconverged_solve() -> None:
     assert jnp.isnan(solve(jnp.arange(zero.size, dtype=zero.dtype).reshape(zero.shape))).all()
     for bad in (jnp.inf, -jnp.inf, 1e308):
         assert jnp.isnan(solve(zero.at[2, 3, 1].set(bad))).all()
+
+
+@pytest.mark.parametrize("boundary", [st.radial_dirichlet_face_bc, st.radial_neumann_face_bc])
+def test_full_density_ampere_with_nonzero_boundary(boundary) -> None:
+    """Compare the field and its density and wall response to a dense solve."""
+    g = build_rotating_ellipse_geometry((6, 8, 6), limiter_radius=0.6)
+    physics = st.EmPhysics(electromagnetic=True, ampere_tol=1e-11, ampere_full_density=True)
+    closure = st.build_fci_em_closure(
+        g, physics, conservative_stencil_builder=ConservativeStencilBuilder(build_conservative_stencil_from_field.build_fn),
+    )
+    bc = boundary(g)
+    wall = bc.value_x.at[0].set(0.001).at[-1].set(-0.0003)
+    zero = jnp.zeros(g.shape)
+    phase = jnp.arange(zero.size).reshape(g.shape)
+    velocity = jnp.cos(phase)
+    n = 3.0 + 0.3 * jnp.sin(phase)
+    solver = closure.solver
+
+    def solve(t):
+        return closure.solve_apar(t * n, velocity, zero, face_bc=bc.replace(value_x=t * wall))
+
+    def apply(a):
+        return solver._apply_A(a, bc.replace(value_x=wall), solver.cut_wall_bc, False)
+
+    with pytest.raises(ValueError, match="shape"):
+        solver(zero, diagonal_shift=n[0])
+    with pytest.raises(ValueError, match="diagnostics"):
+        solver(zero, diagonal_shift=n, return_diagnostics=True)
+
+    lift = apply(zero)
+    assert np.linalg.norm(lift) > 0
+    matrix = np.asarray(jax.jacfwd(apply)(zero)).reshape(zero.size, zero.size)
+    mass = physics.beta * physics.mi_over_me
+    assert solver.regularization_epsilon == 0
+    matrix = matrix + np.diag(np.ravel(mass * n))
+    rhs = np.ravel(physics.beta * n * velocity - lift)
+    expected = np.linalg.solve(matrix, rhs)
+    tangent = np.linalg.solve(matrix, rhs - mass * np.ravel(n) * expected)
+    field, response = jax.jit(lambda t: jax.jvp(solve, (t,), (1.0,)))(1.0)
+    assert np.linalg.norm(matrix @ field.ravel() - rhs) < 2e-11 * np.linalg.norm(rhs)
+    np.testing.assert_allclose(field.ravel(), expected, atol=1e-12, rtol=1e-8)
+    np.testing.assert_allclose(response.ravel(), tangent, atol=1e-12, rtol=1e-8)
+    projected = jax.jit(jax.grad(lambda t: jnp.sum(velocity * solve(t))))(1.0)
+    np.testing.assert_allclose(projected, np.ravel(velocity) @ tangent, atol=1e-12, rtol=1e-8)
