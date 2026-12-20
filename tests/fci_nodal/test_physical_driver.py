@@ -45,6 +45,7 @@ def test_deck_sets_physics_and_starts_the_physical_run(tmp_path, monkeypatch):
     (PHYSICAL + 'wall_law = "sheath"\n', "wall_law"),
     ('[physics]\nmu = 0.0\n', "must be positive"),
     ('[physics]\nchi = [1.0, 2.0]\n', "six nonnegative entries"),
+    ('[physics]\nchi = [0.0, 0.0, 0.0, 0.0, 0.0, 1.0]\n' + PHYSICAL, "one of the first five"),
 ])
 def test_deck_rejects_invalid_physical_settings(tmp_path, tables, error):
     with pytest.raises(ValueError, match=error):
