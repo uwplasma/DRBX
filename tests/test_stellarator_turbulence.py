@@ -463,3 +463,24 @@ def test_step_limit_includes_the_radial_parallel_term(shape, expected) -> None:
 
     assert float(jax.jit(limit)(state.density)) == pytest.approx(expected, rel=1e-5)
     assert np.all(np.isfinite(np.asarray(jax.grad(limit)(state.density))))
+
+
+@pytest.mark.parametrize("axis", [1, 2])
+def test_periodic_face_normal_derivative_uses_unique_faces(axis) -> None:
+    geometry = build_rotating_ellipse_geometry((6, 8, 12))
+    builder = ConservativeStencilBuilder(build_conservative_stencil_from_field.build_fn)
+    n = geometry.shape[axis]
+    h = 2 * np.pi / n
+    angle = (np.indices(geometry.shape)[axis] + 0.5) * h
+
+    def gradient(field):
+        stencil = builder(field, geometry, periodic_axes=(False, True, True))
+        return getattr(stencil.face_grad, "xyz"[axis])[..., axis]
+
+    # Face averaging and centered differentiation each have a known Fourier factor.
+    field = jnp.asarray(np.sin(angle))
+    grad, tangent = jax.jvp(jax.jit(gradient), (field,), (jnp.asarray(np.cos(angle)),))
+    factor = np.cos(h / 2) * np.sin(h) / h
+    faces = np.indices(grad.shape)[axis] * h
+    np.testing.assert_allclose(grad, factor * np.cos(faces), atol=1e-13)
+    np.testing.assert_allclose(tangent, -factor * np.sin(faces), atol=1e-13)
