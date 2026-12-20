@@ -48,7 +48,7 @@ constant shift based on `reference_density`. The shift affects convergence,
 while the stage density determines the equation. If the blocks exceed the
 memory budget, the solver warns and continues without them.
 
-To reproduce the old density iteration, set `ampere_full_density = false`
+For the fixed-pass density iteration, set `ampere_full_density = false`
 under `[physics]`. Only this mode uses `ampere_iterations`, default 2.
 It solves with the fixed coefficient `beta (mi/me) n_ref` and moves the
 remaining density variation to the right-hand side. One pass suffices
@@ -129,6 +129,9 @@ with and without A_par and plots the energies (E x B, magnetic, electron and
 ion kinetic), max A_par, max vorticity and the density fluctuation spread, and
 a short movie of the density, vorticity and A_par in one toroidal plane.
 
+The figure and movie use the two-pass density correction
+(`ampere_full_density = false`, `ampere_iterations = 2`).
+
 ![Electromagnetic turbulence](media/electromagnetic_turbulence.png)
 
 ![Electromagnetic turbulence movie](media/electromagnetic_turbulence.gif)
@@ -138,7 +141,16 @@ arrays, and `final_energy_components` in the summary.
 
 ## Cost
 
-`examples/electromagnetic/step_time.py` times one jitted RK4 step.
+With the full-density solve, a rotating ellipse with 32 × 32 transverse cells
+took 21, 47 and 1106 ms per RK4 step on one A100 for 16, 32 and 64 toroidal
+planes. Four A100s took 69 and 1107 ms for 32 and 64 planes. These are
+medians of nine warm three-step calls at dt = 0.002 in double precision
+with plane blocks, limiter radius 0.6, sheath sink enabled and seed 1.
+The final relative Ampère residual was below 1e-8 in all cases. This short
+run shows no speedup on four GPUs.
+
+`examples/electromagnetic/step_time.py` times one jitted RK4 step. The
+tables below use fixed-pass mode (`ampere_full_density = false`).
 
 | device | grid (cells) | electrostatic, ms/step | electromagnetic, ms/step | ratio |
 | --- | --- | --- | --- | --- |
@@ -149,7 +161,7 @@ arrays, and `final_energy_components` in the summary.
 
 Minimum of 16 jitted steps after warm-up (medians are 6.3, 101, 154 and 258 ms for
 the electrostatic steps and 19.7, 227, 318 and 591 ms for the electromagnetic
-ones; the hosts were shared). These historical fixed-pass timings include two Helmholtz GMRES solves
+ones; the hosts were shared). These fixed-pass timings include two Helmholtz GMRES solves
 (`ampere_iterations = 2`) and four bracket evaluations per right-hand side, so a
 step costs about 2.5 times the electrostatic one. These grids are
 latency-bound on the GPU, which is slower than the CPU at this size; the closure
@@ -162,7 +174,7 @@ passes (A/B/A/B) on a shared host; temporary buffers of the compiled step are
 | configuration | ms/step, pass 1 and 2 |
 | --- | --- |
 | electrostatic | 87, 99 |
-| electromagnetic, `ampere_iterations = 2`, `ampere_tol = 1e-8` (legacy defaults) | 197, 163 |
+| electromagnetic, `ampere_iterations = 2`, `ampere_tol = 1e-8` | 197, 163 |
 | `ampere_iterations = 1` | 148, 121 |
 | `ampere_iterations = 1`, `ampere_tol = 1e-5` | 118, 117 |
 | `ampere_iterations = 2`, `ampere_tol = 1e-5` | 182, 117 |
