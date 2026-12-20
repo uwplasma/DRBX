@@ -620,14 +620,21 @@ def run_stellarator_turbulence(geometry: FciGeometry3D, *, steps: int, dt: float
         boundary_conditions=boundary_conditions))
     apar_frames, energies = [], []
 
+    def frame(field, name, time_value):
+        with np.errstate(over="ignore"):
+            saved = np.asarray(field, dtype=np.float32)
+        if not np.isfinite(saved).all():
+            raise FloatingPointError(f"four-field run stopped at t = {time_value:.6g}: {name} is non-finite in float32")
+        return saved
+
     def record(time_value, current):
         n, omega = current.density, current.omega
         if shard_toroidal == "global" and jax.process_count() > 1:
             from jax.experimental.multihost_utils import process_allgather
             n = process_allgather(n, tiled=True)
             omega = process_allgather(omega, tiled=True)
-        density_frames.append(np.asarray(n, dtype=np.float32))
-        omega_frames.append(np.asarray(omega, dtype=np.float32))
+        density_frames.append(frame(n, "density", time_value))
+        omega_frames.append(frame(omega, "omega", time_value))
         times.append(time_value)
         content.append(float(np.sum(np.asarray(n, dtype=np.float64) * jacobian)))
         if sheath_sink:
@@ -643,7 +650,7 @@ def run_stellarator_turbulence(geometry: FciGeometry3D, *, steps: int, dt: float
                 raise FloatingPointError(
                     f"four-field run stopped at t = {time_value:.6g}: the electromagnetic diagnostics got a "
                     "non-finite phi or A_par (a potential solve that misses its GMRES tolerance returns NaN)")
-            apar_frames.append(np.asarray(apar, dtype=np.float32))
+            apar_frames.append(frame(apar, "A_par", time_value))
             energies.append([float(e) for e in em_energies(closure, current, phi, apar, jacobian)])
 
     record(0.0, state)
