@@ -48,8 +48,9 @@ def keep_states(*args, **kwargs):
         for line in text.splitlines():
             op = re.search(r" (all-gather|all-to-all|all-reduce|collective-permute)(?:-start)?\(", line)
             if op:
-                # XLA 0.6.2 redistributes the A_par solver's C-order reshapes by all-to-all.
-                if (sys.argv[1] == "electromagnetic" and op[1] == "all-to-all"
+                # JAX 0.6.2 redistributes the A_par solver's C-order reshapes by all-to-all.
+                if (jax.__version_info__[:2] < (0, 7) and sys.argv[1] == "electromagnetic"
+                        and op[1] == "all-to-all"
                         and '/reshape"' in line and 'fci_operators.py"' in line):
                     continue
                 collectives.add(op[1])
