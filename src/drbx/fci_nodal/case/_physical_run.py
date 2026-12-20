@@ -109,11 +109,15 @@ def load_step(folder, resolution, neutral, *, wall_law=None, project=None):
             raise ValueError(f"{folder} was saved with a different owner layout")
         rows[owner] = np.load(folder/f"owner{owner:04d}"/"nodal_state.npy")
     saved = read_json(folder/"step.json")
+    time, step = (saved.get("time"), saved.get("step")) if isinstance(saved, dict) else (None, None)
+    if type(time) not in (int, float) or not isfinite(time) or time < 0 or type(step) is not int or step < 0:
+        raise ValueError(f"{folder/'step.json'} needs a finite time >= 0 and an integer step >= 0, "
+                         f"not time={time!r} and step={step!r}")
     u = nodes.put(rows, resolution.q.mesh, np.asarray(neutral))
     # Only conducting walls add a strong electron-temperature condition.
     if wall_law == CONDUCTING_WALL and saved.get("wall_law") != wall_law:
         u = project(u)
-    return u, saved["time"], saved["step"]
+    return u, time, step
 
 
 def run(options, out, inputs):

@@ -90,6 +90,30 @@ def test_saved_step_restores_the_owner_state_bit_for_bit(tmp_path):
     np.testing.assert_array_equal(restored, state)
 
 
+
+@pytest.mark.parametrize("text", [
+    '{"step": 7, "time": NaN}', '{"step": 7, "time": Infinity}', '{"step": 7, "time": -1.0}',
+    '{"step": 7, "time": "0.3"}', '{"step": 7, "time": null}', '{"step": 7}', '{"step": -1, "time": 0.3}',
+    '{"step": 7.0, "time": 0.3}', '{"step": true, "time": 0.3}', '{"step": "7", "time": 0.3}', '[0.3, 7]',
+])
+def test_restart_rejects_invalid_saved_time_and_step(tmp_path, text):
+    import jax
+    from types import SimpleNamespace
+    from jax.sharding import Mesh
+
+    from drbx.fci_nodal.case._physical_run import load_step, save_step
+    from drbx.fci_nodal.operators.parallel.owner_products import LocalLayout
+
+    nodes = LocalLayout(5, 6, 1, {0: np.array([0, 1, 2, 3, 4, -1], dtype=np.int32)})
+    mesh = Mesh(np.asarray(jax.devices("cpu")[:1]), ("records",))
+    resolution = SimpleNamespace(q=SimpleNamespace(nodes=nodes, mesh=mesh))
+    neutral = np.array([1., 1., 1., 0., 0., 0.])
+    folder = tmp_path/"step-00000007"
+    save_step(folder, resolution, nodes.put({0: np.ones((5, 6))}, mesh, neutral), step=7, time=.3)
+    (folder/"step.json").write_text(text)
+    with pytest.raises(ValueError, match="finite time >= 0 and an integer step >= 0"):
+        load_step(folder, resolution, neutral)
+
 @pytest.mark.parametrize("extra, error", [
     ("history_every = 0\n", "history_every must be positive"),
     ('restart = "missing"\n', "restart needs a saved history step"),
