@@ -2190,12 +2190,15 @@ def build_plane_block_preconditioner(
 
 
 class PerpLaplacianInverseSolver:
-    """Reusable Lineax solve adapter for repeated perpendicular-Laplacian inversions.
+    """Reusable GMRES solver for perpendicular-Laplacian inversions.
 
     The object builds one stable jitted solve closure per geometry/operator
     payload. Stage-dependent RHS, initial guess, and boundary values remain
     dynamic inputs to the cached solve. Nonzero regular-face and cut-wall
-    values are lifted out of the Lineax operator so the matvec remains linear.
+    values are subtracted from the right-hand side so the matvec remains linear.
+    The unprojected fast solve accepts a dynamic cellwise ``diagonal_shift``
+    added to the operator. It requires ``check_residual=False``, no explicit
+    potential lift, pin or target mean, and no debugging or diagnostic output.
     """
 
     def __init__(
@@ -2382,7 +2385,9 @@ class PerpLaplacianInverseSolver:
                 # right-hand side has the exact solution 0 (its tolerance is 0,
                 # which a nonzero x0 cannot meet); a missed tolerance gives NaN.
                 zero = jnp.all(target == 0)
-                x = jnp.where(zero, jnp.zeros_like(x), jnp.where(solution.converged, x, jnp.nan))
+                # An overflowing RHS norm makes the relative threshold infinite.
+                valid = solution.converged & jnp.isfinite(jnp.vdot(target, target))
+                x = jnp.where(zero, jnp.zeros_like(x), jnp.where(valid, x, jnp.nan))
             return x, jnp.asarray(solution.iterations, dtype=jnp.int32)
 
         # Implicit-function VJP: reverse mode costs one transposed Krylov solve
@@ -2403,6 +2408,7 @@ class PerpLaplacianInverseSolver:
         face_bc: BoundaryFaceBC3D,
         cut_wall_bc: CutWallBC3D,
         throw: bool,
+        diagonal_shift: jnp.ndarray | None = None,
     ) -> jnp.ndarray:
         """Solve for phi only: no diagnostic matvecs, no residual norms.
 
@@ -2430,6 +2436,9 @@ class PerpLaplacianInverseSolver:
 
         def apply_A(phi: jnp.ndarray) -> jnp.ndarray:
             values = self._apply_A(phi, homogeneous_face_bc, homogeneous_cut_wall_bc, project_mean_zero)
+            if diagonal_shift is not None:
+                # A diagonal term vanishes at zero, so the boundary source is unchanged.
+                values = values + diagonal_shift * phi
             if self.pin_point is not None:
                 values = values.at[self.pin_point].set(phi[self.pin_point])
             return values
@@ -2651,10 +2660,17 @@ class PerpLaplacianInverseSolver:
         correction_cut_wall_bc: CutWallBC3D | None = None,
         throw: bool = False,
         return_diagnostics: bool = False,
+        diagonal_shift: jnp.ndarray | None = None,
     ) -> jnp.ndarray | tuple[jnp.ndarray, dict[str, object]]:
         rhs = jnp.asarray(omega, dtype=jnp.float64)
         if rhs.shape != self.geometry.shape:
             raise ValueError(f"omega must have shape {self.geometry.shape}, got {rhs.shape}")
+        if diagonal_shift is not None:
+            if (return_diagnostics or self.check_residual or self.gmres_debug or phi_lift is not None
+                    or self.project_mean_zero or self.pin_point is not None or self.target_mean_phi is not None):
+                raise ValueError("diagonal_shift requires the unprojected fast solve without a lift or diagnostics")
+            if diagonal_shift.shape != rhs.shape:
+                raise ValueError("diagonal_shift must match the right-hand side shape")
         lift = None
         if phi_lift is not None:
             lift = jnp.asarray(phi_lift, dtype=jnp.float64)
@@ -2790,8 +2806,8 @@ class PerpLaplacianInverseSolver:
             # this bound method would compile the solver's arrays in as
             # constants instead of letting the caller pass them in.
             if isinstance(rhs, jax.core.Tracer):
-                return self._solve_fast_impl(rhs, phi_guess, face_bc, cut_wall_bc, throw)
-            return self._solve_fast_jit(rhs, phi_guess, face_bc, cut_wall_bc, throw)
+                return self._solve_fast_impl(rhs, phi_guess, face_bc, cut_wall_bc, throw, diagonal_shift)
+            return self._solve_fast_jit(rhs, phi_guess, face_bc, cut_wall_bc, throw, diagonal_shift)
         (
             phi,
             residual_l2,
