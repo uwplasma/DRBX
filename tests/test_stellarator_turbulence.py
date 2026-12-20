@@ -403,6 +403,31 @@ def test_electromagnetic_recorder_stops_on_a_non_finite_potential(monkeypatch) -
         turbulence.run_stellarator_turbulence(geometry, steps=1, dt=1e-3, physics=EmPhysics(electromagnetic=True))
 
 
+@pytest.mark.parametrize("field", ["density", "omega"])
+def test_recorder_rejects_overflow_in_state_frames(monkeypatch, field) -> None:
+    import drbx.native.stellarator_turbulence as turbulence
+
+    def advance(_advance, state, phi, count, _dt):
+        huge = jnp.full_like(state.density, 2.0 * float(np.finfo(np.float32).max))
+        return state.replace(**{field: huge}), phi, count
+
+    monkeypatch.setattr(turbulence, "advance_checked", advance)
+    geometry = build_rotating_ellipse_geometry((6, 8, 4))
+    with pytest.raises(FloatingPointError, match=rf"{field}.*float32"):
+        turbulence.run_stellarator_turbulence(geometry, steps=1, dt=1e-3)
+
+
+def test_recorder_rejects_finite_apar_that_overflows_the_saved_frame(monkeypatch) -> None:
+    import drbx.native.stellarator_turbulence as turbulence
+    from drbx.native.electromagnetic import EmPhysics, FciEmClosure
+
+    huge = 2.0 * float(np.finfo(np.float32).max)
+    monkeypatch.setattr(FciEmClosure, "solve_apar", lambda self, density, *a, **k: jnp.full_like(density, huge))
+    geometry = build_rotating_ellipse_geometry((8, 12, 6), limiter_radius=0.6)
+    with pytest.raises(FloatingPointError, match="A_par.*float32"):
+        turbulence.run_stellarator_turbulence(geometry, steps=1, dt=1e-3, physics=EmPhysics(electromagnetic=True))
+
+
 def test_jit_with_array_arguments_matches_jit_without_constants() -> None:
     """Closed-over arrays become arguments of the compiled step; results match jax.jit."""
 
