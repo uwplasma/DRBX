@@ -129,7 +129,11 @@ def floating_viscous_load(plan,closure,hit_active,traces):
     ell = jnp.where(hit_active,jnp.abs(p['leg']),1.)
     foot, ion_wall_gradient = traces[:, :4], traces[:, 4]
     arrival = foot[:, 3] + p['leg'] * ion_wall_gradient
-    thermal = jnp.where(hit_active[:,None],foot[:,:3],1.)+(p['sg']*ell)[:,None]*r.q_flux/plan.chi[:3]
+    # The prescribed flux fixes the wall gradient q/chi. Without diffusion the flux is zero and
+    # carries no gradient, the chi -> 0 limit of zero flux, so the foot value is kept.
+    on = plan.chi[:3] > 0
+    gradient = jnp.where(on, r.q_flux/jnp.where(on, plan.chi[:3], 1.), 0.)
+    thermal = jnp.where(hit_active[:,None],foot[:,:3],1.)+(p['sg']*ell)[:,None]*gradient
     sound = jnp.sqrt(thermal[:,1]+w.gi*plan.params.tau*thermal[:,2])
     signed = p['sg']*arrival
     vi = p['sg']*(jnp.where(signed>sound,signed,sound)+r.q_vi)

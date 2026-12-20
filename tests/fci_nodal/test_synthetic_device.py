@@ -217,3 +217,47 @@ def test_resistivity_tangent_matches_central_difference(blob_case):
     difference = (objective(plan.nu + h) - objective(plan.nu - h)) / (2 * h)
     assert jnp.isfinite(tangent) and tangent != 0
     assert abs(tangent - difference) <= 1e-6 * abs(tangent), (float(tangent), float(difference))
+
+
+
+@pytest.mark.parametrize("chi_te", [0., 0.4])
+def test_electron_heat_tangent_is_finite_at_and_near_zero_diffusion(blob_case, chi_te):
+    import jax
+    from dataclasses import replace
+
+    plan, u = blob_case[0].plan, blob_case[4]
+
+    def objective(c):
+        return weighted(blob_case, (advance(blob_case, u, 2, replace(plan, chi=plan.chi.at[1].set(c))) - u)[:, 1] ** 2)
+
+    _, tangent = jax.jvp(objective, (chi_te,), (1.,))
+    h = 1e-3 * max(chi_te, 1.)
+    f = {k: objective(chi_te + k * h) for k in ((0, 1, 2) if chi_te == 0 else (-1, 1))}
+    # One-sided second-order difference at chi_te = 0, where chi_te < 0 is not physical.
+    difference = (4 * f[1] - 3 * f[0] - f[2]) / (2 * h) if chi_te == 0 else (f[1] - f[-1]) / (2 * h)
+    assert np.isfinite(tangent) and abs(tangent - difference) <= 1e-5 * abs(tangent), (tangent, difference)
+
+
+@pytest.mark.parametrize("chi_te", [0., 1e-3, 0.4])
+def test_floating_wall_load_derivatives_at_and_near_zero_diffusion(blob_case, chi_te):
+    import jax
+    import jax.numpy as jnp
+    from dataclasses import replace
+    from drbx.fci_nodal.drb.walls import floating_viscous_load
+
+    plan, closure = blob_case[0].plan, blob_case[3].wall.closure
+    rng = np.random.default_rng(5)
+    size = len(plan.q["sg"])
+    traces = jnp.asarray(np.column_stack((rng.uniform(.5, 1.5, (size, 3)), rng.standard_normal((size, 2)))))
+    active, direction = jnp.asarray(rng.random(size) < .8), jnp.asarray(rng.standard_normal(traces.shape))
+
+    def load(t, c=chi_te):
+        return jnp.sum(floating_viscous_load(replace(plan, chi=plan.chi.at[1].set(c)), closure, active, t) ** 2)
+
+    _, along = jax.jvp(load, (traces,), (direction,))
+    _, pullback = jax.vjp(load, traces)
+    step = (load(traces + 1e-6 * direction) - load(traces - 1e-6 * direction)) / 2e-6
+    assert np.isfinite(along) and abs(along - step) <= 1e-7 * abs(along), (along, step)
+    assert abs(jnp.vdot(pullback(1.)[0], direction) - along) <= 1e-12 * abs(along)
+    # The physical closure prescribes zero flux, so the load does not depend on chi_te.
+    assert jax.jvp(lambda c: load(traces, c), (chi_te,), (1.,))[1] == 0

@@ -170,6 +170,9 @@ def resolve_case_options(config):
                          nfp=run.field_periods, samples_per_period=field.samples_per_period)
     if not geometry.makegrid_currents:
         raise ValueError("[geometry] makegrid_currents must list the device coil currents")
+    if config.get("physical") and not any(config["physics"].chi[:5]):
+        raise ValueError("[physical] takes its time step from the n, Te, Ti, Vi and Ve diffusion bounds, "
+                         "so one of the first five [physics] chi entries must be positive")
     metric = MetricOptions(makegrid_path=geometry.makegrid_path, vessel_path=geometry.vessel_path,
                            makegrid_currents=geometry.makegrid_currents, resolution=geometry.resolution,
                            field_filter=spec, table_grid=field.table_grid, filter_map=field.filter_map,
