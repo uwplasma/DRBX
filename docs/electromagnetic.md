@@ -141,13 +141,16 @@ arrays, and `final_energy_components` in the summary.
 
 ## Cost
 
-With the full-density solve, a rotating ellipse with 32 × 32 transverse cells
-took 21, 47 and 1106 ms per RK4 step on one A100 for 16, 32 and 64 toroidal
-planes. Four A100s took 69 and 1107 ms for 32 and 64 planes. These are
-medians of nine warm three-step calls at dt = 0.002 in double precision
-with plane blocks, limiter radius 0.6, sheath sink enabled and seed 1.
-The final relative Ampère residual was below 1e-8 in all cases. This short
-run shows no speedup on four GPUs.
+On a rotating ellipse with 32 × 32 transverse cells, one A100 took
+21 and 47 ms per RK4 step at 16 and 32 toroidal planes. At 32 planes,
+four A100s took 69 ms. These are medians of nine warm three-step calls
+at dt = 0.002 in double precision with plane blocks, limiter radius 0.6,
+sheath sink enabled and seed 1.
+
+Exclude the 64-plane run from scaling comparisons. At step three its
+magnetic energy was −849.36 despite a relative Ampère residual below
+1e-8. Check the energy history as well as the solve residual before
+using a trajectory for physics or performance comparisons.
 
 `examples/electromagnetic/step_time.py` times one jitted RK4 step. The
 tables below use fixed-pass mode (`ampere_full_density = false`).
