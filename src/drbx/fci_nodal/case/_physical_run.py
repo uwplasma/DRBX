@@ -1,6 +1,7 @@
 """Physical initial-value run: a seeded blob on a uniform background through the owner step."""
 
 from math import isfinite
+from sys import float_info
 from pathlib import Path
 import shutil
 from time import perf_counter
@@ -110,7 +111,8 @@ def load_step(folder, resolution, neutral, *, wall_law=None, project=None):
         rows[owner] = np.load(folder/f"owner{owner:04d}"/"nodal_state.npy")
     saved = read_json(folder/"step.json")
     time, step = (saved.get("time"), saved.get("step")) if isinstance(saved, dict) else (None, None)
-    if type(time) not in (int, float) or not isfinite(time) or time < 0 or type(step) is not int or step < 0:
+    # The bounds reject NaN, infinities and integers beyond the float range.
+    if type(time) not in (int, float) or not 0 <= time <= float_info.max or type(step) is not int or step < 0:
         raise ValueError(f"{folder/'step.json'} needs a finite time >= 0 and an integer step >= 0, "
                          f"not time={time!r} and step={step!r}")
     u = nodes.put(rows, resolution.q.mesh, np.asarray(neutral))

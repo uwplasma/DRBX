@@ -95,6 +95,7 @@ def test_saved_step_restores_the_owner_state_bit_for_bit(tmp_path):
     '{"step": 7, "time": NaN}', '{"step": 7, "time": Infinity}', '{"step": 7, "time": -1.0}',
     '{"step": 7, "time": "0.3"}', '{"step": 7, "time": null}', '{"step": 7}', '{"step": -1, "time": 0.3}',
     '{"step": 7.0, "time": 0.3}', '{"step": true, "time": 0.3}', '{"step": "7", "time": 0.3}', '[0.3, 7]',
+    '{"step": 7, "time": 1' + '0' * 400 + '}',
 ])
 def test_restart_rejects_invalid_saved_time_and_step(tmp_path, text):
     import jax
