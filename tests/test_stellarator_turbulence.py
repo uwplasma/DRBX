@@ -403,6 +403,31 @@ def test_electromagnetic_recorder_stops_on_a_non_finite_potential(monkeypatch) -
         turbulence.run_stellarator_turbulence(geometry, steps=1, dt=1e-3, physics=EmPhysics(electromagnetic=True))
 
 
+@pytest.mark.parametrize("field", ["density", "omega"])
+def test_recorder_rejects_overflow_in_state_frames(monkeypatch, field) -> None:
+    import drbx.native.stellarator_turbulence as turbulence
+
+    def advance(_advance, state, phi, count, _dt):
+        huge = jnp.full_like(state.density, 2.0 * float(np.finfo(np.float32).max))
+        return state.replace(**{field: huge}), phi, count
+
+    monkeypatch.setattr(turbulence, "advance_checked", advance)
+    geometry = build_rotating_ellipse_geometry((6, 8, 4))
+    with pytest.raises(FloatingPointError, match=rf"{field}.*float32"):
+        turbulence.run_stellarator_turbulence(geometry, steps=1, dt=1e-3)
+
+
+def test_recorder_rejects_finite_apar_that_overflows_the_saved_frame(monkeypatch) -> None:
+    import drbx.native.stellarator_turbulence as turbulence
+    from drbx.native.electromagnetic import EmPhysics, FciEmClosure
+
+    huge = 2.0 * float(np.finfo(np.float32).max)
+    monkeypatch.setattr(FciEmClosure, "solve_apar", lambda self, density, *a, **k: jnp.full_like(density, huge))
+    geometry = build_rotating_ellipse_geometry((8, 12, 6), limiter_radius=0.6)
+    with pytest.raises(FloatingPointError, match="A_par.*float32"):
+        turbulence.run_stellarator_turbulence(geometry, steps=1, dt=1e-3, physics=EmPhysics(electromagnetic=True))
+
+
 def test_jit_with_array_arguments_matches_jit_without_constants() -> None:
     """Closed-over arrays become arguments of the compiled step; results match jax.jit."""
 
@@ -438,3 +463,24 @@ def test_step_limit_includes_the_radial_parallel_term(shape, expected) -> None:
 
     assert float(jax.jit(limit)(state.density)) == pytest.approx(expected, rel=1e-5)
     assert np.all(np.isfinite(np.asarray(jax.grad(limit)(state.density))))
+
+
+@pytest.mark.parametrize("axis", [1, 2])
+def test_periodic_face_normal_derivative_uses_unique_faces(axis) -> None:
+    geometry = build_rotating_ellipse_geometry((6, 8, 12))
+    builder = ConservativeStencilBuilder(build_conservative_stencil_from_field.build_fn)
+    n = geometry.shape[axis]
+    h = 2 * np.pi / n
+    angle = (np.indices(geometry.shape)[axis] + 0.5) * h
+
+    def gradient(field):
+        stencil = builder(field, geometry, periodic_axes=(False, True, True))
+        return getattr(stencil.face_grad, "xyz"[axis])[..., axis]
+
+    # Face averaging and centered differentiation each have a known Fourier factor.
+    field = jnp.asarray(np.sin(angle))
+    grad, tangent = jax.jvp(jax.jit(gradient), (field,), (jnp.asarray(np.cos(angle)),))
+    factor = np.cos(h / 2) * np.sin(h) / h
+    faces = np.indices(grad.shape)[axis] * h
+    np.testing.assert_allclose(grad, factor * np.cos(faces), atol=1e-13)
+    np.testing.assert_allclose(tangent, -factor * np.sin(faces), atol=1e-13)
