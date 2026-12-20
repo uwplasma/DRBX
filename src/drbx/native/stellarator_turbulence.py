@@ -586,6 +586,17 @@ def run_stellarator_turbulence(geometry: FciGeometry3D, *, steps: int, dt: float
 
     closure = build_fci_em_closure(geometry, physics, conservative_stencil_builder=conservative_builder,
                                    face_projectors=projectors)
+    if closure is not None and closure.full_density:
+        # The electron velocity has Neumann walls, unlike the potential.
+        # Freeze only the preconditioner shift. The solve uses the stage density.
+        solver = closure.solver
+        solver.plane_major = place is not None
+        face_bc = boundary_conditions.v_electron_parallel_face_bc
+        shift = closure.beta * closure.mi_over_me * closure.reference_density
+        solver.plane_preconditioner = build_plane_block_preconditioner(
+            lambda x: solver._apply_A(x, face_bc, solver.cut_wall_bc, False) + shift * x,
+            geometry.shape, place=place, mesh=block_mesh,
+        )
     temperature = jnp.full(geometry.shape, TEMPERATURE)
     jacobian = np.asarray(geometry.cell_metric.J)
     state = multi_mode_state(geometry, amplitude=amplitude, seed=seed)

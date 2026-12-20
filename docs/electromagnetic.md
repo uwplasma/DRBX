@@ -41,11 +41,33 @@ grad_par f  ->  grad_par f - {A_par, f} / (rho_star B)
 so the electron parallel force balance is
 `dw/dt = -{phi, v_e}/(rho_star B) + (mi/me) (grad_par phi - Te grad_par n / n)`
 and the vorticity equation carries the flutter current divergence
-`(B^2/n) grad_par (v_i - v_e)`. The fixed-coefficient Helmholtz operator
-`-lap_perp + beta (mi/me) n_ref` is the potential solver with
-`regularization_epsilon`; the density variation about `n_ref`
-(`reference_density`) is iterated `ampere_iterations` times (one pass is exact
-for uniform density).
+`(B^2/n) grad_par (v_i - v_e)`. By default, one GMRES solve uses the local density in
+the Helmholtz diagonal at every stage. For fixed turbulence geometry the
+plane preconditioner uses the electron velocity boundary conditions and a
+constant shift based on `reference_density`. The shift affects convergence,
+while the stage density determines the equation. If the blocks exceed the
+memory budget, the solver warns and continues without them.
+
+To reproduce the old density iteration, set `ampere_full_density = false`
+under `[physics]`. Only this mode uses `ampere_iterations`, default 2.
+It solves with the fixed coefficient `beta (mi/me) n_ref` and moves the
+remaining density variation to the right-hand side. One pass suffices
+when the density equals `reference_density` everywhere.
+
+`ampere_tol` bounds the relative residual of each GMRES solve using the
+right-hand side after subtraction of the boundary source. A missed
+tolerance or nonfinite source norm returns NaN so the checked step
+or frame recorder can detect the failure. For `n != n_ref`, check the residual
+of the full equation separately. With `A` the returned parallel potential,
+the residual is
+
+```text
+(-lap_perp + beta (mi/me) n) A - beta n (v_i - w)
+```
+
+In fixed-pass mode, the outer density correction runs a fixed number of
+passes without a residual test. Increasing `ampere_iterations` can amplify the error if the iteration
+diverges. Tightening `ampere_tol` alone cannot guarantee a small full residual.
 
 The linear waves are
 
@@ -127,7 +149,7 @@ arrays, and `final_energy_components` in the summary.
 
 Minimum of 16 jitted steps after warm-up (medians are 6.3, 101, 154 and 258 ms for
 the electrostatic steps and 19.7, 227, 318 and 591 ms for the electromagnetic
-ones; the hosts were shared). The closure adds two Helmholtz GMRES solves
+ones; the hosts were shared). These historical fixed-pass timings include two Helmholtz GMRES solves
 (`ampere_iterations = 2`) and four bracket evaluations per right-hand side, so a
 step costs about 2.5 times the electrostatic one. These grids are
 latency-bound on the GPU, which is slower than the CPU at this size; the closure
@@ -140,13 +162,12 @@ passes (A/B/A/B) on a shared host; temporary buffers of the compiled step are
 | configuration | ms/step, pass 1 and 2 |
 | --- | --- |
 | electrostatic | 87, 99 |
-| electromagnetic, `ampere_iterations = 2`, `ampere_tol = 1e-8` (default) | 197, 163 |
+| electromagnetic, `ampere_iterations = 2`, `ampere_tol = 1e-8` (legacy defaults) | 197, 163 |
 | `ampere_iterations = 1` | 148, 121 |
 | `ampere_iterations = 1`, `ampere_tol = 1e-5` | 118, 117 |
 | `ampere_iterations = 2`, `ampere_tol = 1e-5` | 182, 117 |
 
-One iteration is exact for uniform density; with density variation about
-`reference_density` it leaves the defect uncorrected. The timings vary by
+One pass leaves the density correction unapplied whenever `n != n_ref`. The timings vary by
 about 30% between passes, so the ordering of the last two rows is not resolved.
 Sharing the potential-solve preconditioner, solving once per stage, fusing the
 flutter brackets and warm-starting A from the previous step are not implemented.

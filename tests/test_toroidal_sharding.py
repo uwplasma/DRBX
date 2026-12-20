@@ -115,10 +115,9 @@ def test_split_step_matches_the_single_device_step(preconditioner):
         for slabs in fields.values():
             assert slabs == [[0, 0, 2], [1, 2, 4]], fields
     assert result["state"] <= 1e-14 and result["outputs"] <= 1e-14, result
-    # The split step exchanges halo planes and reduces scalars. Only the A_par solve still gathers.
-    gathers = {"all-gather"} if preconditioner == "electromagnetic" else set()
+    # The two solves exchange halo planes and reduce scalars.
     required = {"all-reduce", "collective-permute"}
-    assert required <= set(result["collectives"]) <= required | gathers, result["collectives"]
+    assert set(result["collectives"]) == required, result["collectives"]
 
 
 class _Device:

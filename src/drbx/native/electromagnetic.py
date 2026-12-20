@@ -220,8 +220,8 @@ def compute_alfven_wave_ddt_vort_core(vorticity: np.ndarray, *, mesh: Structured
 # The evolved ``v_electron_parallel`` becomes the canonical momentum
 # ``w = v_e - (mi/me) A``.  Ampere's law ``-lap_perp A = beta n (v_i - v_e)`` with
 # ``v_e = w + (mi/me) A`` is the Helmholtz problem
-# ``(-lap_perp + beta (mi/me) n) A = beta n (v_i - w)``; the density is split as
-# ``n_ref + (n - n_ref)`` so one fixed-coefficient solve is iterated.  The four
+# ``(-lap_perp + beta (mi/me) n) A = beta n (v_i - w)``; the diagonal follows the
+# stage density unless fixed-pass iteration is requested. The four
 # parallel gradients then gain the flutter term ``-{A, f} / (rho_star B)``.
 # With A = 0 the electrostatic right-hand side is recovered; ``beta -> 0`` gives A -> 0.
 # Linear waves: omega = k_par v_A / sqrt(1 + k_perp^2 d_e^2), v_A^2 = B^2 / (beta n),
@@ -240,6 +240,7 @@ class EmPhysics:
     reference_density: float = 1.0  # n_ref of the fixed-coefficient Helmholtz operator
     ampere_iterations: int = 2  # defect-correction passes for the density variation
     ampere_tol: float = 1.0e-8
+    ampere_full_density: bool = True
 
 
 @dataclass(frozen=True)
@@ -249,12 +250,16 @@ class FciEmClosure:
     reference_density: float
     iterations: int
     solver: PerpLaplacianInverseSolver
+    full_density: bool = False
 
     def solve_apar(self, density, v_ion_parallel, w, *, face_bc, cut_wall_bc=None):
-        """A_par from the canonical electron momentum ``w`` (differentiable; ``n_ref`` exact for uniform n)."""
+        """Solve for A_par with a density-dependent diagonal or fixed defect corrections."""
 
         beta_mu = self.beta * self.mi_over_me
         source = self.beta * density * (v_ion_parallel - w)
+        if self.full_density:
+            return self.solver(source, face_bc=face_bc, cut_wall_bc=cut_wall_bc,
+                               diagonal_shift=beta_mu * density)
         apar = jnp.zeros_like(density)
         for _ in range(self.iterations):
             rhs = source - beta_mu * (density - self.reference_density) * apar
@@ -273,11 +278,12 @@ def build_fci_em_closure(geometry, physics: EmPhysics, *, conservative_stencil_b
     solver = PerpLaplacianInverseSolver(
         geometry, conservative_stencil_builder, tol=physics.ampere_tol, maxiter=maxiter, restart=restart,
         face_projectors=face_projectors, periodic_axes=periodic_axes,
-        regularization_epsilon=physics.beta * physics.mi_over_me * physics.reference_density,
-        check_residual=False,
+        regularization_epsilon=0.0 if physics.ampere_full_density else physics.beta * physics.mi_over_me * physics.reference_density,
+        # Signal a missed GMRES tolerance to the checked step and frame recorder.
+        check_residual=False, require_converged=True,
     )
     return FciEmClosure(physics.beta, physics.mi_over_me, physics.reference_density,
-                        physics.ampere_iterations, solver)
+                        physics.ampere_iterations, solver, physics.ampere_full_density)
 
 
 def em_energies(closure: FciEmClosure, state, phi, apar, jacobian):
