@@ -9,6 +9,7 @@ from typing import NamedTuple
 from functools import lru_cache
 import jax
 import jax.numpy as jnp
+import numpy as np
 from ..operators.perp.sbp_curvature import _material
 from ..operators.perp.sbp_laplacian_apply import _node_derivative
 from ..operators.perp.sbp_ops import d_eta,extend_periodic
@@ -43,6 +44,20 @@ def scalar_wall_load(plan, flux, heat):
     return jnp.column_stack((pair[:, 0], electron[:, 0], pair[:, 1])) / plan.wall_ops.H[:, None]
 
 
+def _check_flux_diffusion(chi, q_flux):
+    """Reject concrete data that prescribe a scalar flux without its diffusion.
+
+    Traced data are left to the NaN that ``floating_viscous_load`` returns for the same case.
+    """
+    if isinstance(chi, jax.core.Tracer) or isinstance(q_flux, jax.core.Tracer):
+        return
+    chi, q_flux = np.asarray(chi)[:3], np.asarray(q_flux)
+    for k, name in enumerate(("n", "Te", "Ti")):
+        if chi[k] == 0 and np.any(q_flux[:, k] != 0):
+            raise ValueError(f"the prescribed {name} wall flux q_flux[:, {k}] is nonzero but chi for {name} is zero; "
+                             f"a wall flux needs a positive chi[{k}]")
+
+
 def make_wall_data(plan,base,*,wall_law,z_ext,residual=None):
     """Prepare the closure and its nodal load together.
 
@@ -58,6 +73,7 @@ def make_wall_data(plan,base,*,wall_law,z_ext,residual=None):
         )
         load = jnp.zeros((len(plan.wall_ops.H), 3), dtype=plan.wall_ops.H.dtype)
     else:
+        _check_flux_diffusion(plan.chi, residual.q_flux)
         load = scalar_wall_load(plan, residual.q_flux, residual.surface_heat)
     closure=Closure(residual,jnp.asarray(z_ext).reshape(nw,3),wall_law,load)
     return base._replace(closure=closure)
@@ -129,11 +145,13 @@ def floating_viscous_load(plan,closure,hit_active,traces):
     ell = jnp.where(hit_active,jnp.abs(p['leg']),1.)
     foot, ion_wall_gradient = traces[:, :4], traces[:, 4]
     arrival = foot[:, 3] + p['leg'] * ion_wall_gradient
-    # The prescribed flux fixes the wall gradient q/chi. Without diffusion the flux is zero and
-    # carries no gradient, the chi -> 0 limit of zero flux, so the foot value is kept.
+    # The prescribed flux fixes the wall gradient q/chi. Zero flux carries no gradient for any
+    # chi > 0, and that limit holds at chi = 0. A nonzero flux without diffusion has no gradient,
+    # so it gives NaN for the nonfinite state check.
     on = plan.chi[:3] > 0
-    gradient = jnp.where(on, r.q_flux/jnp.where(on, plan.chi[:3], 1.), 0.)
-    thermal = jnp.where(hit_active[:,None],foot[:,:3],1.)+(p['sg']*ell)[:,None]*gradient
+    shift = (p['sg']*ell)[:,None]*r.q_flux
+    shift = jnp.where(on, shift/jnp.where(on, plan.chi[:3], 1.), jnp.where(r.q_flux == 0, 0., jnp.nan))
+    thermal = jnp.where(hit_active[:,None],foot[:,:3],1.)+shift
     sound = jnp.sqrt(thermal[:,1]+w.gi*plan.params.tau*thermal[:,2])
     signed = p['sg']*arrival
     vi = p['sg']*(jnp.where(signed>sound,signed,sound)+r.q_vi)

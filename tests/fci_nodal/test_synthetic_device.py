@@ -261,3 +261,42 @@ def test_floating_wall_load_derivatives_at_and_near_zero_diffusion(blob_case, ch
     assert abs(jnp.vdot(pullback(1.)[0], direction) - along) <= 1e-12 * abs(along)
     # The physical closure prescribes zero flux, so the load does not depend on chi_te.
     assert jax.jvp(lambda c: load(traces, c), (chi_te,), (1.,))[1] == 0
+
+
+@pytest.mark.parametrize("k, name", [(0, "n"), (1, "Te"), (2, "Ti")])
+def test_wall_data_rejects_flux_without_diffusion(blob_case, k, name):
+    from dataclasses import replace
+    from drbx.fci_nodal.drb.walls import make_wall_data
+
+    plan, wall = blob_case[0].plan, blob_case[3].wall
+    residual = wall.closure.residual
+    flux = residual.q_flux.at[:, k].set(1.)
+    zero = replace(plan, chi=plan.chi.at[k].set(0.))
+    build = dict(wall_law=wall.closure.wall_law, z_ext=wall.closure.z_ext)
+    with pytest.raises(ValueError, match=f"{name} wall flux q_flux\\[:, {k}\\] is nonzero but chi for {name} is zero"):
+        make_wall_data(zero, wall, residual=residual._replace(q_flux=flux), **build)
+    make_wall_data(zero, wall, residual=residual, **build)
+    make_wall_data(plan, wall, residual=residual._replace(q_flux=flux), **build)
+
+
+@pytest.mark.parametrize("k", [0, 1, 2])
+def test_floating_wall_load_is_nan_for_traced_flux_without_diffusion(blob_case, k):
+    import jax
+    import jax.numpy as jnp
+    from dataclasses import replace
+    from drbx.fci_nodal.drb.walls import floating_viscous_load
+
+    plan, closure = blob_case[0].plan, blob_case[3].wall.closure
+    size = len(plan.q["sg"])
+    traces = jnp.column_stack((jnp.ones((size, 3)), jnp.zeros((size, 2))))
+    active = jnp.ones(size, bool)
+    # The residual is replaced after construction, as the manufactured stage does.
+    flux = closure.residual.q_flux.at[:, k].set(1.)
+    given = replace(closure, residual=closure.residual._replace(q_flux=flux))
+
+    @jax.jit
+    def load(c, cl):
+        return floating_viscous_load(replace(plan, chi=plan.chi.at[k].set(c)), cl, active, traces)
+
+    assert np.isnan(load(0., given)).any()
+    assert np.isfinite(load(0., closure)).all() and np.isfinite(load(.4, given)).all()
