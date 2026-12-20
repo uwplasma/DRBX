@@ -2502,15 +2502,21 @@ def _global_axis_stencil_from_field(
             _face_spacing(geometry.spacing.dy, face_axis=face_axis),
             _face_spacing(geometry.spacing.dz, face_axis=face_axis),
         )
-        components = tuple(
-            _first_derivative_3d(
-                face_values,
-                face_spacings[component],
-                axis=component,
-                periodic=periodic_axes[component],
-            )
-            for component in range(3)
-        )
+
+        def derivative(axis: int) -> jnp.ndarray:
+            spacing = face_spacings[axis]
+            grad = _first_derivative_3d(face_values, spacing, axis=axis, periodic=periodic_axes[axis])
+            if axis != face_axis or not periodic_axes[axis]:
+                return grad
+            # Faces 0 and n coincide. Their neighbors are faces n-1 and 1.
+            n = values.shape[axis]
+            right = lax.slice_in_dim(face_values, 1, 2, axis=axis)
+            left = lax.slice_in_dim(face_values, n - 1, n, axis=axis)
+            edge = (right - left) / jnp.maximum(2.0 * spacing, 1.0e-30)
+            index = lax.broadcasted_iota(jnp.int32, grad.shape, axis)
+            return jnp.where((index == 0) | (index == n), edge, grad)
+
+        components = tuple(derivative(axis) for axis in range(3))
         return jnp.stack(components, axis=-1)
 
     def _axis_stencil(axis: int, grid_axis, periodic: bool) -> LocalStencil1D:
