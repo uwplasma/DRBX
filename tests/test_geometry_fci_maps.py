@@ -108,11 +108,8 @@ def _cross_metric_case(n: int):
     z = jnp.arange(2 * n) * jnp.pi / n
     X, Z = (value[:, None, :] for value in jnp.meshgrid(x, z, indexing="ij"))
     jac, coef, g33 = coefficients(X, Z)
-    ones, zeros = jnp.ones_like(X), jnp.zeros_like(X)
-    metric = MetricTensor3D(
-        ones / n, ones, ones * jnp.pi / n, jac, ones, ones, ones, g33, zeros, g13 * ones, zeros,
-        ones, ones, ones, zeros, zeros, zeros,
-    )
+    ones = jnp.ones_like(X)
+    metric = _xz_metric(jac, ones, g33, g13 * ones, dx=ones / n, dz=ones * jnp.pi / n)
     source = jax.vmap(jax.vmap(jax.vmap(full_operator)))(X, Z)
     return exact(X, Z), coef, metric, source
 
@@ -156,9 +153,13 @@ def test_perp_diffusion_cross_metric_term_converges_at_second_order() -> None:
     assert np.log2(interior_errors[0] / interior_errors[1]) > 1.9
 
 
-def _jump_metric(jac, g11, g33, g13):
+def _xz_metric(jac, g11, g33, g13, *, dx=None, dz=None):
     ones, zeros = jnp.ones_like(jac), jnp.zeros_like(jac)
-    return MetricTensor3D(ones, ones, ones, jac, g11, ones, ones, g33, zeros, g13, zeros, ones, ones, ones, zeros, zeros, zeros)
+    return MetricTensor3D(
+        dx=ones if dx is None else dx, dy=ones, dz=ones if dz is None else dz, J=jac, Bxy=ones,
+        g11=g11, g22=ones, g33=g33, g12=zeros, g13=g13, g23=zeros,
+        g_11=ones, g_22=ones, g_33=ones, g_12=zeros, g_13=zeros, g_23=zeros,
+    )
 
 
 def test_perp_diffusion_cross_metric_term_dissipates_with_jumps_in_k() -> None:
@@ -173,7 +174,7 @@ def test_perp_diffusion_cross_metric_term_dissipates_with_jumps_in_k() -> None:
     coef = ones.at[1, 0, 1].set(100.0)
     field = np.zeros(25)
     field[12] = 1.0
-    weighted = weighted_matrix(coef, _jump_metric(ones, ones, ones, -0.5 * ones))
+    weighted = weighted_matrix(coef, _xz_metric(ones, ones, ones, -0.5 * ones))
     assert field @ weighted @ field < 0.0
     assert np.linalg.eigvalsh(weighted)[-1] < 1.0e-12
 
@@ -182,7 +183,7 @@ def test_perp_diffusion_cross_metric_term_dissipates_with_jumps_in_k() -> None:
         jac, g11, g33 = (jnp.asarray(rng.uniform(0.5, 2.0, (6, 1, 7))) for _ in range(3))
         coef = jnp.asarray(10.0 ** rng.uniform(-3.0, 3.0, (6, 1, 7)))
         nu = jnp.asarray(rng.uniform(-0.95, 0.95, (6, 1, 7)))
-        weighted = weighted_matrix(coef, _jump_metric(jac, g11, g33, nu * jnp.sqrt(g11 * g33)))
+        weighted = weighted_matrix(coef, _xz_metric(jac, g11, g33, nu * jnp.sqrt(g11 * g33)))
         assert np.max(np.abs(weighted - weighted.T)) < 1.0e-12 * np.max(np.abs(weighted))
         assert np.linalg.eigvalsh(-weighted)[0] > -1.0e-10 * np.max(np.abs(weighted))
 
@@ -191,7 +192,7 @@ def test_perp_diffusion_cross_metric_term_gradient_is_finite_at_zero_k() -> None
     ones = jnp.ones((4, 1, 5))
     coef = ones.at[1:3, :, 2:4].set(0.0)
     field = jnp.asarray(np.random.default_rng(3).normal(size=coef.shape))
-    metric = _jump_metric(ones, ones, ones, 0.5 * ones)
+    metric = _xz_metric(ones, ones, ones, 0.5 * ones)
     grad = jax.grad(lambda k: jnp.sum(field * conservative_perp_diffusion_xz(field, k, metric, cross_term=True)))(coef)
     assert bool(jnp.all(jnp.isfinite(grad)))
 
@@ -199,7 +200,7 @@ def test_perp_diffusion_cross_metric_term_gradient_is_finite_at_zero_k() -> None
 def test_vorticity_cg_applies_the_cross_metric_operator() -> None:
     rng = np.random.default_rng(5)
     jac, g11, g33 = (jnp.asarray(rng.uniform(0.5, 2.0, (6, 1, 7))) for _ in range(3))
-    metric = _jump_metric(jac, g11, g33, jnp.asarray(rng.uniform(-0.9, 0.9, jac.shape)) * jnp.sqrt(g11 * g33))
+    metric = _xz_metric(jac, g11, g33, jnp.asarray(rng.uniform(-0.9, 0.9, jac.shape)) * jnp.sqrt(g11 * g33))
     density = jnp.asarray(10.0 ** rng.uniform(-2.0, 2.0, jac.shape))
     options = dict(boussinesq=False, regularization=0.0, cross_term=True)
     apply = lambda v: apply_fci_vorticity_operator(v.reshape(jac.shape), density, metric, **options)  # noqa: E731
@@ -218,12 +219,12 @@ def test_vorticity_cg_applies_the_cross_metric_operator() -> None:
 def test_vorticity_jacobi_diagonal_matches_cross_metric_operator() -> None:
     rng = np.random.default_rng(11)
     shape = (6, 1, 7)
-    ones, zeros = jnp.ones(shape), jnp.zeros(shape)
+    ones = jnp.ones(shape)
     for varying in (False, True):
         jac, g11, g33 = (jnp.asarray(rng.uniform(0.5, 2.0, shape)) for _ in range(3))
         dx, dz = (jnp.asarray(rng.uniform(0.2, 1.0, shape)) if varying else 0.4 * ones for _ in range(2))
         g13 = 0.9 * jnp.sqrt(g11 * g33) * jnp.asarray(rng.choice([-1.0, 1.0], shape))
-        metric = MetricTensor3D(dx, ones, dz, jac, ones, g11, ones, g33, zeros, g13, zeros, ones, ones, ones, zeros, zeros, zeros)
+        metric = _xz_metric(jac, g11, g33, g13, dx=dx, dz=dz)
         density = jnp.asarray(10.0 ** rng.uniform(-2.0, 2.0, shape))
         for cross in (False, True):
             column = lambda v: -conservative_perp_diffusion_xz(v.reshape(shape), density, metric, cross_term=cross).ravel()  # noqa: E731
