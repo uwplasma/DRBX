@@ -55,7 +55,8 @@ def solve_fci_vorticity_potential_cg(
     The operator is the one of :func:`apply_fci_vorticity_operator`; with
     ``cross_term=True`` it includes the ``g13`` fluxes and the wall condition
     of :func:`conservative_perp_diffusion_xz`, and the Jacobi diagonal
-    includes the reduced wall-row ``z`` conductance.
+    includes the corner weights of the ``g13`` fluxes and the reduced
+    wall-row ``z`` conductance.
     """
 
     normalized_preconditioner = _normalize_preconditioner_name(preconditioner)
@@ -102,6 +103,21 @@ def _vorticity_conductances(density: jnp.ndarray, metric: MetricTensor3D, *, bou
     return jac, jac / jnp.maximum(jnp.sum(jac), 1.0e-30), cx, cz, inv_jac / dx_safe, inv_jac / dz_safe, cross
 
 
+def _vorticity_diagonal(cx, cz, inv_dx, inv_dz, cross):
+    """Return the diagonal of the vorticity operator without the mean projection."""
+
+    diag = jnp.concatenate((cx[:1], cx[1:] + cx[:-1], cx[-1:]), axis=0) * inv_dx + (cz + jnp.roll(cz, 1, axis=2)) * inv_dz
+    if cross is None:
+        return diag
+    w, dx_face, dz_plus = cross
+    diff_x = lambda a: jnp.diff(jnp.pad(a, ((1, 1), (0, 0), (0, 0))), axis=0)  # noqa: E731
+    diff_z = lambda a: a - jnp.roll(a, 1, axis=2)  # noqa: E731
+    return diag + 0.25 * (
+        inv_dx * diff_z(diff_x(w) / jnp.maximum(dz_plus, 1.0e-30))
+        + inv_dz * diff_x(diff_z(w) / jnp.maximum(dx_face, 1.0e-30))
+    )
+
+
 @partial(jax.jit, static_argnames=("iterations", "boussinesq", "use_jacobi", "cross_term"))
 def _solve_fci_vorticity_cg_kernel(
     vorticity: jnp.ndarray,
@@ -133,8 +149,7 @@ def _solve_fci_vorticity_cg_kernel(
         return (op - jnp.sum(jac_w * op)) + reg * phi
 
     if use_jacobi:
-        x_diag = jnp.concatenate((cx[:1], cx[1:] + cx[:-1], cx[-1:]), axis=0) * inv_dx
-        inv_diag = 1.0 / jnp.maximum(x_diag + (cz + jnp.roll(cz, 1, axis=2)) * inv_dz + reg, 1.0e-30)
+        inv_diag = 1.0 / jnp.maximum(_vorticity_diagonal(cx, cz, inv_dx, inv_dz, cross) + reg, 1.0e-30)
         precond = lambda r: (z := inv_diag * r) - jnp.sum(jac_w * z)  # noqa: E731
     else:
         precond = lambda r: r  # noqa: E731

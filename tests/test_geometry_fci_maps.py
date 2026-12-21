@@ -17,7 +17,12 @@ from drbx.native.fci import (
 )
 from drbx.native.fci_sheath_recycling import compute_fci_sheath_recycling
 from drbx.native.fci_drb_rhs import FciDrbRhsParameters, FciDrbState, compute_fci_drb_rhs
-from drbx.native.fci_vorticity import apply_fci_vorticity_operator, solve_fci_vorticity_potential_cg
+from drbx.native.fci_vorticity import (
+    _vorticity_conductances,
+    _vorticity_diagonal,
+    apply_fci_vorticity_operator,
+    solve_fci_vorticity_potential_cg,
+)
 
 
 def test_synthetic_stellarator_geometry_metric_and_maps_are_valid() -> None:
@@ -208,6 +213,25 @@ def test_vorticity_cg_applies_the_cross_metric_operator() -> None:
     result = solve_fci_vorticity_potential_cg(rhs, density, metric, iterations=3, preconditioner="jacobi", **options)
     rhs = rhs - jnp.sum(jac * rhs) / jnp.sum(jac)
     assert float(jnp.max(jnp.abs(result.residual - rhs + apply(result.potential)))) < 1.0e-13 * float(jnp.max(jnp.abs(rhs)))
+
+
+def test_vorticity_jacobi_diagonal_matches_cross_metric_operator() -> None:
+    rng = np.random.default_rng(11)
+    shape = (6, 1, 7)
+    ones, zeros = jnp.ones(shape), jnp.zeros(shape)
+    for varying in (False, True):
+        jac, g11, g33 = (jnp.asarray(rng.uniform(0.5, 2.0, shape)) for _ in range(3))
+        dx, dz = (jnp.asarray(rng.uniform(0.2, 1.0, shape)) if varying else 0.4 * ones for _ in range(2))
+        g13 = 0.9 * jnp.sqrt(g11 * g33) * jnp.asarray(rng.choice([-1.0, 1.0], shape))
+        metric = MetricTensor3D(dx, ones, dz, jac, ones, g11, ones, g33, zeros, g13, zeros, ones, ones, ones, zeros, zeros, zeros)
+        density = jnp.asarray(10.0 ** rng.uniform(-2.0, 2.0, shape))
+        for cross in (False, True):
+            column = lambda v: -conservative_perp_diffusion_xz(v.reshape(shape), density, metric, cross_term=cross).ravel()  # noqa: E731
+            dense = np.diag(np.asarray(jax.jacfwd(column)(jnp.zeros(jac.size)))).reshape(shape)
+            conductances = _vorticity_conductances(density, metric, boussinesq=False, cross_term=cross)
+            diagonal = np.asarray(_vorticity_diagonal(*conductances[2:]))
+            error = np.abs(diagonal / dense - 1.0)
+            assert np.max(error[[0, -1]]) < 1.0e-12 and np.max(error[1:-1]) < 1.0e-12
 
 
 def test_vorticity_cg_cross_metric_solution_converges_at_second_order() -> None:
