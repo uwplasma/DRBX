@@ -5,6 +5,7 @@ import dataclasses
 import jax.numpy as jnp
 import numpy as np
 import jax
+import pytest
 
 from drbx.geometry import MetricTensor3D, build_metric_report, build_synthetic_stellarator_geometry, identity_fci_maps
 from drbx.native.fci import (
@@ -89,7 +90,7 @@ def test_conservative_fci_diffusion_annihilates_constants_and_dissipates() -> No
     assert float(perpendicular_energy_rate) < 0.0
 
 
-def _cross_metric_case(n: int):
+def _cross_metric_case(n: int, stretch: float = 0.0):
     # Oblique mode with zero total radial flux g11 u_x + g13 u_z on both walls.
     g13 = 0.25
     coefficients = lambda x, z: (1.0 + 0.2 * jnp.cos(z), 1.0 + 0.1 * jnp.sin(z), 1.2 + 0.1 * jnp.cos(z))  # noqa: E731
@@ -104,12 +105,18 @@ def _cross_metric_case(n: int):
         divergence = jax.grad(lambda a: flux(a, z)[0])(x) + jax.grad(lambda b: flux(x, b)[1])(z)
         return divergence / coefficients(x, z)[0]
 
-    x = (jnp.arange(n) + 0.5) / n
-    z = jnp.arange(2 * n) * jnp.pi / n
+    # Cell centres are midpoints of the mapped edges s + stretch sin(2 pi s)/(2 pi).
+    def cells(count, length):
+        s = jnp.arange(count + 1) / count
+        edges = length * (s + stretch * jnp.sin(2.0 * jnp.pi * s) / (2.0 * jnp.pi))
+        return 0.5 * (edges[1:] + edges[:-1]), jnp.diff(edges)
+
+    (x, dx), (z, dz) = cells(n, 1.0), cells(2 * n, 2.0 * jnp.pi)
     X, Z = (value[:, None, :] for value in jnp.meshgrid(x, z, indexing="ij"))
+    DX, DZ = (value[:, None, :] for value in jnp.meshgrid(dx, dz, indexing="ij"))
     jac, coef, g33 = coefficients(X, Z)
     ones = jnp.ones_like(X)
-    metric = _xz_metric(jac, ones, g33, g13 * ones, dx=ones / n, dz=ones * jnp.pi / n)
+    metric = _xz_metric(jac, ones, g33, g13 * ones, dx=DX, dz=DZ)
     source = jax.vmap(jax.vmap(jax.vmap(full_operator)))(X, Z)
     return exact(X, Z), coef, metric, source
 
@@ -188,6 +195,27 @@ def test_perp_diffusion_cross_metric_term_dissipates_with_jumps_in_k() -> None:
         assert np.linalg.eigvalsh(-weighted)[0] > -1.0e-10 * np.max(np.abs(weighted))
 
 
+def test_cross_metric_operators_are_symmetric_and_dissipative_on_stretched_cells() -> None:
+    rng = np.random.default_rng(17)
+    shape = (6, 1, 7)
+    dx = jnp.asarray(np.broadcast_to(0.1 * 1.3 ** np.arange(6)[:, None, None], shape))
+    dz = jnp.asarray(np.broadcast_to(0.2 * 1.3 ** np.arange(7), shape))
+    for case in range(8):
+        jac, g11, g33 = (jnp.asarray(rng.uniform(0.5, 2.0, shape)) for _ in range(3))
+        nu = 0.95 * jnp.asarray(rng.choice([-1.0, 1.0], shape) if case % 2 else rng.uniform(-1.0, 1.0, shape))
+        metric = _xz_metric(jac, g11, g33, nu * jnp.sqrt(g11 * g33), dx=dx, dz=dz)
+        coef = jnp.asarray(10.0 ** rng.uniform(-3.0, 3.0, shape))
+        for operator in (
+            lambda v: -conservative_perp_diffusion_xz(v, coef, metric, cross_term=True),
+            lambda v: apply_fci_vorticity_operator(v, coef, metric, boussinesq=False, regularization=0.0, cross_term=True),
+        ):
+            matrix = np.asarray(jax.jacfwd(lambda v: operator(v.reshape(shape)).ravel())(jnp.zeros(jac.size)))
+            weighted = np.asarray(jac * dx * dz).ravel()[:, None] * matrix
+            scale = np.max(np.abs(weighted))
+            assert np.max(np.abs(weighted - weighted.T)) < 1.0e-13 * scale
+            assert np.linalg.eigvalsh(weighted)[0] > -1.0e-13 * scale
+
+
 def test_perp_diffusion_cross_metric_term_gradient_is_finite_at_zero_k() -> None:
     ones = jnp.ones((4, 1, 5))
     coef = ones.at[1:3, :, 2:4].set(0.0)
@@ -222,7 +250,7 @@ def test_vorticity_jacobi_diagonal_matches_cross_metric_operator() -> None:
     ones = jnp.ones(shape)
     for varying in (False, True):
         jac, g11, g33 = (jnp.asarray(rng.uniform(0.5, 2.0, shape)) for _ in range(3))
-        dx, dz = (jnp.asarray(rng.uniform(0.2, 1.0, shape)) if varying else 0.4 * ones for _ in range(2))
+        dx, dz = (ones * jnp.asarray(rng.uniform(0.2, 1.0, s)) if varying else 0.4 * ones for s in ((6, 1, 1), (1, 1, 7)))
         g13 = 0.9 * jnp.sqrt(g11 * g33) * jnp.asarray(rng.choice([-1.0, 1.0], shape))
         metric = _xz_metric(jac, g11, g33, g13, dx=dx, dz=dz)
         density = jnp.asarray(10.0 ** rng.uniform(-2.0, 2.0, shape))
@@ -235,19 +263,21 @@ def test_vorticity_jacobi_diagonal_matches_cross_metric_operator() -> None:
             assert np.max(error[[0, -1]]) < 1.0e-12 and np.max(error[1:-1]) < 1.0e-12
 
 
-def test_vorticity_cg_cross_metric_solution_converges_at_second_order() -> None:
+@pytest.mark.parametrize("stretch", [0.0, 0.3])
+def test_vorticity_cg_cross_metric_solution_converges_at_second_order(stretch) -> None:
     errors = {False: [], True: []}
     for n in (8, 16):
-        field, coef, metric, source = _cross_metric_case(n)
-        reference = field - jnp.sum(metric.J * field) / jnp.sum(metric.J)
+        field, coef, metric, source = _cross_metric_case(n, stretch)
+        volume = metric.J * metric.dx * metric.dz
+        reference = field - jnp.sum(volume * field) / jnp.sum(volume)
         for cross in (False, True):
             potential = solve_fci_vorticity_potential_cg(
                 -source, coef, metric, iterations=300, boussinesq=False, regularization=0.0,
                 preconditioner="jacobi", cross_term=cross,
             ).potential
-            errors[cross].append(float(jnp.sqrt(jnp.sum(metric.J * (potential - reference) ** 2) / jnp.sum(metric.J * reference**2))))
+            errors[cross].append(float(jnp.sqrt(jnp.sum(volume * (potential - reference) ** 2) / jnp.sum(volume * reference**2))))
     assert np.log2(errors[True][0] / errors[True][1]) > 1.9
-    assert errors[True][1] < 0.012
+    assert errors[True][1] < (0.015 if stretch else 0.012)
     assert min(errors[False]) > 0.25
 
 

@@ -31,12 +31,12 @@ def apply_fci_vorticity_operator(
 ) -> jnp.ndarray:
     """Apply the positive perpendicular vorticity operator to ``phi``."""
 
-    phi = _remove_mean(jnp.asarray(potential, dtype=jnp.float64), metric)
+    phi = _remove_mean(jnp.asarray(potential, dtype=jnp.float64), metric, cross_term=cross_term)
     n = jnp.asarray(density, dtype=jnp.float64)
     b2 = jnp.square(jnp.asarray(metric.Bxy, dtype=jnp.float64))
     coefficient = jnp.full_like(phi, jnp.mean(n / b2)) if boussinesq else n / jnp.maximum(b2, 1.0e-30)
     operator = -conservative_perp_diffusion_xz(phi, coefficient, metric, cross_term=cross_term)
-    return _remove_mean(operator, metric) + jnp.asarray(regularization, dtype=jnp.float64) * phi
+    return _remove_mean(operator, metric, cross_term=cross_term) + jnp.asarray(regularization, dtype=jnp.float64) * phi
 
 
 def solve_fci_vorticity_potential_cg(
@@ -54,9 +54,12 @@ def solve_fci_vorticity_potential_cg(
 
     The operator is the one of :func:`apply_fci_vorticity_operator`; with
     ``cross_term=True`` it includes the ``g13`` fluxes and the wall condition
-    of :func:`conservative_perp_diffusion_xz`, and the Jacobi diagonal
-    includes the corner weights of the ``g13`` fluxes and the reduced
-    wall-row ``z`` conductance.
+    of :func:`conservative_perp_diffusion_xz`, the Jacobi diagonal includes
+    the corner weights of the ``g13`` fluxes and the reduced wall-row ``z``
+    conductance, and the inner product and the mean use the cell volume
+    ``J dx dz``, in which the operator is symmetric on nonuniform spacing.
+    With ``cross_term=False`` they use ``J`` alone, which assumes uniform
+    ``dx`` and ``dz``.
     """
 
     normalized_preconditioner = _normalize_preconditioner_name(preconditioner)
@@ -96,11 +99,12 @@ def _vorticity_conductances(density: jnp.ndarray, metric: MetricTensor3D, *, bou
     cross = None
     if cross_term:
         kxz = jac * coef * jnp.asarray(metric.g13, dtype=jnp.float64)
-        w, wall = _cross_metric_stencil(kxz, kx, kx_face, kz_face, dz_plus)
-        cz, cross = cz - wall, (w, dx_face, dz_plus)
+        w, wall = _cross_metric_stencil(kxz, kx, kx_face, kz_face, dx, dz, dx_face, dz_plus)
+        cz, cross = cz - wall, (w, dx, dz, dx_face, dz_plus)
     dx_safe, dz_safe, jac_safe = jnp.maximum(dx, 1.0e-30), jnp.maximum(dz, 1.0e-30), jnp.maximum(jac, 1.0e-30)
     inv_jac = 1.0 / jac_safe
-    return jac, jac / jnp.maximum(jnp.sum(jac), 1.0e-30), cx, cz, inv_jac / dx_safe, inv_jac / dz_safe, cross
+    volume = jac * dx * dz if cross_term else jac
+    return volume, volume / jnp.maximum(jnp.sum(volume), 1.0e-30), cx, cz, inv_jac / dx_safe, inv_jac / dz_safe, cross
 
 
 def _vorticity_diagonal(cx, cz, inv_dx, inv_dz, cross):
@@ -109,13 +113,10 @@ def _vorticity_diagonal(cx, cz, inv_dx, inv_dz, cross):
     diag = jnp.concatenate((cx[:1], cx[1:] + cx[:-1], cx[-1:]), axis=0) * inv_dx + (cz + jnp.roll(cz, 1, axis=2)) * inv_dz
     if cross is None:
         return diag
-    w, dx_face, dz_plus = cross
-    diff_x = lambda a: jnp.diff(jnp.pad(a, ((1, 1), (0, 0), (0, 0))), axis=0)  # noqa: E731
-    diff_z = lambda a: a - jnp.roll(a, 1, axis=2)  # noqa: E731
-    return diag + 0.25 * (
-        inv_dx * diff_z(diff_x(w) / jnp.maximum(dz_plus, 1.0e-30))
-        + inv_dz * diff_x(diff_z(w) / jnp.maximum(dx_face, 1.0e-30))
-    )
+    w, dx, _, dx_face, dz_plus = cross
+    corner = w / jnp.maximum(dx_face * dz_plus[1:], 1.0e-30)
+    corner = jnp.diff(jnp.pad(corner, ((1, 1), (0, 0), (0, 0))), axis=0)
+    return diag + 0.5 * inv_dx * dx * (corner - jnp.roll(corner, 1, axis=2))
 
 
 @partial(jax.jit, static_argnames=("iterations", "boussinesq", "use_jacobi", "cross_term"))
@@ -130,15 +131,15 @@ def _solve_fci_vorticity_cg_kernel(
     use_jacobi: bool,
     cross_term: bool,
 ) -> tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray]:
-    jac, jac_w, cx, cz, inv_dx, inv_dz, cross = _vorticity_conductances(
+    volume, mean_w, cx, cz, inv_dx, inv_dz, cross = _vorticity_conductances(
         density, metric, boussinesq=boussinesq, cross_term=cross_term
     )
     reg = jnp.asarray(regularization, dtype=jnp.float64)
     rhs = jnp.asarray(vorticity, dtype=jnp.float64)
-    rhs = rhs - jnp.sum(jac_w * rhs)
+    rhs = rhs - jnp.sum(mean_w * rhs)
 
     def apply_op(phi: jnp.ndarray) -> jnp.ndarray:
-        phi = phi - jnp.sum(jac_w * phi)
+        phi = phi - jnp.sum(mean_w * phi)
         fx = cx * (phi[1:] - phi[:-1])
         fz = cz * (jnp.roll(phi, -1, axis=2) - phi)
         if cross is not None:
@@ -146,31 +147,31 @@ def _solve_fci_vorticity_cg_kernel(
             fx, fz = fx + gx, fz + gz
         div_x = jnp.concatenate((fx[:1], fx[1:] - fx[:-1], -fx[-1:]), axis=0) * inv_dx
         op = -(div_x + (fz - jnp.roll(fz, 1, axis=2)) * inv_dz)
-        return (op - jnp.sum(jac_w * op)) + reg * phi
+        return (op - jnp.sum(mean_w * op)) + reg * phi
 
     if use_jacobi:
         inv_diag = 1.0 / jnp.maximum(_vorticity_diagonal(cx, cz, inv_dx, inv_dz, cross) + reg, 1.0e-30)
-        precond = lambda r: (z := inv_diag * r) - jnp.sum(jac_w * z)  # noqa: E731
+        precond = lambda r: (z := inv_diag * r) - jnp.sum(mean_w * z)  # noqa: E731
     else:
         precond = lambda r: r  # noqa: E731
 
     z0 = precond(rhs)
-    rz0 = jnp.sum(jac * rhs * z0)
+    rz0 = jnp.sum(volume * rhs * z0)
 
     def body(_index: int, carry: tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray, jnp.ndarray]):
         x, r, p, rz = carry
         ap = apply_op(p)
-        alpha = rz / jnp.maximum(jnp.sum(jac * p * ap), 1.0e-30)
+        alpha = rz / jnp.maximum(jnp.sum(volume * p * ap), 1.0e-30)
         x_next = x + alpha * p
         r_next = r - alpha * ap
         z_next = precond(r_next)
-        rz_next = jnp.sum(jac * r_next * z_next)
+        rz_next = jnp.sum(volume * r_next * z_next)
         return x_next, r_next, z_next + (rz_next / jnp.maximum(rz, 1.0e-30)) * p, rz_next
 
     potential, _, _, _ = jax.lax.fori_loop(0, iterations, body, (jnp.zeros_like(rhs), rhs, z0, rz0))
-    potential = potential - jnp.sum(jac_w * potential)
+    potential = potential - jnp.sum(mean_w * potential)
     residual = rhs - apply_op(potential)
-    residual_l2 = jnp.sqrt(jnp.sum(jac * residual * residual) / jnp.maximum(jnp.sum(jac * rhs * rhs), 1.0e-30))
+    residual_l2 = jnp.sqrt(jnp.sum(volume * residual * residual) / jnp.maximum(jnp.sum(volume * rhs * rhs), 1.0e-30))
     return potential, residual, residual_l2
 
 
@@ -185,6 +186,8 @@ def _normalize_preconditioner_name(preconditioner: str | None) -> str | None:
     raise ValueError(f"Unsupported FCI vorticity preconditioner {preconditioner!r}.")
 
 
-def _remove_mean(value: jnp.ndarray, metric: MetricTensor3D) -> jnp.ndarray:
+def _remove_mean(value: jnp.ndarray, metric: MetricTensor3D, *, cross_term: bool) -> jnp.ndarray:
     weights = jnp.asarray(metric.J, dtype=jnp.float64)
+    if cross_term:
+        weights = weights * jnp.asarray(metric.dx, dtype=jnp.float64) * jnp.asarray(metric.dz, dtype=jnp.float64)
     return value - jnp.sum(weights * value) / jnp.maximum(jnp.sum(weights), 1.0e-30)
