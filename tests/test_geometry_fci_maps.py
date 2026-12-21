@@ -447,6 +447,32 @@ def test_fci_drb_rhs_potential_boussinesq_switch_changes_potential_only() -> Non
     assert rhs_difference < 1.0e-12
 
 
+def test_fci_drb_rhs_cross_term_switch_reaches_all_perpendicular_operators() -> None:
+    geometry = build_synthetic_stellarator_geometry(nx=6, ny=5, nz=10)
+    metric = geometry.metric
+    wave = 1.0 + 0.3 * geometry.radial * jnp.cos(2.0 * geometry.poloidal_angle - geometry.toroidal_angle)
+    state = FciDrbState(**{field.name: wave for field in dataclasses.fields(FciDrbState)})
+    off, default, on = (
+        compute_fci_drb_rhs(state, maps=geometry.maps, metric=metric, parameters=FciDrbRhsParameters(**options))
+        for options in ({"perp_cross_term": False}, {}, {"perp_cross_term": True})
+    )
+    for left, right in zip(jax.tree_util.tree_leaves(off.rhs), jax.tree_util.tree_leaves(default.rhs), strict=True):
+        assert bool(jnp.all(left == right))
+
+    def change(coefficient):
+        plain, full = (conservative_perp_diffusion_xz(wave, coefficient, metric, cross_term=cross) for cross in (False, True))
+        return full - plain
+
+    ones = jnp.ones_like(wave)
+    for name, coefficient in (("vorticity", 2.0e-4), ("neutral_density", 4.0e-4), ("neutral_pressure", 4.0e-4)):
+        expected = change(coefficient * ones)
+        assert float(jnp.max(jnp.abs(expected))) > 1.0e-6
+        np.testing.assert_allclose(getattr(on.rhs, name) - getattr(off.rhs, name), expected, rtol=0.0, atol=1.0e-13)
+    potential = solve_fci_vorticity_potential_cg(wave, wave, metric, iterations=40, cross_term=True).potential
+    np.testing.assert_allclose(on.potential, potential, rtol=1.0e-12)
+    assert float(jnp.linalg.norm(on.potential - off.potential)) > 1.0e-3 * float(jnp.linalg.norm(off.potential))
+
+
 def test_fci_drb_rhs_potential_feedback_changes_plasma_rhs_and_is_jvp_safe() -> None:
     geometry = build_synthetic_stellarator_geometry(nx=6, ny=5, nz=10)
     radial = geometry.radial
