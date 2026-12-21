@@ -1,6 +1,6 @@
 """Physical initial-value run: a seeded blob on a uniform background through the owner step."""
 
-from math import isfinite
+from math import ceil, isfinite
 from sys import float_info
 from pathlib import Path
 import shutil
@@ -131,9 +131,14 @@ def load_step(folder, resolution, neutral, *, wall_law=None, project=None, case_
         raise ValueError(f"{folder} was saved for case {saved.get('case_id')!r}, not {case_id!r}")
     nodes, rows = resolution.q.nodes, {}
     for owner, ids in nodes.ids_by_owner.items():
-        if not np.array_equal(np.load(folder/f"owner{owner:04d}"/"node_ids.npy"), ids[ids >= 0]):
+        active = ids[ids >= 0]
+        if not np.array_equal(np.load(folder/f"owner{owner:04d}"/"node_ids.npy"), active):
             raise ValueError(f"{folder} was saved with a different owner layout")
-        rows[owner] = np.load(folder/f"owner{owner:04d}"/"nodal_state.npy")
+        state = np.load(folder/f"owner{owner:04d}"/"nodal_state.npy")
+        expected_shape = (len(active), 6)
+        if state.shape != expected_shape or not np.issubdtype(state.dtype, np.floating) or not np.all(np.isfinite(state)):
+            raise ValueError(f"{folder} owner{owner:04d} state must be finite float with shape {expected_shape}")
+        rows[owner] = state
     u = nodes.put(rows, resolution.q.mesh, np.asarray(neutral))
     # Only conducting walls add a strong electron-temperature condition.
     if wall_law == CONDUCTING_WALL and saved.get("wall_law") != wall_law:
@@ -185,18 +190,29 @@ def run(options, out, inputs):
     if (end is None and steps < start) or (end is not None and end < t):
         raise ValueError("Requested endpoint is before the saved step or time")
     start_time, step = t, start
+    if end is None:
+        count = steps - start
+    elif end == start_time:
+        count = 0
+    else:
+        ratio = (end - start_time) / dt
+        if not isfinite(ratio):
+            raise ArithmeticError("Physical timestep cannot advance time")
+        count = max(1, ceil(ratio - 1e-12 * max(1.0, ratio)))
     seconds, particles, solves = [], [float(_local(content(u)))], []
-    while (step < steps if end is None else t < end):
-        h = dt if end is None else min(dt, end - t)
-        if not isfinite(h) or t + h <= t:
+    for k in range(1, count + 1):
+        if end is None:
+            h, t_next = dt, t + dt
+        else:
+            t_next = end if k == count else start_time + k * dt
+            h = dt if k < count else min(dt, end - t)
+        if not isfinite(h) or h <= 0 or t_next <= t:
             raise ArithmeticError("Physical timestep cannot advance time")
         begin = perf_counter()
         u, info, _ = owner_step(rhs, u, t, h, prepare=lambda _: stage, update=update, observe=observe, m0=stage)
         seconds.append(perf_counter() - begin)
         step += 1
-        t += h
-        if end is not None and end - t <= 1e-12 * h:
-            t = end
+        t = t_next
         particles.append(float(_local(content(u))))
         solves.append(info)
         if every and step % every == 0:

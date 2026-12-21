@@ -296,3 +296,104 @@ def test_run_threads_case_id_to_save_and_load(tmp_path, monkeypatch):
     }
     driver.run({"physical": physical}, tmp_path, {"case_id": "sha256-test-case"})
     assert seen == {"load_case_id": "sha256-test-case", "save_case_id": "sha256-test-case"}
+
+
+def test_end_time_step_count_avoids_sliver_step(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from drbx.fci_nodal.case import _physical_run as driver
+    from drbx.fci_nodal.drb import owner_operator
+
+    state = np.ones((1, 6))
+    resolution = SimpleNamespace(plan=SimpleNamespace(wall_ops=SimpleNamespace(H=np.ones(1))),
+                                 node_active=np.ones(1, dtype=bool))
+    monkeypatch.setattr(driver, "setup", lambda *_: (resolution, None, None, None, None, state))
+    monkeypatch.setattr(driver, "_write_rows", lambda *args, **kwargs: None)
+    monkeypatch.setattr(owner_operator, "owner_step", lambda rhs, u, t, h, **kw: (u, (), None))
+    # 1e-3 summed 10000 times in float64 undershoots 10.0 by 1.03e-13 (> 1e-12 * dt); 0.9 / 0.3 > 3.
+    for dt, end, expected_steps in [(0.3, 0.9, 3), (1e-3, 10.0, 10000)]:
+        seen_h = []
+        monkeypatch.setattr(owner_operator, "owner_timestep", lambda _, d=dt: ({}, d))
+        monkeypatch.setattr(owner_operator, "owner_step",
+                            lambda rhs, u, t, h, seen=seen_h, **kw: (seen.append(h) or u, (), None))
+        physical = dict(steps=None, end_time=end, wall_law="floating_wall", background=[1.] * 3, restart=None)
+        driver.run(dict(physical=physical), tmp_path, {})
+        result = driver.read_json(tmp_path / "result.json")
+        assert result["steps"] == expected_steps
+        assert result["time"] == end
+        assert len(seen_h) == expected_steps
+        np.testing.assert_allclose(seen_h, dt, rtol=1e-12, atol=0.0)
+
+
+@pytest.mark.parametrize("bad_state", [
+    np.ones((5, 5)),
+    np.ones((4, 6)),
+    np.ones((5, 6), dtype=np.complex128),
+    np.ones((5, 6), dtype=np.int64),
+    np.array([[np.nan] + [1.] * 5] * 5),
+    np.array([[np.inf] + [1.] * 5] * 5),
+])
+def test_restart_rejects_bad_state_shape_or_nonfinite_even_at_endpoint(tmp_path, monkeypatch, bad_state):
+    from types import SimpleNamespace
+
+    import jax
+    from jax.sharding import Mesh
+
+    from drbx.fci_nodal.case import _physical_run as driver
+    from drbx.fci_nodal.drb import owner_operator
+    from drbx.fci_nodal.operators.parallel.owner_products import LocalLayout
+
+    nodes = LocalLayout(5, 6, 1, {0: np.array([0, 1, 2, 3, 4, -1], dtype=np.int32)})
+    mesh = Mesh(np.asarray(jax.devices("cpu")[:1]), ("records",))
+    resolution = SimpleNamespace(q=SimpleNamespace(nodes=nodes, mesh=mesh),
+                                 plan=SimpleNamespace(wall_ops=SimpleNamespace(H=np.ones(6))),
+                                 node_active=np.array([True] * 5 + [False]))
+    neutral = np.array([1., 1., 1., 0., 0., 0.])
+    state = nodes.put({0: np.ones((5, 6))}, mesh, neutral)
+    folder = tmp_path / "history" / "step-00000003"
+    driver.save_step(folder, resolution, state, step=3, time=.5, wall_law="floating_wall", case_id="case-a")
+    np.save(folder / "owner0000" / "nodal_state.npy", bad_state)
+
+    with pytest.raises(ValueError, match="finite float with shape \\(5, 6\\)"):
+        driver.load_step(folder, resolution, neutral, wall_law="floating_wall", case_id="case-a")
+
+    monkeypatch.setattr(driver, "setup", lambda *_: (resolution, None, None, None, None, state))
+    monkeypatch.setattr(driver, "_write_rows", lambda *args, **kwargs: None)
+    monkeypatch.setattr(owner_operator, "owner_timestep", lambda _: ({}, .1))
+    physical = dict(steps=3, end_time=None, wall_law="floating_wall", background=[1.] * 3, restart=str(folder))
+    with pytest.raises(ValueError, match="finite float with shape \\(5, 6\\)"):
+        driver.run(dict(physical=physical), tmp_path / "out", {"case_id": "case-a"})
+
+
+def test_fixed_steps_restart_matches_uninterrupted_time_bit_for_bit(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    import jax
+    from jax.sharding import Mesh
+
+    from drbx.fci_nodal.case import _physical_run as driver
+    from drbx.fci_nodal.drb import owner_operator
+    from drbx.fci_nodal.operators.parallel.owner_products import LocalLayout
+
+    nodes = LocalLayout(5, 6, 1, {0: np.array([0, 1, 2, 3, 4, -1], dtype=np.int32)})
+    mesh = Mesh(np.asarray(jax.devices("cpu")[:1]), ("records",))
+    resolution = SimpleNamespace(q=SimpleNamespace(nodes=nodes, mesh=mesh),
+                                 plan=SimpleNamespace(wall_ops=SimpleNamespace(H=np.ones(6))),
+                                 node_active=np.array([True] * 5 + [False]))
+    neutral = np.array([1., 1., 1., 0., 0., 0.])
+    state = nodes.put({0: np.ones((5, 6))}, mesh, neutral)
+    monkeypatch.setattr(driver, "setup", lambda *_: (resolution, None, None, None, None, state))
+    monkeypatch.setattr(owner_operator, "owner_timestep", lambda _: ({}, 0.1))
+    monkeypatch.setattr(owner_operator, "owner_step", lambda rhs, u, t, h, **kw: (u, (), None))
+
+    # 5 + 2 steps at dt = 0.1: start_time + k*dt gives 0.7 while uninterrupted t += dt gives 0.7000000000000001.
+    full = tmp_path / "full"
+    full.mkdir()
+    driver.run(dict(physical=dict(steps=7, end_time=None, wall_law="floating_wall",
+                                  background=[1.] * 3, history_every=5, restart=None)), full, {"case_id": "c1"})
+    part = tmp_path / "part"
+    part.mkdir()
+    driver.run(dict(physical=dict(steps=7, end_time=None, wall_law="floating_wall",
+                                  background=[1.] * 3, restart=str(full / "history" / "step-00000005"))),
+               part, {"case_id": "c1"})
+    assert driver.read_json(part / "result.json")["time"] == driver.read_json(full / "result.json")["time"]

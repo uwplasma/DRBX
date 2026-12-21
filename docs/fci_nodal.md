@@ -469,9 +469,8 @@ and shortens the last step if necessary.
 
 The new deck supplies the coefficients and wall law. Switching to a
 conducting wall applies its strong temperature condition before the first
-stage. Older checkpoints without a wall law also get this projection for
-a conducting restart. With the same deck, layout and fixed step sequence,
-new checkpoints retain the float64 state without an extra projection.
+stage. With the same deck, layout and fixed step count (`steps`), checkpoints
+retain the float64 state and step times bit for bit without an extra projection.
 
 In `result.json`, `start_step` and `start_time` identify the initial state,
 and `steps` and `time` identify the final state. The `step_seconds` and
