@@ -281,7 +281,7 @@ def test_vorticity_cg_cross_metric_solution_converges_at_second_order(stretch) -
     assert min(errors[False]) > 0.25
 
 
-def test_vorticity_cg_iteration_count_with_cross_metric_term() -> None:
+def test_vorticity_jacobi_cg_converges_within_120_iterations_with_cross_metric_term() -> None:
     # On this plane Jacobi CG reaches 1e-8 in about 106 iterations without g13 and 112 with it.
     geometry = build_synthetic_stellarator_geometry(nx=10, ny=8, nz=18)
     phi = jnp.sin(2.0 * geometry.poloidal_angle - 3.0 * geometry.toroidal_angle) + 0.35 * geometry.radial
