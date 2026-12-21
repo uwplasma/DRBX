@@ -305,6 +305,7 @@ def test_fci_main_passes_production_scheme_and_metadata_to_run(
     assert metadata["geometry_manifest_sha256"] == hashlib.sha256(b"{}").hexdigest()
     assert metadata["fci_trace_substeps"] == 7
     assert metadata["metric_radial_degree"] == 17
+    assert metadata["map_interpolation"] == "bilinear"
     assert metadata["angular_owner_profile"] == "geometry-artifact"
     assert calls[0]["checkpoint_every"] == 17
     assert calls[0]["control_volume_descriptor"] is not None

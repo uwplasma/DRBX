@@ -1081,7 +1081,7 @@ def _screw_landing(x, z, sign):
     return np.cos(angle) * x - np.sin(angle) * z, np.sin(angle) * x + np.cos(angle) * z
 
 
-def _screw_case(n, map_interpolation, field=_screw_f, shard_counts=(1, 1, 1), nz=3):
+def _screw_case(n, map_interpolation, field=_screw_f, shard_counts=(1, 1, 1), nz=3, **options):
     """Slab geometry whose map channels hold the screw-pinch landing points on nz planes.
 
     Returns the host geometry, the field on the (n, n, nz) grid and the (x, z) cell centres.
@@ -1095,7 +1095,7 @@ def _screw_case(n, map_interpolation, field=_screw_f, shard_counts=(1, 1, 1), nz
     legacy = build_open_slab_geometry((n, n, nz))
     geometry = FciGeometry3D(**{f.name: getattr(legacy, f.name) for f in dataclasses.fields(legacy)})
     kwargs = {} if map_interpolation is None else {"map_interpolation": map_interpolation}
-    host = build_local_fci_geometries(geometry, shard_counts, **kwargs)
+    host = build_local_fci_geometries(geometry, shard_counts, **kwargs, **options)
     h = 2 * _LB / n
     c = -_LB + (np.arange(n) + 0.5) * h
     x, z = np.meshgrid(c, c, indexing="ij")
@@ -1184,6 +1184,8 @@ def test_map_interpolation_rejects_unknown_option_and_small_or_nonperiodic_grids
         _screw_case(6, "quintic")
     with pytest.raises(ValueError, match="cubic map_interpolation needs"):
         _screw_case(3, "cubic")
+    with pytest.raises(ValueError, match="non-periodic x"):
+        _screw_case(6, "cubic", periodic_axes=(True, True, True))
 
 
 def test_cubic_weights_overshoot_a_step_and_bilinear_weights_do_not():

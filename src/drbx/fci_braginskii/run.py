@@ -4161,6 +4161,7 @@ def run(
             "sharding_policy": "eta-only",
             "shard_counts": [int(value) for value in shard_counts],
             "halo_width": int(args.halo_width),
+            "map_interpolation": str(args.map_interpolation),
             **{key: geometry_metadata.get(key) for key in GEOMETRY_PRODUCER_METADATA_KEYS},
             "fci_trace_substeps": geometry_metadata.get("trace_substeps"),
             "parallel_operator_scheme": "fci",

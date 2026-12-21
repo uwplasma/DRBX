@@ -191,7 +191,8 @@ def build_local_fci_geometries(
       cell) and every physical-boundary endpoint keep the bilinear rows and
       the present ghost or wall treatment.
     - Cubic weights need ``nx >= 4`` (``nx >= 3`` with an axis-regular lower
-      side) and a periodic ``ny >= 4``; otherwise a ``ValueError`` is raised.
+      side), a non-periodic x and a periodic ``ny >= 4``; otherwise a
+      ``ValueError`` is raised.
     - Each target stores 16 rows per direction instead of 8.  Sources
       outside the owning shard go through the remote dependency table by
       global index, so no halo wider than the present one is needed.
@@ -232,8 +233,9 @@ def build_local_fci_geometries(
         global_shape[0] < (3 if axis_regular_axes[0] else 4)
         or global_shape[1] < 4
         or not periodic_axes[1]
+        or periodic_axes[0]
     ):
-        raise ValueError("cubic map_interpolation needs nx >= 4 (3 on an axis) and periodic ny >= 4")
+        raise ValueError("cubic map_interpolation needs nx >= 4 (3 on an axis), a non-periodic x and periodic ny >= 4")
     _assert_shape_divisible_by_shards(global_shape, shard_counts)
     owned_shape = tuple(
         int(size) // int(count) for size, count in zip(global_shape, shard_counts)
