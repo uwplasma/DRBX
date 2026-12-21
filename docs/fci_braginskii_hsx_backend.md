@@ -56,11 +56,10 @@ weights, second order (measured order 2.0 on a sheared-rotation test map).
 (measured order 4.0), one-sided when the landing point lies between the two
 outermost radial cell centres; it works with sharding. It costs about 2 times per
 application (1.7 to 2.5 measured) and stores 2 times the weight tables (16 rows
-per target and direction instead of 8, of which 4 are active by default). Weights can be negative: the minimum is
--0.064 for centred stencils and -0.32 for the one-sided ones. A step is overshot
-by up to 0.113 above and below with centred stencils and up to 0.33 next to a
-radial edge, so positivity of density or temperature is not guaranteed near steep
-gradients. The parallel derivative keeps its order-2 three-point stencil along the
+per target and direction instead of 8, of which 4 are active by default). Weights can be negative: the smallest per-axis weight is -0.064 for centred stencils
+and -0.316 for the one-sided ones. In sampled scans a step was overshot by up to 0.113
+above and below with centred stencils and by about 0.33 next to a radial edge, so
+positivity of density or temperature is not guaranteed near steep gradients. The parallel derivative keeps its order-2 three-point stencil along the
 line, so its total error is still limited by that stencil; the gain is in the
 perpendicular resolution needed.
 

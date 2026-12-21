@@ -1641,6 +1641,7 @@ def run_full_eb(
         halo_width=int(sharded_geometry.domain.layout.halo_width),
         periodic_axes=sharded_geometry.domain.periodic_axes,
         axis_regular_axes=sharded_geometry.domain.axis_regular_axes,
+        map_interpolation=sharded_geometry.map_interpolation,
     )
     host_local_geometry = assemble_single_device_local_fci_geometry(
         host_sharded_geometry

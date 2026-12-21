@@ -174,9 +174,12 @@ def build_local_fci_geometries(
     tensor-product cubic Lagrange stencil, fourth order for smooth fields,
     with these limits:
 
-    - The weights can be negative (minimum about -0.064 per axis) and a step
-      is overshot by about 0.19 above and 0.26 below, so positivity of a
-      density or temperature is not guaranteed near steep gradients.
+    - The weights can be negative.  Per axis the smallest weight is -0.064
+      for a centred stencil and -0.316 (at s = 0.45) for a one-sided one.
+      In sampled scans of a one-cell step the largest overshoot above and
+      below was 0.113 with centred stencils and about 0.33 with one-sided
+      ones, so positivity of a density or temperature is not guaranteed near
+      steep gradients.
     - The along-line derivative keeps its order-2 three-point stencil, so
       the total parallel-derivative error is still limited by it.
     - An endpoint within two cells of the lower or upper radial edge uses

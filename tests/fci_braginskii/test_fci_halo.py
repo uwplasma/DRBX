@@ -1189,8 +1189,8 @@ def test_map_interpolation_rejects_unknown_option_and_small_or_nonperiodic_grids
 def test_cubic_weights_overshoot_a_step_and_bilinear_weights_do_not():
     """Known cost of cubic weights: a one-cell step rings; bilinear stays within [0, 1].
 
-    Interior (centred) stencils overshoot by at most 0.113 on either side; the one-sided
-    stencil used within one cell of a radial edge by up to 0.33.
+    Sampled maxima: 0.113 on either side for centred stencils, about 0.33 for the one-sided
+    stencil used next to a radial edge.
     """
     found = {}
     for option in ("bilinear", "cubic"):
@@ -1335,3 +1335,58 @@ def test_cubic_weights_use_the_axis_ghost_cell_at_fourth_order():
     errors = [_near_axis_error(n, "cubic") for n in sizes]
     assert -np.polyfit(np.log(sizes), np.log(errors), 1)[0] >= 3.5
     assert errors[-1] < 0.05 * _near_axis_error(sizes[-1], "bilinear")
+
+
+def test_production_host_rebuild_keeps_map_interpolation():
+    """run.py rebuilds the geometry on the host for the sparse pairs; it must keep the deck's option."""
+    import ast
+    import inspect
+
+    from drbx.fci_braginskii import run as hsx_run
+
+    tree = ast.parse(inspect.getsource(hsx_run))
+    calls = [
+        node.value
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Assign)
+        and any(getattr(target, "id", "") in ("host_sharded_geometry", "sharded_geometry") for target in node.targets)
+        and isinstance(node.value, ast.Call)
+        and getattr(node.value.func, "id", "") == "build_local_fci_geometries"
+    ]
+    assert len(calls) == 2
+    assert all("map_interpolation" in {kw.arg for kw in call.keywords} for call in calls)
+    # evaluated on a cubic geometry, the host rebuild is cubic
+    single, _, _ = _screw_case(8, "cubic")
+    host_call = next(c for c in calls if any(kw.arg == "periodic_axes" and "sharded_geometry" in ast.unparse(kw.value) for kw in c.keywords))
+    from drbx.fci_braginskii.native.fci_sharding import build_local_fci_geometries
+
+    rebuilt = eval(
+        ast.unparse(host_call),
+        {"build_local_fci_geometries": build_local_fci_geometries, "int": int, "str": str},
+        {"global_geometry": _slab_geometry(8, 3), "sharded_geometry": single},
+    )
+    assert rebuilt.map_interpolation == "cubic"
+
+
+def _slab_geometry(n, nz):
+    import dataclasses
+
+    from drbx.fci_braginskii.geometry.fci_geometry import FciGeometry3D
+    from drbx.geometry.open_slab import build_open_slab_geometry
+
+    legacy = build_open_slab_geometry((n, n, nz))
+    return FciGeometry3D(**{f.name: getattr(legacy, f.name) for f in dataclasses.fields(legacy)})
+
+
+def test_sparse_rows_reproduce_the_matrix_free_cubic_pair():
+    """The packed rows probed from the mapped gather equal the matrix-free operator with 16 rows per target."""
+    from drbx.fci_braginskii.native.fci_support_pair import assemble_sparse_rows, sparse_rows_apply
+
+    for option in ("bilinear", "cubic"):
+        host, values, _ = _screw_case(8, option)
+        shape = values.shape
+        op = lambda q: _forward_endpoint(host, q) - q
+        rows = assemble_sparse_rows(op, shape)
+        assert rows is not None
+        x = jnp.asarray(np.random.default_rng(0).standard_normal(shape))
+        assert float(jnp.max(jnp.abs(sparse_rows_apply(*(jnp.asarray(r) for r in rows), x) - op(x)))) <= 1e-13
