@@ -177,3 +177,122 @@ def test_only_disabled_diffusion_is_null_in_json():
     assert record["bounds_n_Te_Ti"][:2] == [None, .1]
     assert np.isnan(record["bounds_n_Te_Ti"][2])
     assert record["bounds_Vi_Ve"] == [np.inf, None]
+
+
+def test_save_step_preserves_previous_checkpoint_on_write_failure(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    import jax
+    from jax.sharding import Mesh
+
+    from drbx.fci_nodal.case import _physical_run as driver
+    from drbx.fci_nodal.operators.parallel.owner_products import LocalLayout
+
+    nodes = LocalLayout(5, 6, 1, {0: np.array([0, 1, 2, 3, 4, -1], dtype=np.int32)})
+    mesh = Mesh(np.asarray(jax.devices("cpu")[:1]), ("records",))
+    resolution = SimpleNamespace(q=SimpleNamespace(nodes=nodes, mesh=mesh))
+    neutral = np.array([1., 1., 1., 0., 0., 0.])
+    first = nodes.put({0: np.full((5, 6), 2.0)}, mesh, neutral)
+    second = nodes.put({0: np.full((5, 6), 9.0)}, mesh, neutral)
+    folder = tmp_path / "history" / "step-00000007"
+    driver.save_step(folder, resolution, first, step=7, time=.25, case_id="case-a")
+
+    def fail_write(*args, **kwargs):
+        raise OSError("simulated scratch write failure")
+
+    for attr in ("_write_rows", "write_json"):
+        with monkeypatch.context() as mp:
+            mp.setattr(driver, attr, fail_write)
+            with pytest.raises(OSError, match="simulated scratch write failure"):
+                driver.save_step(folder, resolution, second, step=7, time=.5, case_id="case-a")
+        assert sorted(p.name for p in folder.parent.iterdir()) == ["step-00000007"]
+        restored, time, step = driver.load_step(folder, resolution, neutral, case_id="case-a")
+        assert (time, step) == (.25, 7)
+        np.testing.assert_array_equal(np.asarray(restored), np.asarray(first))
+
+    # A subsequent successful rewrite replaces the checkpoint cleanly with no leftover temp dirs.
+    driver.save_step(folder, resolution, second, step=7, time=.5, case_id="case-a")
+    assert sorted(p.name for p in folder.parent.iterdir()) == ["step-00000007"]
+    restored, time, step = driver.load_step(folder, resolution, neutral, case_id="case-a")
+    assert (time, step) == (.5, 7)
+    np.testing.assert_array_equal(np.asarray(restored), np.asarray(second))
+
+    # If a prior process died between folder->old and pending->folder, the next save restores old first.
+    old = folder.with_name("." + folder.name + ".old")
+    folder.rename(old)
+    with monkeypatch.context() as mp:
+        mp.setattr(driver, "_write_rows", fail_write)
+        with pytest.raises(OSError, match="simulated scratch write failure"):
+            driver.save_step(folder, resolution, first, step=7, time=.75, case_id="case-a")
+    assert sorted(p.name for p in folder.parent.iterdir()) == ["step-00000007"]
+    restored, time, step = driver.load_step(folder, resolution, neutral, case_id="case-a")
+    assert (time, step) == (.5, 7)
+    np.testing.assert_array_equal(np.asarray(restored), np.asarray(second))
+
+
+def test_load_step_enforces_case_id(tmp_path):
+    from types import SimpleNamespace
+
+    import jax
+    from jax.sharding import Mesh
+
+    from drbx.fci_nodal.case._physical_run import load_step, read_json, save_step
+    from drbx.fci_nodal.operators.parallel.owner_products import LocalLayout
+
+    nodes = LocalLayout(5, 6, 1, {0: np.array([0, 1, 2, 3, 4, -1], dtype=np.int32)})
+    mesh = Mesh(np.asarray(jax.devices("cpu")[:1]), ("records",))
+    resolution = SimpleNamespace(q=SimpleNamespace(nodes=nodes, mesh=mesh))
+    neutral = np.array([1., 1., 1., 0., 0., 0.])
+    state = nodes.put({0: np.ones((5, 6))}, mesh, neutral)
+    folder = tmp_path / "history" / "step-00000003"
+    save_step(folder, resolution, state, step=3, time=.1, case_id="case-alpha")
+    assert read_json(folder / "step.json")["case_id"] == "case-alpha"
+    restored, time, step = load_step(folder, resolution, neutral, case_id="case-alpha")
+    assert (time, step) == (.1, 3)
+    np.testing.assert_array_equal(np.asarray(restored), np.asarray(state))
+    with pytest.raises(ValueError, match="saved for case 'case-alpha', not 'case-beta'"):
+        load_step(folder, resolution, neutral, case_id="case-beta")
+
+    legacy = tmp_path / "history" / "step-00000004"
+    save_step(legacy, resolution, state, step=4, time=.2)
+    assert read_json(legacy / "step.json")["case_id"] is None
+    with pytest.raises(ValueError, match="saved for case None, not 'case-alpha'"):
+        load_step(legacy, resolution, neutral, case_id="case-alpha")
+
+
+def test_run_threads_case_id_to_save_and_load(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from drbx.fci_nodal.case import _physical_run as driver
+    from drbx.fci_nodal.drb import owner_operator
+
+    state = np.ones((1, 6))
+    resolution = SimpleNamespace(
+        plan=SimpleNamespace(wall_ops=SimpleNamespace(H=np.ones(1))),
+        node_active=np.ones(1, dtype=bool),
+    )
+    seen = {}
+
+    def fake_load(*args, **kwargs):
+        seen["load_case_id"] = kwargs.get("case_id")
+        return state, .0, 0
+
+    def fake_save(*args, **kwargs):
+        seen["save_case_id"] = kwargs.get("case_id")
+
+    monkeypatch.setattr(driver, "setup", lambda *_: (resolution, None, None, None, None, state))
+    monkeypatch.setattr(driver, "load_step", fake_load)
+    monkeypatch.setattr(driver, "save_step", fake_save)
+    monkeypatch.setattr(driver, "_write_rows", lambda *args, **kwargs: None)
+    monkeypatch.setattr(owner_operator, "owner_timestep", lambda _: ({}, .5))
+    monkeypatch.setattr(owner_operator, "owner_step", lambda rhs, u, t, h, **kw: (u, (), None))
+    physical = {
+        "steps": 1,
+        "end_time": None,
+        "wall_law": "floating_wall",
+        "background": [1.] * 3,
+        "history_every": 1,
+        "restart": tmp_path,
+    }
+    driver.run({"physical": physical}, tmp_path, {"case_id": "sha256-test-case"})
+    assert seen == {"load_case_id": "sha256-test-case", "save_case_id": "sha256-test-case"}

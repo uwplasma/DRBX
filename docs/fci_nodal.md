@@ -459,9 +459,10 @@ iterations of each polarization and Ampère solve. Runs use the local launch,
 on CPU with any owner count or on one GPU with one owner.
 
 With `history_every = k`, the run saves each owner's node ids and state, the
-time, step and wall law to `history/step-<step>/` every k steps. Each entry is
-written under a hidden name and renamed when complete. Set `restart` to
-one of these folders. The requested `steps` or `end_time` is an absolute
+time, step, wall law and case id to `history/step-<step>/` every k steps. Each
+entry is written under a hidden name and swapped into place only when complete,
+preserving any previous checkpoint if a write fails. Set `restart` to one of
+these folders; restarting from a different case id raises an error. The requested `steps` or `end_time` is an absolute
 target. A target before the checkpoint raises an error. For a time target
 the driver applies the new deck's step bound to the remaining interval
 and shortens the last step if necessary.
