@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import dataclasses
+
 import jax.numpy as jnp
 import numpy as np
 import jax
@@ -79,6 +81,113 @@ def test_conservative_fci_diffusion_annihilates_constants_and_dissipates() -> No
     assert float(jnp.max(jnp.abs(perpendicular_constant))) < 1.0e-12
     assert float(parallel_energy_rate) < 0.0
     assert float(perpendicular_energy_rate) < 0.0
+
+
+def _cross_metric_case(n: int):
+    # Oblique mode with zero total radial flux g11 u_x + g13 u_z on both walls.
+    g13 = 0.25
+    coefficients = lambda x, z: (1.0 + 0.2 * jnp.cos(z), 1.0 + 0.1 * jnp.sin(z), 1.2 + 0.1 * jnp.cos(z))  # noqa: E731
+    exact = lambda x, z: jnp.cos(jnp.pi * x) * jnp.cos(2.0 * (z - g13 * x))  # noqa: E731
+
+    def full_operator(x, z):
+        def flux(x, z):
+            jac, coef, g33 = coefficients(x, z)
+            ux, uz = jax.grad(exact, (0, 1))(x, z)
+            return jac * coef * (ux + g13 * uz), jac * coef * (g13 * ux + g33 * uz)
+
+        divergence = jax.grad(lambda a: flux(a, z)[0])(x) + jax.grad(lambda b: flux(x, b)[1])(z)
+        return divergence / coefficients(x, z)[0]
+
+    x = (jnp.arange(n) + 0.5) / n
+    z = jnp.arange(2 * n) * jnp.pi / n
+    X, Z = (value[:, None, :] for value in jnp.meshgrid(x, z, indexing="ij"))
+    jac, coef, g33 = coefficients(X, Z)
+    ones, zeros = jnp.ones_like(X), jnp.zeros_like(X)
+    metric = MetricTensor3D(
+        ones / n, ones, ones * jnp.pi / n, jac, ones, ones, ones, g33, zeros, g13 * ones, zeros,
+        ones, ones, ones, zeros, zeros, zeros,
+    )
+    source = jax.vmap(jax.vmap(jax.vmap(full_operator)))(X, Z)
+    return exact(X, Z), coef, metric, source
+
+
+def test_perp_diffusion_cross_metric_term_converges_at_second_order() -> None:
+    solution_errors = {False: [], True: []}
+    for n in (8, 16):
+        field, coef, metric, source = _cross_metric_case(n)
+        shape = field.shape
+        for cross in (False, True):
+            matrix = np.asarray(
+                jax.jacfwd(lambda v: conservative_perp_diffusion_xz(v.reshape(shape), coef, metric, cross_term=cross).ravel())(
+                    jnp.zeros(field.size)
+                )
+            )
+            weights = np.asarray(metric.J * metric.dx * metric.dz).ravel()
+            weighted = weights[:, None] * matrix
+            assert np.max(np.abs(weighted - weighted.T)) < 1.0e-12 * np.max(np.abs(weighted))
+            assert np.linalg.eigvalsh(-weighted)[1] > 0.0
+            bordered = np.block([[matrix, weights[:, None] / weights.sum()], [weights[None, :], np.zeros((1, 1))]])
+            solution = np.linalg.solve(bordered, np.append(np.asarray(source).ravel(), 0.0))[:-1]
+            reference = np.asarray(field).ravel()
+            reference = reference - np.sum(weights * reference) / weights.sum()
+            solution_errors[cross].append(
+                np.sqrt(np.sum(weights * (solution - reference) ** 2) / np.sum(weights * reference**2))
+            )
+
+    assert np.log2(solution_errors[True][0] / solution_errors[True][1]) > 1.9
+    assert solution_errors[True][1] < 0.02
+    assert min(solution_errors[False]) > 0.25
+
+    interior_errors = []
+    for n in (16, 32):
+        field, coef, metric, source = _cross_metric_case(n)
+        error = conservative_perp_diffusion_xz(field, coef, metric, cross_term=True) - source
+        interior_errors.append(float(jnp.sqrt(jnp.sum((metric.J * error**2)[1:-1]) / jnp.sum((metric.J * source**2)[1:-1]))))
+        unchanged = conservative_perp_diffusion_xz(field, coef, metric)
+        no_cross = dataclasses.replace(metric, g13=jnp.zeros_like(metric.g13))
+        assert bool(jnp.all(unchanged == conservative_perp_diffusion_xz(field, coef, no_cross)))
+        assert bool(jnp.all(unchanged == conservative_perp_diffusion_xz(field, coef, no_cross, cross_term=True)))
+    assert np.log2(interior_errors[0] / interior_errors[1]) > 1.9
+
+
+def _jump_metric(jac, g11, g33, g13):
+    ones, zeros = jnp.ones_like(jac), jnp.zeros_like(jac)
+    return MetricTensor3D(ones, ones, ones, jac, g11, ones, ones, g33, zeros, g13, zeros, ones, ones, ones, zeros, zeros, zeros)
+
+
+def test_perp_diffusion_cross_metric_term_dissipates_with_jumps_in_k() -> None:
+    def weighted_matrix(coef, metric):
+        shape = coef.shape
+        matrix = jax.jacfwd(lambda v: conservative_perp_diffusion_xz(v.reshape(shape), coef, metric, cross_term=True).ravel())(
+            jnp.zeros(coef.size)
+        )
+        return np.asarray(metric.J).ravel()[:, None] * np.asarray(matrix)
+
+    ones = jnp.ones((5, 1, 5))
+    coef = ones.at[1, 0, 1].set(100.0)
+    field = np.zeros(25)
+    field[12] = 1.0
+    weighted = weighted_matrix(coef, _jump_metric(ones, ones, ones, -0.5 * ones))
+    assert field @ weighted @ field < 0.0
+    assert np.linalg.eigvalsh(weighted)[-1] < 1.0e-12
+
+    rng = np.random.default_rng(13)
+    for _ in range(6):
+        jac, g11, g33 = (jnp.asarray(rng.uniform(0.5, 2.0, (6, 1, 7))) for _ in range(3))
+        coef = jnp.asarray(10.0 ** rng.uniform(-3.0, 3.0, (6, 1, 7)))
+        nu = jnp.asarray(rng.uniform(-0.95, 0.95, (6, 1, 7)))
+        weighted = weighted_matrix(coef, _jump_metric(jac, g11, g33, nu * jnp.sqrt(g11 * g33)))
+        assert np.max(np.abs(weighted - weighted.T)) < 1.0e-12 * np.max(np.abs(weighted))
+        assert np.linalg.eigvalsh(-weighted)[0] > -1.0e-10 * np.max(np.abs(weighted))
+
+
+def test_perp_diffusion_cross_metric_term_gradient_is_finite_at_zero_k() -> None:
+    ones = jnp.ones((4, 1, 5))
+    coef = ones.at[1:3, :, 2:4].set(0.0)
+    field = jnp.asarray(np.random.default_rng(3).normal(size=coef.shape))
+    metric = _jump_metric(ones, ones, ones, 0.5 * ones)
+    grad = jax.grad(lambda k: jnp.sum(field * conservative_perp_diffusion_xz(field, k, metric, cross_term=True)))(coef)
+    assert bool(jnp.all(jnp.isfinite(grad)))
 
 
 def test_metric_weighted_scalar_laplacian_3d_matches_cartesian_mms() -> None:
