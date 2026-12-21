@@ -270,15 +270,16 @@ def test_geometry_only_lowers_the_artifact_and_stops(monkeypatch, fake_geometry_
     monkeypatch.setattr(
         hsx,
         "build_local_fci_geometries",
-        lambda *args, **kwargs: lowering_calls.append(args) or _sharded_geometry(),
+        lambda *args, **kwargs: lowering_calls.append((args, kwargs)) or _sharded_geometry(),
     )
     monkeypatch.setattr(
         hsx, "run_full_eb", lambda *_a, **_k: pytest.fail("--geometry-only must not run")
     )
 
-    hsx.run(hsx.HsxBlobConfig(geometry=path, geometry_only=True))
+    hsx.run(hsx.HsxBlobConfig(geometry=path, geometry_only=True, map_interpolation="cubic"))
 
-    assert [call[0] for call in lowering_calls] == [artifact.geometry]
+    assert [args[0] for args, _ in lowering_calls] == [artifact.geometry]
+    assert lowering_calls[0][1]["map_interpolation"] == "cubic"
 
 
 def test_fci_main_passes_production_scheme_and_metadata_to_run(
