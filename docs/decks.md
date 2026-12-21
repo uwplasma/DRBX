@@ -395,7 +395,7 @@ Seven-field Boussinesq model (electrostatic; `[physics] electromagnetic = true` 
 | `fci_braginskii.geometry` | `Path | None` | `None` | Directory of a prebuilt geometry artifact. Omit it and give a `[geometry]` table to build one from the shipped coils. |
 | `fci_braginskii.shard_counts` | `tuple[int, int, int]` | `[1, 1, 1]` | JAX decomposition `[su, sv, seta]`; only eta decomposition is supported, so the first two are 1. |
 | `fci_braginskii.halo_width` | `int` | `2` | Halo width exchanged between shards. (cells) |
-| `fci_braginskii.map_interpolation` | `str` | `'bilinear'` | Perpendicular interpolation of field-line endpoints: `bilinear` (default, 2x2, second order) or `cubic` (4x4 Lagrange, fourth order, can overshoot a step). |
+| `fci_braginskii.map_interpolation` | `str` | `'bilinear'` | Perpendicular interpolation of field-line endpoints: `bilinear` (default, 2x2, second order) or `cubic` (4x4 Lagrange, fourth order; its negative weights overshoot a step (sampled 0.11 centred, 0.33 one-sided), so density and temperature can go negative near steep gradients). |
 | `fci_braginskii.filament_cache_dir` | `Path` | `<repo>/.hsx_filament_cache` | Directory of reusable initial-filament field-line label caches. |
 | `fci_braginskii.no_filament_cache` | `bool` | `False` | Disable loading and writing filament caches. |
 | `fci_braginskii.rebuild_filament_cache` | `bool` | `False` | Ignore a matching cache and replace it after tracing. |

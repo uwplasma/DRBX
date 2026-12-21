@@ -322,6 +322,18 @@ def _assert_owner_sparse(state: FciDrbEBState, host_geometry) -> None:
         )
 
 
+def _one_device_geometry(global_geometry, sharded_geometry) -> ShardedFciGeometry3D:
+    """Rebuild the sharded geometry on one device, with the same map options."""
+    return build_local_fci_geometries(
+        global_geometry,
+        (1, 1, 1),
+        halo_width=int(sharded_geometry.domain.layout.halo_width),
+        periodic_axes=sharded_geometry.domain.periodic_axes,
+        axis_regular_axes=sharded_geometry.domain.axis_regular_axes,
+        map_interpolation=sharded_geometry.map_interpolation,
+    )
+
+
 def build_face_bc_bundle(
     state: FciDrbEBState,
     geometry: LocalFciGeometry3D,
@@ -1635,14 +1647,7 @@ def run_full_eb(
         "coefficients",
     )
     curvature_precompute_start = time.perf_counter()
-    host_sharded_geometry = build_local_fci_geometries(
-        global_geometry,
-        (1, 1, 1),
-        halo_width=int(sharded_geometry.domain.layout.halo_width),
-        periodic_axes=sharded_geometry.domain.periodic_axes,
-        axis_regular_axes=sharded_geometry.domain.axis_regular_axes,
-        map_interpolation=sharded_geometry.map_interpolation,
-    )
+    host_sharded_geometry = _one_device_geometry(global_geometry, sharded_geometry)
     host_local_geometry = assemble_single_device_local_fci_geometry(
         host_sharded_geometry
     )

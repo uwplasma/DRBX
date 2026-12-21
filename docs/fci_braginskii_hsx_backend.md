@@ -60,8 +60,8 @@ per target and direction instead of 8, of which 4 are active by default). Weight
 and -0.316 for the one-sided ones. In sampled scans a step was overshot by up to 0.113
 above and below with centred stencils and by about 0.33 next to a radial edge, so
 positivity of density or temperature is not guaranteed near steep gradients. The parallel derivative keeps its order-2 three-point stencil along the
-line, so its total error is still limited by that stencil; the gain is in the
-perpendicular resolution needed.
+line, so its total error is still limited by that stencil; the measured gain is
+in the interpolated endpoint value only.
 
 The wall closure is a Bohm sheath entrance (see Wall closure below). An
 optional fluid neutral model (off by default) is described under Neutrals

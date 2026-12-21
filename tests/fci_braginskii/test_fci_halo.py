@@ -1339,43 +1339,16 @@ def test_cubic_weights_use_the_axis_ghost_cell_at_fourth_order():
 
 def test_production_host_rebuild_keeps_map_interpolation():
     """run.py rebuilds the geometry on the host for the sparse pairs; it must keep the deck's option."""
-    import ast
-    import inspect
-
-    from drbx.fci_braginskii import run as hsx_run
-
-    tree = ast.parse(inspect.getsource(hsx_run))
-    calls = [
-        node.value
-        for node in ast.walk(tree)
-        if isinstance(node, ast.Assign)
-        and any(getattr(target, "id", "") in ("host_sharded_geometry", "sharded_geometry") for target in node.targets)
-        and isinstance(node.value, ast.Call)
-        and getattr(node.value.func, "id", "") == "build_local_fci_geometries"
-    ]
-    assert len(calls) == 2
-    assert all("map_interpolation" in {kw.arg for kw in call.keywords} for call in calls)
-    # evaluated on a cubic geometry, the host rebuild is cubic
-    single, _, _ = _screw_case(8, "cubic")
-    host_call = next(c for c in calls if any(kw.arg == "periodic_axes" and "sharded_geometry" in ast.unparse(kw.value) for kw in c.keywords))
-    from drbx.fci_braginskii.native.fci_sharding import build_local_fci_geometries
-
-    rebuilt = eval(
-        ast.unparse(host_call),
-        {"build_local_fci_geometries": build_local_fci_geometries, "int": int, "str": str},
-        {"global_geometry": _slab_geometry(8, 3), "sharded_geometry": single},
-    )
-    assert rebuilt.map_interpolation == "cubic"
-
-
-def _slab_geometry(n, nz):
     import dataclasses
 
     from drbx.fci_braginskii.geometry.fci_geometry import FciGeometry3D
+    from drbx.fci_braginskii.run import _one_device_geometry
     from drbx.geometry.open_slab import build_open_slab_geometry
 
-    legacy = build_open_slab_geometry((n, n, nz))
-    return FciGeometry3D(**{f.name: getattr(legacy, f.name) for f in dataclasses.fields(legacy)})
+    legacy = build_open_slab_geometry((8, 8, 3))
+    geometry = FciGeometry3D(**{f.name: getattr(legacy, f.name) for f in dataclasses.fields(legacy)})
+    single, _, _ = _screw_case(8, "cubic")
+    assert _one_device_geometry(geometry, single).map_interpolation == "cubic"
 
 
 def test_sparse_rows_reproduce_the_matrix_free_cubic_pair():

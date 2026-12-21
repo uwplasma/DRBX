@@ -182,8 +182,8 @@ def build_local_fci_geometries(
       steep gradients.
     - The along-line derivative keeps its order-2 three-point stencil, so
       the total parallel-derivative error is still limited by it.
-    - An endpoint within two cells of the lower or upper radial edge uses
-      the one-sided 4-point stencil that stays on valid cells (radial
+    - An endpoint between the two outermost cell centres at either radial
+      side uses the one-sided 4-point stencil that stays on valid cells (radial
       indices from -1 on an axis-regular lower side, otherwise from 0, up
       to the last owned cell).  The poloidal axis is periodic and needs no
       shift.  An endpoint whose position lies outside that radial range
@@ -379,12 +379,13 @@ def _lower_local_fci_maps(
     axis_meta: tuple[_UniformAxisMeta, _UniformAxisMeta, _UniformAxisMeta],
     map_interpolation: str = "bilinear",
 ) -> LocalFciMaps3D:
-    """Lower global-map channels owned by one shard into bilinear rows.
+    """Lower global-map channels owned by one shard into interpolation rows.
 
     The map tracer stores fractional cell indices for ordinary endpoints and
     logical endpoint coordinates for boundary endpoints.  Ordinary endpoints
-    use four second-order bilinear rows.  A physical endpoint uses the same
-    row width, but duplicates the radial source index and marks all four rows
+    use four second-order bilinear rows, or 16 with ``cubic`` (see
+    :func:`build_local_fci_geometries`).  A physical endpoint stays bilinear,
+    duplicates the radial source index and marks all its rows
     with a target-specific ``FCI_DEP_PHYSICAL_BOUNDARY`` slot.  This preserves
     the endpoint interpolation geometry without choosing a wall value here.
 
@@ -423,9 +424,9 @@ def _lower_local_fci_maps(
         indexing="ij",
     )
     target = jnp.arange(math.prod(owned_shape), dtype=jnp.int32).reshape(owned_shape)
-    # Eight rows are reserved per target.  The first four are the ordinary
-    # x/y bilinear endpoint; the upper-z four are inactive except for a
-    # physical endpoint, where eta is also interpolated.
+    # Bilinear reserves eight rows per target: the x/y endpoint, then four
+    # upper-z rows active only for a physical endpoint (eta interpolated too).
+    # Cubic reserves 16: the tensor-product stencil, or those eight padded.
     cubic = map_interpolation == "cubic"
     n_rows = 16 if cubic else 8
     target_flat = jnp.repeat(target.reshape(-1), n_rows)
