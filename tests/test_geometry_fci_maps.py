@@ -588,3 +588,31 @@ def _identity_metric_3d(*, nx: int, ny: int, nz: int) -> MetricTensor3D:
         g_13=zeros,
         g_23=zeros,
     )
+
+
+def test_fixed_face_spacings_are_shared_and_dynamic_spacings_differentiate():
+    from dataclasses import replace
+
+    from drbx.geometry import build_conservative_stencil_from_field, build_rotating_ellipse_geometry
+
+    g = build_rotating_ellipse_geometry((6, 8, 4), limiter_radius=0.6)
+    x = jnp.asarray(np.random.default_rng(52).normal(size=g.shape))
+
+    def loss(x, geometry=g):
+        grad = build_conservative_stencil_from_field(x, geometry).face_grad
+        return sum(jnp.mean(a**2) for a in (grad.x, grad.y, grad.z))
+
+    one = jax.make_jaxpr(loss)(x)
+    two = jax.make_jaxpr(lambda a: loss(a) + loss(2 * a))(x)
+    # Ignore unrelated constants captured by the derivative operators.
+    for shape in ((7, 8, 4), (6, 9, 4), (6, 8, 5)):
+        assert sum(a.shape == shape for a in one.consts) == 3
+        assert sum(a.shape == shape for a in two.consts) == 3
+
+    def scaled(t):
+        return loss(x, replace(g, spacing=replace(g.spacing, dz=t * g.spacing.dz)))
+
+    h = 1e-3
+    fd = (8 * (scaled(1 + h) - scaled(1 - h)) - (scaled(1 + 2 * h) - scaled(1 - 2 * h))) / (12 * h)
+    assert abs(float(fd)) > 1e-6
+    np.testing.assert_allclose(jax.jit(jax.grad(scaled))(1.0), fd, rtol=1e-8)
