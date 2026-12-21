@@ -1054,3 +1054,284 @@ def test_two_shard_compact_face_contribution_is_unique_and_conservative() -> Non
     # exactly conservative, with no second evaluator contribution.
     face_only_sum = jnp.sum(owners) - owners[0, 2, 1, 1]
     assert face_only_sum == 0.0
+
+
+# --- map_interpolation: bilinear (default) or cubic perpendicular endpoint weights ------------
+
+_LB, _Y0, _DY = 1.2, 0.3, 0.3
+_MAP_CHANNELS = (
+    "forward_x", "forward_y", "backward_x", "backward_y",
+    "forward_endpoint_x", "forward_endpoint_y", "forward_endpoint_z",
+    "backward_endpoint_x", "backward_endpoint_y", "backward_endpoint_z",
+    "forward_length", "backward_length", "forward_boundary", "backward_boundary",
+)
+
+
+def _screw_f(x, z, y):
+    return (
+        jnp.sin(3.0 * x + 0.4) * jnp.cos(2.0 * z - 0.3)
+        + 0.5 * jnp.cos(2.5 * (x + z) + 0.6 * y)
+        + 0.3 * jnp.sin(2.0 * y + 1.3 * x * z)
+    )
+
+
+def _screw_landing(x, z, sign):
+    """Exact map of a sheared rotation: a line turns by iota(r) * dy about the origin."""
+    angle = sign * (0.5 + 0.8 * (x * x + z * z)) * _DY
+    return np.cos(angle) * x - np.sin(angle) * z, np.sin(angle) * x + np.cos(angle) * z
+
+
+def _screw_case(n, map_interpolation, field=_screw_f, shard_counts=(1, 1, 1), nz=3):
+    """Slab geometry whose map channels hold the screw-pinch landing points on nz planes.
+
+    Returns the host geometry, the field on the (n, n, nz) grid and the (x, z) cell centres.
+    """
+    import dataclasses
+
+    from drbx.fci_braginskii.geometry.fci_geometry import FciGeometry3D
+    from drbx.fci_braginskii.native.fci_sharding import build_local_fci_geometries
+    from drbx.geometry.open_slab import build_open_slab_geometry
+
+    legacy = build_open_slab_geometry((n, n, nz))
+    geometry = FciGeometry3D(**{f.name: getattr(legacy, f.name) for f in dataclasses.fields(legacy)})
+    kwargs = {} if map_interpolation is None else {"map_interpolation": map_interpolation}
+    host = build_local_fci_geometries(geometry, shard_counts, **kwargs)
+    h = 2 * _LB / n
+    c = -_LB + (np.arange(n) + 0.5) * h
+    x, z = np.meshgrid(c, c, indexing="ij")
+    z_meta = host.axis_meta[2]
+    channels = {}
+    for prefix, sign in (("forward", 1), ("backward", -1)):
+        xl, zl = _screw_landing(x, z, sign)
+        for name, value in (
+            ("x", (xl + _LB) / h - 0.5),
+            ("y", (zl + _LB) / h - 0.5),
+            ("endpoint_x", xl),
+            ("endpoint_y", zl),
+        ):
+            channels[f"{prefix}_{name}"] = np.repeat(value[..., None], nz, axis=2)
+        channels[f"{prefix}_endpoint_z"] = np.broadcast_to(
+            z_meta.center0 + (np.arange(nz) + sign) * z_meta.spacing, (n, n, nz)
+        )
+        channels[f"{prefix}_length"] = np.ones((n, n, nz))
+        channels[f"{prefix}_boundary"] = np.zeros((n, n, nz))
+    host = replace(
+        host,
+        map_fields=jnp.asarray(np.stack([channels[name] for name in _MAP_CHANNELS], axis=-1)),
+        maps_valid=True,
+    )
+    planes = _Y0 + (np.arange(nz) - 1) * _DY
+    return host, jnp.asarray(field(x[..., None], z[..., None], planes)), (x, z)
+
+
+def _forward_endpoint(host, values, map_fields=None):
+    """Forward endpoint values of ``values`` on one device, shape (n, n, nz)."""
+    from drbx.fci_braginskii.geometry.fci_geometry import _evaluate_local_fci_direction_endpoint
+    from drbx.fci_braginskii.native.fci_sharding import assemble_single_device_local_fci_geometry
+
+    if map_fields is not None:
+        host = replace(host, map_fields=map_fields)
+    geometry = assemble_single_device_local_fci_geometry(host)
+    return _evaluate_local_fci_direction_endpoint(
+        field_halo=jnp.pad(values, geometry.layout.halo_width, mode="edge"),
+        direction=geometry.maps.forward,
+        remote_values=None,
+        cut_wall_values=jnp.zeros((0,)),
+        n_owned=values.size,
+    )
+
+
+def _screw_rms_error(n, map_interpolation):
+    """RMS error of the forward endpoint value on plane 1 inside radius 0.85."""
+    host, values, (x, z) = _screw_case(n, map_interpolation)
+    out = _forward_endpoint(host, values)[:, :, 1]
+    exact = _screw_f(*_screw_landing(x, z, 1), _Y0 + _DY)
+    inside = x * x + z * z <= 0.85**2
+    return float(np.sqrt(np.mean(np.asarray(out - exact)[inside] ** 2)))
+
+
+def _fitted_order(map_interpolation, sizes=(16, 24, 32, 48)):
+    errors = [_screw_rms_error(n, map_interpolation) for n in sizes]
+    return np.polyfit(np.log(2 * _LB / np.asarray(sizes)), np.log(errors), 1)[0]
+
+
+def test_map_interpolation_orders_on_screw_pinch_map():
+    assert _fitted_order("cubic") >= 3.5
+    assert 1.7 <= _fitted_order("bilinear") <= 2.3
+
+
+def test_map_interpolation_default_rows_are_the_bilinear_rows():
+    from drbx.fci_braginskii.native.fci_sharding import assemble_single_device_local_fci_geometry
+
+    n = 8
+    default, _, (x, z) = _screw_case(n, None)
+    explicit, _, _ = _screw_case(n, "bilinear")
+    assert default.map_interpolation == "bilinear"
+    rows = [assemble_single_device_local_fci_geometry(g).maps.forward.local for g in (default, explicit)]
+    assert rows[0].weight.shape == (8 * n * n * 3,)
+    for name in ("target_flat", "source_i", "source_j", "source_k", "weight", "active"):
+        assert np.array_equal(getattr(rows[0], name), getattr(rows[1], name))
+    h = 2 * _LB / n
+    ux, uy = ((c + _LB) / h - 0.5 for c in _screw_landing(x, z, 1))
+    wx, wy = ux - np.floor(ux), uy - np.floor(uy)
+    weight = np.asarray(rows[0].weight).reshape(n, n, 3, 8)[:, :, 1, :4]
+    expected = np.stack(((1 - wx) * (1 - wy), wx * (1 - wy), (1 - wx) * wy, wx * wy), axis=-1)
+    assert np.array_equal(weight, expected)
+
+
+def test_map_interpolation_rejects_unknown_option_and_small_or_nonperiodic_grids():
+    with pytest.raises(ValueError, match="map_interpolation must be one of"):
+        _screw_case(6, "quintic")
+    with pytest.raises(ValueError, match="cubic map_interpolation needs"):
+        _screw_case(3, "cubic")
+
+
+def test_cubic_weights_overshoot_a_step_and_bilinear_weights_do_not():
+    """Known cost of cubic weights: a one-cell step rings; bilinear stays within [0, 1].
+
+    Interior (centred) stencils overshoot by at most 0.113 on either side; the one-sided
+    stencil used within one cell of a radial edge by up to 0.33.
+    """
+    found = {}
+    for option in ("bilinear", "cubic"):
+        host, _, (x, z) = _screw_case(48, option)
+        endpoint = jax.jit(lambda v: _forward_endpoint(host, v)[:, :, 1])
+        interior = x * x + z * z <= 0.85**2
+        lows, highs = [[], []], [[], []]
+        for angle in np.linspace(0.0, np.pi / 2, 13):
+            for offset in np.linspace(-0.6, 0.6, 9):
+                step = (np.cos(angle) * x + np.sin(angle) * z > offset).astype(float)
+                out = np.asarray(endpoint(jnp.asarray(np.repeat(step[..., None], 3, axis=2))))
+                for k, mask in enumerate((interior, np.ones_like(interior))):
+                    lows[k].append(out[mask].min())
+                    highs[k].append(out[mask].max())
+        found[option] = (min(lows[0]), max(highs[0]) - 1.0, min(lows[1]), max(highs[1]) - 1.0)
+    assert found["bilinear"] == (0.0, 0.0, 0.0, 0.0)
+    under_in, over_in, under_all, over_all = found["cubic"]
+    assert 0.08 <= -under_in <= 0.12 and 0.08 <= over_in <= 0.12
+    assert 0.2 <= -under_all <= 0.35 and 0.2 <= over_all <= 0.35
+
+
+@pytest.mark.parametrize("option", ["bilinear", "cubic"])
+def test_map_interpolation_endpoint_gradient_matches_finite_differences(option):
+    host, values, _ = _screw_case(12, option)
+    weights = jnp.asarray(np.random.default_rng(0).standard_normal(values.shape))
+    shift = np.zeros(host.map_fields.shape)
+    shift[..., 0], shift[..., 1] = 0.7, -0.4  # forward x and y fractional indices
+
+    def objective(s):
+        return jnp.sum(weights * _forward_endpoint(host, values, host.map_fields + s * shift))
+
+    value, grad = jax.value_and_grad(objective)(0.05)
+    eps = 1e-6
+    fd = (objective(0.05 + eps) - objective(0.05 - eps)) / (2 * eps)
+    assert np.isfinite(float(grad))
+    assert abs(float(grad) - float(fd)) <= 1e-6 * max(1.0, abs(float(fd)))
+
+
+@pytest.mark.skipif(
+    len(jax.local_devices()) < 4,
+    reason="requires four local devices (XLA_FLAGS=--xla_force_host_platform_device_count=4)",
+)
+@pytest.mark.parametrize("option", ["bilinear", "cubic"])
+def test_map_interpolation_sharded_endpoints_match_single_device(option):
+    """Radial and field-line shards: cubic rows that leave a shard use the remote table."""
+    from drbx.fci_braginskii.geometry.fci_geometry import (
+        StencilBuilderContext,
+        _evaluate_local_fci_direction_endpoint,
+    )
+    from drbx.fci_braginskii.native.fci_sharding import assemble_local_fci_geometry, make_shard_mesh
+
+    n, nz = 16, 4
+    single, values, (x, z) = _screw_case(n, option, nz=nz)
+    reference = _forward_endpoint(single, values)
+    sharded, _, _ = _screw_case(n, option, nz=nz, shard_counts=(2, 1, 2))
+    domain, layout = sharded.domain, sharded.domain.layout
+    spec = P("x", "y", "z")
+
+    def kernel(cell_fields, map_fields, owned):
+        geometry = assemble_local_fci_geometry(sharded, cell_fields, map_fields)
+        halo = jnp.zeros(layout.cell_halo_shape).at[layout.owned_slices_cell].set(owned)
+        halo = fci_halo.HaloExchange3D()(halo, domain)
+        halo = fci_halo.TopologyHaloFiller3D(rules=(fci_halo.LocalPeriodicTopologyRule3D(),))(halo, domain)
+        direction = geometry.maps.forward
+        remote = fci_halo.RemoteFciDependencyExchange()(
+            field_halo=halo,
+            direction=direction,
+            context=StencilBuilderContext(layout=layout, domain=domain),
+            cut_wall_bc=None,
+        )
+        return _evaluate_local_fci_direction_endpoint(
+            field_halo=halo,
+            direction=direction,
+            remote_values=remote,
+            cut_wall_values=jnp.zeros((0,)),
+            n_owned=int(np.prod(layout.owned_shape)),
+        )
+
+    mapped = jax.jit(
+        jax.shard_map(kernel, mesh=make_shard_mesh((2, 1, 2)), in_specs=(spec,) * 3, out_specs=spec, check_vma=False)
+    )
+    out = np.asarray(mapped(sharded.cell_fields, sharded.map_fields, values))
+    inside = (x * x + z * z <= 0.85**2)[..., None]
+    assert np.max(np.abs(out - np.asarray(reference)) * inside) <= 1e-14
+
+
+def _near_axis_error(nx, option, shift=(0.11, 0.07)):
+    """Max error within 3 cells of an axis-regular lower radial side (ghost cell -1 in use)."""
+    import dataclasses
+
+    from drbx.fci_braginskii.geometry.fci_geometry import FciGeometry3D
+    from drbx.fci_braginskii.native.fci_sharding import (
+        assemble_single_device_local_fci_geometry,
+        build_local_fci_geometries,
+    )
+    from drbx.geometry.open_slab import build_open_slab_geometry
+
+    ny, nz = 2 * nx, 3
+    legacy = build_open_slab_geometry((nx, ny, nz), binormal_extent=2 * np.pi)
+    geometry = FciGeometry3D(**{f.name: getattr(legacy, f.name) for f in dataclasses.fields(legacy)})
+    host = build_local_fci_geometries(
+        geometry, (1, 1, 1), axis_regular_axes=(True, False, False), map_interpolation=option
+    )
+    dr, dth = 1.0 / nx, 2 * np.pi / ny
+    r, th = np.meshgrid((np.arange(nx) + 0.5) * dr, (np.arange(ny) + 0.5) * dth, indexing="ij")
+    x, y = r * np.cos(th), r * np.sin(th)
+    field = lambda a, b: np.sin(3 * a + 0.4) * np.cos(2 * b - 0.3) + 0.5 * np.cos(2.5 * (a + b))
+    z_meta, channels = host.axis_meta[2], {}
+    for prefix, sign in (("forward", 1), ("backward", -1)):
+        xl, yl = x + sign * shift[0], y + sign * shift[1]
+        rl, tl = np.hypot(xl, yl), np.mod(np.arctan2(yl, xl), 2 * np.pi)
+        for name, value in (("x", rl / dr - 0.5), ("y", tl / dth - 0.5), ("endpoint_x", rl), ("endpoint_y", tl)):
+            channels[f"{prefix}_{name}"] = np.repeat(value[..., None], nz, axis=2)
+        channels[f"{prefix}_endpoint_z"] = np.broadcast_to(
+            z_meta.center0 + (np.arange(nz) + sign) * z_meta.spacing, (nx, ny, nz)
+        )
+        channels[f"{prefix}_length"] = np.ones((nx, ny, nz))
+        channels[f"{prefix}_boundary"] = np.zeros((nx, ny, nz))
+    host = replace(
+        host, map_fields=jnp.asarray(np.stack([channels[k] for k in _MAP_CHANNELS], axis=-1)), maps_valid=True
+    )
+    values = jnp.asarray(np.repeat(field(x, y)[..., None], nz, axis=2))
+    h = host.domain.layout.halo_width
+    halo = jnp.pad(values, h, mode="edge")
+    # signed-radius extension: q(-u, theta) = q(u, theta + pi)
+    halo = halo.at[h - 1, h : h + ny, h : h + nz].set(jnp.roll(values[0], ny // 2, axis=0))
+    from drbx.fci_braginskii.geometry.fci_geometry import _evaluate_local_fci_direction_endpoint
+
+    geometry_local = assemble_single_device_local_fci_geometry(host)
+    out = _evaluate_local_fci_direction_endpoint(
+        field_halo=halo,
+        direction=geometry_local.maps.forward,
+        remote_values=None,
+        cut_wall_values=jnp.zeros((0,)),
+        n_owned=values.size,
+    )
+    return float(np.max(np.abs(np.asarray(out)[:, :, 1] - field(x + shift[0], y + shift[1]))[r < 3 * dr]))
+
+
+def test_cubic_weights_use_the_axis_ghost_cell_at_fourth_order():
+    sizes = (8, 12, 16)
+    errors = [_near_axis_error(n, "cubic") for n in sizes]
+    assert -np.polyfit(np.log(sizes), np.log(errors), 1)[0] >= 3.5
+    assert errors[-1] < 0.05 * _near_axis_error(sizes[-1], "bilinear")

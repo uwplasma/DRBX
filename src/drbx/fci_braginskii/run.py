@@ -67,6 +67,7 @@ from drbx.fci_braginskii.native.fci_halo import (  # noqa: E402
     make_default_topology_halo_filler_3d,
 )
 from drbx.fci_braginskii.native.fci_sharding import (  # noqa: E402
+    MAP_INTERPOLATIONS,
     ShardedFciGeometry3D,
     assemble_local_fci_geometry,
     assemble_single_device_local_fci_geometry,
@@ -3603,6 +3604,7 @@ class HsxBlobConfig:
     geometry: Path | None = None
     shard_counts: tuple[int, int, int] = (1, 1, 1)
     halo_width: int = 2
+    map_interpolation: str = "bilinear"
     filament_cache_dir: Path = DEFAULT_FILAMENT_CACHE_DIR
     no_filament_cache: bool = False
     rebuild_filament_cache: bool = False
@@ -3672,6 +3674,7 @@ class HsxBlobConfig:
             ("advance_execution", ("compiled", "staged-compiled", "eager")),
             ("parallel_conduction", ("auto", "spitzer", "off")),
             ("gmres_preconditioner", GMRES_PRECONDITIONERS),
+            ("map_interpolation", MAP_INTERPOLATIONS),
         ):
             if getattr(self, name) not in allowed:
                 raise ValueError(f"[fci_braginskii] {name} must be one of {allowed}")
@@ -3845,6 +3848,7 @@ def run(
         halo_width=int(args.halo_width),
         periodic_axes=descriptor.periodic_axes,
         axis_regular_axes=descriptor.axis_regular_axes,
+        map_interpolation=str(args.map_interpolation),
     )
     control_volume_field_count = RLP_PACKED_FIELD_COUNT
     owner_host_geometry = simulation_geometry.polar_angular_geometry

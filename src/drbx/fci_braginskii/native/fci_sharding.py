@@ -90,6 +90,8 @@ _FACE_PACKED_FIELD_NAMES = tuple(
     for field_name in _FACE_FIELD_NAMES
 )
 _SHARDED_FIELD_NAMES = _CELL_FIELD_NAMES + _FACE_PACKED_FIELD_NAMES
+MAP_INTERPOLATIONS = ("bilinear", "cubic")
+
 _MAP_FIELD_NAMES = (
     "forward_x",
     "forward_y",
@@ -140,6 +142,7 @@ class ShardedFciGeometry3D:
     axis_meta: tuple[_UniformAxisMeta, _UniformAxisMeta, _UniformAxisMeta]
     map_fields: jnp.ndarray | None = None
     maps_valid: bool = False
+    map_interpolation: str = "bilinear"
 
     @property
     def global_shape(self) -> tuple[int, int, int]:
@@ -161,8 +164,35 @@ def build_local_fci_geometries(
     halo_width: int = 1,
     periodic_axes: tuple[bool, bool, bool] = (False, True, True),
     axis_regular_axes: tuple[bool, bool, bool] = (False, False, False),
+    map_interpolation: str = "bilinear",
 ) -> ShardedFciGeometry3D:
-    """Convert a global FCI geometry into the shard-local kernel inputs."""
+    """Convert a global FCI geometry into the shard-local kernel inputs.
+
+    ``map_interpolation`` selects how a field-line endpoint is interpolated
+    from the perpendicular (x, y) grid of its target plane.  ``"bilinear"``
+    (default) is the 2x2 stencil, second order.  ``"cubic"`` is the 4x4
+    tensor-product cubic Lagrange stencil, fourth order for smooth fields,
+    with these limits:
+
+    - The weights can be negative (minimum about -0.064 per axis) and a step
+      is overshot by about 0.19 above and 0.26 below, so positivity of a
+      density or temperature is not guaranteed near steep gradients.
+    - The along-line derivative keeps its order-2 three-point stencil, so
+      the total parallel-derivative error is still limited by it.
+    - An endpoint within two cells of the lower or upper radial edge uses
+      the one-sided 4-point stencil that stays on valid cells (radial
+      indices from -1 on an axis-regular lower side, otherwise from 0, up
+      to the last owned cell).  The poloidal axis is periodic and needs no
+      shift.  An endpoint whose position lies outside that radial range
+      (it would need the upper ghost cell or, off the axis, the lower ghost
+      cell) and every physical-boundary endpoint keep the bilinear rows and
+      the present ghost or wall treatment.
+    - Cubic weights need ``nx >= 4`` (``nx >= 3`` with an axis-regular lower
+      side) and a periodic ``ny >= 4``; otherwise a ``ValueError`` is raised.
+    - Each target stores 16 rows per direction instead of 8.  Sources
+      outside the owning shard go through the remote dependency table by
+      global index, so no halo wider than the present one is needed.
+    """
 
     if not isinstance(geometry, FciGeometry3D):
         raise TypeError(f"geometry must be an FciGeometry3D instance, got {type(geometry).__name__}")
@@ -193,6 +223,14 @@ def build_local_fci_geometries(
             raise ValueError(
                 "lower-x axis regularity requires an even global theta count"
             )
+    if map_interpolation not in MAP_INTERPOLATIONS:
+        raise ValueError(f"map_interpolation must be one of {MAP_INTERPOLATIONS}")
+    if map_interpolation == "cubic" and (
+        global_shape[0] < (3 if axis_regular_axes[0] else 4)
+        or global_shape[1] < 4
+        or not periodic_axes[1]
+    ):
+        raise ValueError("cubic map_interpolation needs nx >= 4 (3 on an axis) and periodic ny >= 4")
     _assert_shape_divisible_by_shards(global_shape, shard_counts)
     owned_shape = tuple(
         int(size) // int(count) for size, count in zip(global_shape, shard_counts)
@@ -288,6 +326,7 @@ def build_local_fci_geometries(
         axis_meta=axis_meta,
         map_fields=map_fields,
         maps_valid=maps_valid,
+        map_interpolation=map_interpolation,
     )
 
 
@@ -316,11 +355,26 @@ def _empty_local_fci_maps(layout: HaloLayout3D) -> LocalFciMaps3D:
     )
 
 
+def _cubic_lagrange_weights(s: jnp.ndarray) -> jnp.ndarray:
+    """Four-point Lagrange weights for nodes 0..3 at position ``s``."""
+
+    return jnp.stack(
+        (
+            -(s - 1.0) * (s - 2.0) * (s - 3.0) / 6.0,
+            s * (s - 2.0) * (s - 3.0) / 2.0,
+            -s * (s - 1.0) * (s - 3.0) / 2.0,
+            s * (s - 1.0) * (s - 2.0) / 6.0,
+        ),
+        axis=-1,
+    )
+
+
 def _lower_local_fci_maps(
     map_fields_owned: jnp.ndarray,
     *,
     domain: LocalDomain3D,
     axis_meta: tuple[_UniformAxisMeta, _UniformAxisMeta, _UniformAxisMeta],
+    map_interpolation: str = "bilinear",
 ) -> LocalFciMaps3D:
     """Lower global-map channels owned by one shard into bilinear rows.
 
@@ -369,7 +423,9 @@ def _lower_local_fci_maps(
     # Eight rows are reserved per target.  The first four are the ordinary
     # x/y bilinear endpoint; the upper-z four are inactive except for a
     # physical endpoint, where eta is also interpolated.
-    target_flat = jnp.repeat(target.reshape(-1), 8)
+    cubic = map_interpolation == "cubic"
+    n_rows = 16 if cubic else 8
+    target_flat = jnp.repeat(target.reshape(-1), n_rows)
 
     def _periodic_index(index: jnp.ndarray, axis: int) -> jnp.ndarray:
         if domain.periodic_axes[axis]:
@@ -480,6 +536,51 @@ def _lower_local_fci_maps(
         )
         weights = weights.at[..., :4].multiply(1.0 - wz[..., None])
 
+        if cubic:
+            # Non-physical endpoints whose radial position lies on valid
+            # cells get 16 tensor-product cubic rows (one-sided near the
+            # radial edges); the others keep the rows above, padded with
+            # zero-weight rows.
+            x_low = -1 if bool(domain.axis_regular_axes[0]) else 0
+            use_cubic = (
+                ~physical_boundary
+                & (x_fractional >= x_low)
+                & (x_fractional <= global_nx - 1)
+            )
+            cx0 = jnp.clip(
+                jnp.floor(x_fractional).astype(jnp.int32) - 1, x_low, global_nx - 4
+            )
+            cy0 = jnp.floor(y_fractional).astype(jnp.int32) - 1
+            cw = (
+                _cubic_lagrange_weights(x_fractional - cx0)[..., :, None]
+                * _cubic_lagrange_weights(y_fractional - cy0)[..., None, :]
+            ).reshape(weights.shape[:-1] + (16,))
+            ci = jnp.broadcast_to(
+                (cx0[..., None] + jnp.arange(4, dtype=jnp.int32))[..., :, None],
+                cx0.shape + (4, 4),
+            ).reshape(cx0.shape + (16,))
+            cj = _periodic_index(
+                jnp.broadcast_to(
+                    (cy0[..., None] + jnp.arange(4, dtype=jnp.int32))[..., None, :],
+                    cy0.shape + (4, 4),
+                ).reshape(cy0.shape + (16,)),
+                1,
+            )
+            ck = jnp.broadcast_to(z_index[..., None], z_index.shape + (16,))
+            use = use_cubic[..., None]
+            source_global_i = jnp.where(
+                use, ci, jnp.concatenate((source_global_i, source_global_i), axis=-1)
+            )
+            source_global_j = jnp.where(
+                use, cj, jnp.concatenate((source_global_j, source_global_j), axis=-1)
+            )
+            source_global_k = jnp.where(
+                use, ck, jnp.concatenate((source_global_k, source_global_k), axis=-1)
+            )
+            weights = jnp.where(
+                use, cw, jnp.concatenate((weights, jnp.zeros_like(weights)), axis=-1)
+            )
+
         owner_x, owner_local_i = _owner_local(source_global_i, 0)
         owner_y, owner_local_j = _owner_local(source_global_j, 1)
         owner_z, owner_local_k = _owner_local(source_global_k, 2)
@@ -521,6 +622,12 @@ def _lower_local_fci_maps(
         row_active = row_physical | (
             (~row_physical) & (row_number[None, None, None, :] < 4)
         )
+        if cubic:
+            row_active = jnp.where(
+                use,
+                True,
+                row_active & (row_number[None, None, None, :] < 8),
+            )
         # Physical endpoints are read from the prepared owner-shard ghost
         # halo, just like ordinary field endpoints.  ``endpoint_kind`` and
         # ``value_slot`` preserve the later operator-aware wall metadata, but
@@ -806,6 +913,7 @@ def assemble_local_fci_geometry(
             map_fields_owned,
             domain=domain,
             axis_meta=sharded_geometry.axis_meta,
+            map_interpolation=sharded_geometry.map_interpolation,
         )
     )
     return LocalFciGeometry3D(
@@ -863,6 +971,7 @@ def assemble_single_device_local_fci_geometry(
 
 
 __all__ = [
+    "MAP_INTERPOLATIONS",
     "ShardedFciGeometry3D",
     "assemble_local_fci_geometry",
     "assemble_single_device_local_fci_geometry",
