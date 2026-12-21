@@ -17,6 +17,7 @@ from drbx.native.fci import (
 )
 from drbx.native.fci_sheath_recycling import compute_fci_sheath_recycling
 from drbx.native.fci_drb_rhs import FciDrbRhsParameters, FciDrbState, compute_fci_drb_rhs
+from drbx.native.fci_vorticity import apply_fci_vorticity_operator, solve_fci_vorticity_potential_cg
 
 
 def test_synthetic_stellarator_geometry_metric_and_maps_are_valid() -> None:
@@ -188,6 +189,58 @@ def test_perp_diffusion_cross_metric_term_gradient_is_finite_at_zero_k() -> None
     metric = _jump_metric(ones, ones, ones, 0.5 * ones)
     grad = jax.grad(lambda k: jnp.sum(field * conservative_perp_diffusion_xz(field, k, metric, cross_term=True)))(coef)
     assert bool(jnp.all(jnp.isfinite(grad)))
+
+
+def test_vorticity_cg_applies_the_cross_metric_operator() -> None:
+    rng = np.random.default_rng(5)
+    jac, g11, g33 = (jnp.asarray(rng.uniform(0.5, 2.0, (6, 1, 7))) for _ in range(3))
+    metric = _jump_metric(jac, g11, g33, jnp.asarray(rng.uniform(-0.9, 0.9, jac.shape)) * jnp.sqrt(g11 * g33))
+    density = jnp.asarray(10.0 ** rng.uniform(-2.0, 2.0, jac.shape))
+    options = dict(boussinesq=False, regularization=0.0, cross_term=True)
+    apply = lambda v: apply_fci_vorticity_operator(v.reshape(jac.shape), density, metric, **options)  # noqa: E731
+    weighted = np.asarray(jac).ravel()[:, None] * np.asarray(jax.jacfwd(lambda v: apply(v).ravel())(jnp.zeros(jac.size)))
+    scale = np.max(np.abs(weighted))
+    assert np.max(np.abs(weighted - weighted.T)) < 1.0e-14 * scale
+    eigenvalues = np.linalg.eigvalsh(weighted)
+    assert eigenvalues[0] > -1.0e-14 * scale and eigenvalues[1] > 1.0e-4 * scale
+
+    rhs = jnp.asarray(rng.normal(size=jac.shape))
+    result = solve_fci_vorticity_potential_cg(rhs, density, metric, iterations=3, preconditioner="jacobi", **options)
+    rhs = rhs - jnp.sum(jac * rhs) / jnp.sum(jac)
+    assert float(jnp.max(jnp.abs(result.residual - rhs + apply(result.potential)))) < 1.0e-13 * float(jnp.max(jnp.abs(rhs)))
+
+
+def test_vorticity_cg_cross_metric_solution_converges_at_second_order() -> None:
+    errors = {False: [], True: []}
+    for n in (8, 16):
+        field, coef, metric, source = _cross_metric_case(n)
+        reference = field - jnp.sum(metric.J * field) / jnp.sum(metric.J)
+        for cross in (False, True):
+            potential = solve_fci_vorticity_potential_cg(
+                -source, coef, metric, iterations=300, boussinesq=False, regularization=0.0,
+                preconditioner="jacobi", cross_term=cross,
+            ).potential
+            errors[cross].append(float(jnp.sqrt(jnp.sum(metric.J * (potential - reference) ** 2) / jnp.sum(metric.J * reference**2))))
+    assert np.log2(errors[True][0] / errors[True][1]) > 1.9
+    assert errors[True][1] < 0.012
+    assert min(errors[False]) > 0.25
+
+
+def test_vorticity_cg_iteration_count_with_cross_metric_term() -> None:
+    # On this plane Jacobi CG reaches 1e-8 in about 106 iterations without g13 and 112 with it.
+    geometry = build_synthetic_stellarator_geometry(nx=10, ny=8, nz=18)
+    phi = jnp.sin(2.0 * geometry.poloidal_angle - 3.0 * geometry.toroidal_angle) + 0.35 * geometry.radial
+    density = 1.0 + 0.2 * geometry.radial + 0.06 * jnp.cos(geometry.poloidal_angle - 2.0 * geometry.toroidal_angle)
+    residuals = {}
+    for cross in (False, True):
+        vorticity = apply_fci_vorticity_operator(phi, density, geometry.metric, boussinesq=False, cross_term=cross)
+        for preconditioner in (None, "jacobi"):
+            residuals[cross, preconditioner] = float(solve_fci_vorticity_potential_cg(
+                vorticity, density, geometry.metric, iterations=120, boussinesq=False,
+                preconditioner=preconditioner, cross_term=cross,
+            ).residual_l2)
+    assert residuals[True, "jacobi"] < 1.0e-8 and residuals[False, "jacobi"] < 1.0e-8
+    assert residuals[True, None] > 1.0e3 * residuals[True, "jacobi"]
 
 
 def test_metric_weighted_scalar_laplacian_3d_matches_cartesian_mms() -> None:

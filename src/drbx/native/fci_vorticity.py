@@ -7,7 +7,7 @@ import jax
 import jax.numpy as jnp
 
 from ..geometry import MetricTensor3D
-from .fci import conservative_perp_diffusion_xz
+from .fci import _cross_metric_fluxes, _cross_metric_stencil, conservative_perp_diffusion_xz
 
 
 @jax.tree_util.register_dataclass
@@ -27,6 +27,7 @@ def apply_fci_vorticity_operator(
     *,
     boussinesq: bool = True,
     regularization: float = 1.0e-9,
+    cross_term: bool = False,
 ) -> jnp.ndarray:
     """Apply the positive perpendicular vorticity operator to ``phi``."""
 
@@ -34,7 +35,7 @@ def apply_fci_vorticity_operator(
     n = jnp.asarray(density, dtype=jnp.float64)
     b2 = jnp.square(jnp.asarray(metric.Bxy, dtype=jnp.float64))
     coefficient = jnp.full_like(phi, jnp.mean(n / b2)) if boussinesq else n / jnp.maximum(b2, 1.0e-30)
-    operator = -conservative_perp_diffusion_xz(phi, coefficient, metric)
+    operator = -conservative_perp_diffusion_xz(phi, coefficient, metric, cross_term=cross_term)
     return _remove_mean(operator, metric) + jnp.asarray(regularization, dtype=jnp.float64) * phi
 
 
@@ -47,8 +48,15 @@ def solve_fci_vorticity_potential_cg(
     boussinesq: bool = True,
     regularization: float = 1.0e-9,
     preconditioner: str | None = None,
+    cross_term: bool = False,
 ) -> FciVorticitySolveResult:
-    """Solve the metric-weighted perpendicular vorticity inversion with CG."""
+    """Solve the metric-weighted perpendicular vorticity inversion with CG.
+
+    The operator is the one of :func:`apply_fci_vorticity_operator`; with
+    ``cross_term=True`` it includes the ``g13`` fluxes and the wall condition
+    of :func:`conservative_perp_diffusion_xz`, and the Jacobi diagonal
+    includes the reduced wall-row ``z`` conductance.
+    """
 
     normalized_preconditioner = _normalize_preconditioner_name(preconditioner)
     iters = int(iterations)
@@ -60,6 +68,7 @@ def solve_fci_vorticity_potential_cg(
         iterations=iters,
         boussinesq=bool(boussinesq),
         use_jacobi=(normalized_preconditioner == "jacobi"),
+        cross_term=bool(cross_term),
     )
     return FciVorticitySolveResult(
         potential=potential,
@@ -70,7 +79,7 @@ def solve_fci_vorticity_potential_cg(
     )
 
 
-def _vorticity_conductances(density: jnp.ndarray, metric: MetricTensor3D, *, boussinesq: bool):
+def _vorticity_conductances(density: jnp.ndarray, metric: MetricTensor3D, *, boussinesq: bool, cross_term: bool):
     n = jnp.asarray(density, dtype=jnp.float64)
     b2 = jnp.square(jnp.asarray(metric.Bxy, dtype=jnp.float64))
     coef = jnp.full_like(n, jnp.mean(n / b2)) if boussinesq else n / jnp.maximum(b2, 1.0e-30)
@@ -79,14 +88,21 @@ def _vorticity_conductances(density: jnp.ndarray, metric: MetricTensor3D, *, bou
     dz = jnp.asarray(metric.dz, dtype=jnp.float64)
     kx = jac * coef * jnp.asarray(metric.g11, dtype=jnp.float64)
     kz = jac * coef * jnp.asarray(metric.g33, dtype=jnp.float64)
-    cx = 0.5 * (kx[1:, :, :] + kx[:-1, :, :]) / jnp.maximum(0.5 * (dx[1:, :, :] + dx[:-1, :, :]), 1.0e-30)
-    cz = 0.5 * (kz + jnp.roll(kz, -1, axis=2)) / jnp.maximum(0.5 * (dz + jnp.roll(dz, -1, axis=2)), 1.0e-30)
+    kx_face, dx_face = 0.5 * (kx[1:] + kx[:-1]), 0.5 * (dx[1:] + dx[:-1])
+    kz_face, dz_plus = 0.5 * (kz + jnp.roll(kz, -1, axis=2)), 0.5 * (dz + jnp.roll(dz, -1, axis=2))
+    cx = kx_face / jnp.maximum(dx_face, 1.0e-30)
+    cz = kz_face / jnp.maximum(dz_plus, 1.0e-30)
+    cross = None
+    if cross_term:
+        kxz = jac * coef * jnp.asarray(metric.g13, dtype=jnp.float64)
+        w, wall = _cross_metric_stencil(kxz, kx, kx_face, kz_face, dz_plus)
+        cz, cross = cz - wall, (w, dx_face, dz_plus)
     dx_safe, dz_safe, jac_safe = jnp.maximum(dx, 1.0e-30), jnp.maximum(dz, 1.0e-30), jnp.maximum(jac, 1.0e-30)
     inv_jac = 1.0 / jac_safe
-    return jac, jac / jnp.maximum(jnp.sum(jac), 1.0e-30), cx, cz, inv_jac / dx_safe, inv_jac / dz_safe
+    return jac, jac / jnp.maximum(jnp.sum(jac), 1.0e-30), cx, cz, inv_jac / dx_safe, inv_jac / dz_safe, cross
 
 
-@partial(jax.jit, static_argnames=("iterations", "boussinesq", "use_jacobi"))
+@partial(jax.jit, static_argnames=("iterations", "boussinesq", "use_jacobi", "cross_term"))
 def _solve_fci_vorticity_cg_kernel(
     vorticity: jnp.ndarray,
     density: jnp.ndarray,
@@ -96,8 +112,11 @@ def _solve_fci_vorticity_cg_kernel(
     iterations: int,
     boussinesq: bool,
     use_jacobi: bool,
+    cross_term: bool,
 ) -> tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray]:
-    jac, jac_w, cx, cz, inv_dx, inv_dz = _vorticity_conductances(density, metric, boussinesq=boussinesq)
+    jac, jac_w, cx, cz, inv_dx, inv_dz, cross = _vorticity_conductances(
+        density, metric, boussinesq=boussinesq, cross_term=cross_term
+    )
     reg = jnp.asarray(regularization, dtype=jnp.float64)
     rhs = jnp.asarray(vorticity, dtype=jnp.float64)
     rhs = rhs - jnp.sum(jac_w * rhs)
@@ -105,8 +124,11 @@ def _solve_fci_vorticity_cg_kernel(
     def apply_op(phi: jnp.ndarray) -> jnp.ndarray:
         phi = phi - jnp.sum(jac_w * phi)
         fx = cx * (phi[1:] - phi[:-1])
-        div_x = jnp.concatenate((fx[:1], fx[1:] - fx[:-1], -fx[-1:]), axis=0) * inv_dx
         fz = cz * (jnp.roll(phi, -1, axis=2) - phi)
+        if cross is not None:
+            gx, gz = _cross_metric_fluxes(phi, *cross)
+            fx, fz = fx + gx, fz + gz
+        div_x = jnp.concatenate((fx[:1], fx[1:] - fx[:-1], -fx[-1:]), axis=0) * inv_dx
         op = -(div_x + (fz - jnp.roll(fz, 1, axis=2)) * inv_dz)
         return (op - jnp.sum(jac_w * op)) + reg * phi
 
