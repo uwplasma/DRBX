@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, fields
-from functools import lru_cache
+from functools import cached_property, lru_cache
 from typing import Callable
 import jax
 import jax.numpy as jnp
@@ -1592,6 +1592,20 @@ class Spacing3D(_DataclassPyTreeMixin):
         object.__setattr__(self, "dx", dx)
         object.__setattr__(self, "dy", _require_float_shape(self.dy, shape, "Spacing3D.dy"))
         object.__setattr__(self, "dz", _require_float_shape(self.dz, shape, "Spacing3D.dz"))
+
+    def _lift_faces(self, periodic_axes):
+        return tuple(
+            tuple(_lift_cell_field_to_faces(width, axis=i, periodic=periodic)
+                  for width in (self.dx, self.dy, self.dz))
+            for i, periodic in enumerate(periodic_axes)
+        )
+
+    @cached_property
+    def _toroidal_faces(self):
+        # Only concrete spacings enter this cache. It lives with this geometry.
+        with jax.ensure_compile_time_eval():
+            return self._lift_faces((False, True, True))
+
     @property
     def shape(self) -> tuple[int, int, int]:
         return tuple(int(v) for v in self.dx.shape)
@@ -2490,18 +2504,18 @@ def _global_axis_stencil_from_field(
 
     periodic_axes = _normalize_periodic_axes(periodic_axes)
 
-    def _face_spacing(field_spacing: jnp.ndarray, *, face_axis: int) -> jnp.ndarray:
-        # Fixed geometry lifts once at trace time; a traced geometry stays traced.
+    spacing = geometry.spacing
+    if periodic_axes == (False, True, True) and not any(
+        isinstance(w, jax.core.Tracer) for w in (spacing.dx, spacing.dy, spacing.dz)
+    ):
+        widths = spacing._toroidal_faces
+    else:
         with jax.ensure_compile_time_eval():
-            return _lift_cell_field_to_faces(field_spacing, axis=face_axis, periodic=periodic_axes[face_axis])
+            widths = spacing._lift_faces(periodic_axes)
 
     def _face_gradient_for_axis(face_axis: int) -> jnp.ndarray:
         face_values = _lift_cell_field_to_faces(values, axis=face_axis, periodic=periodic_axes[face_axis])
-        face_spacings = (
-            _face_spacing(geometry.spacing.dx, face_axis=face_axis),
-            _face_spacing(geometry.spacing.dy, face_axis=face_axis),
-            _face_spacing(geometry.spacing.dz, face_axis=face_axis),
-        )
+        face_spacings = widths[face_axis]
 
         def derivative(axis: int) -> jnp.ndarray:
             spacing = face_spacings[axis]
