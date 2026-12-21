@@ -216,6 +216,17 @@ def test_cross_metric_operators_are_symmetric_and_dissipative_on_stretched_cells
             assert np.linalg.eigvalsh(weighted)[0] > -1.0e-13 * scale
 
 
+def test_zero_wall_flux_reduces_the_z_diffusivity_of_a_single_row() -> None:
+    # Zero radial flux at both walls of one row gives f_x = -(g13 / g11) f_z, so the z flux is K (g33 - g13^2 / g11) f_z.
+    g11, g33, g13, k = 1.3, 1.7, 0.9, 2.0
+    ones = jnp.ones((1, 1, 8))
+    metric = _xz_metric(ones, g11 * ones, g33 * ones, g13 * ones)
+    field = jnp.asarray(np.random.default_rng(3).normal(size=ones.shape))
+    second_difference = jnp.roll(field, -1, axis=2) - 2.0 * field + jnp.roll(field, 1, axis=2)
+    result = conservative_perp_diffusion_xz(field, k * ones, metric, cross_term=True)
+    np.testing.assert_allclose(result, k * (g33 - g13**2 / g11) * second_difference, rtol=1.0e-12, atol=1.0e-13)
+
+
 def test_perp_diffusion_cross_metric_term_gradient_is_finite_at_zero_k() -> None:
     ones = jnp.ones((4, 1, 5))
     coef = ones.at[1:3, :, 2:4].set(0.0)
