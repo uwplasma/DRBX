@@ -28,6 +28,7 @@ Used by ``tests/test_stellarator_turbulence.py`` and
 from __future__ import annotations
 
 import time
+from dataclasses import replace
 from functools import partial
 from typing import Callable, Literal, NamedTuple
 
@@ -65,6 +66,7 @@ from .fci_operators import (
     build_plane_block_preconditioner,
 )
 from .electromagnetic import EmPhysics, FciEmClosure, build_fci_em_closure, em_energies
+from .fci_sharding import ToroidalSlabs
 from .fci_sheath_recycling import compute_fci_sheath_recycling
 
 TEMPERATURE = 1.0  # normalized Te = Ti for the sheath sound speed
@@ -203,12 +205,16 @@ def four_field_rk4_step(
     phi_inverse_solver: PerpLaplacianInverseSolver,
     phi_guess: jnp.ndarray | None = None,
     electromagnetic: FciEmClosure | None = None,
+    slabs: ToroidalSlabs | None = None,
 ) -> tuple[Fci4FieldState, jnp.ndarray]:
     """One classic RK4 step of the four-field blob RHS.
 
     The electrostatic potential from each stage seeds the GMRES phi inversion of
     the next, so passing the returned phi back in as ``phi_guess`` keeps the
     inversion warm across steps. Returns ``(next_state, phi_of_last_stage)``.
+    With ``slabs`` the call runs inside a ``shard_map`` over the toroidal axis:
+    ``state`` and phi hold owned planes, and the geometry and the solvers
+    (:meth:`PerpLaplacianInverseSolver.on_slab`) cover the padded slab.
     """
 
     common_kwargs = dict(
@@ -234,9 +240,14 @@ def four_field_rk4_step(
 
     def stage(index, carry):
         stage_state, increment, guess = carry
-        rhs, _timings, phi = compute_4field_blob_rhs(stage_state, phi_guess=guess, **common_kwargs)
-        return (state.axpy(rhs.rhs, scale=stage_offset[index] * timestep),
-                increment.axpy(rhs.rhs, scale=stage_weight[index]), phi)
+        if slabs is not None:
+            stage_state, guess = slabs.pad((stage_state, guess))
+        result, _timings, phi = compute_4field_blob_rhs(stage_state, phi_guess=guess, **common_kwargs)
+        rhs = result.rhs
+        if slabs is not None:
+            rhs, phi = slabs.trim((rhs, phi))
+        return (state.axpy(rhs, scale=stage_offset[index] * timestep),
+                increment.axpy(rhs, scale=stage_weight[index]), phi)
 
     guess = jnp.zeros_like(state.density) if phi_guess is None else phi_guess
     unroll = 4 if jax.default_backend() == "cpu" else 1
@@ -365,15 +376,18 @@ def apply_sheath_sink(
     dt: float,
     *,
     temperature: float = TEMPERATURE,
+    slabs: ToroidalSlabs | None = None,
 ) -> tuple[Fci4FieldState, jnp.ndarray]:
     """Bohm sheath density sink on the open-endpoint cells (explicit Euler).
 
     Returns the drained state and the total ion particle loss rate of the
-    *pre-sink* state (the instantaneous sheath flux to the target).
+    *pre-sink* state (the instantaneous sheath flux to the target). With
+    ``slabs`` the state holds owned planes and the rate is that of this device.
     """
 
-    temperature_field = jnp.full(geometry.shape, float(temperature))
-    sheath = compute_fci_sheath_recycling(state.density, temperature_field, temperature_field, geometry.maps)
+    maps = geometry.maps if slabs is None else slabs.trim(geometry.maps)
+    temperature_field = jnp.full(state.density.shape, float(temperature))
+    sheath = compute_fci_sheath_recycling(state.density, temperature_field, temperature_field, maps)
     drained = Fci4FieldState(
         density=jnp.maximum(state.density - dt * sheath.ion_particle_loss, SHEATH_DENSITY_FLOOR),
         omega=state.omega,
@@ -389,19 +403,21 @@ def _state_is_valid(state: Fci4FieldState, phi: jnp.ndarray) -> jnp.ndarray:
     return finite & (jnp.min(state.density) > 0.0)
 
 
-def checked_step(step: Callable[..., tuple[Fci4FieldState, jnp.ndarray]]) -> Callable:
+def checked_step(step: Callable[..., tuple[Fci4FieldState, jnp.ndarray]],
+                 slabs: ToroidalSlabs | None = None) -> Callable:
     """Wrap ``step(state, phi, *args) -> (state, phi)`` as a step on the carry ``(count, state, phi, ok)``.
 
     ``ok`` turns False at the first result with a non-finite field or a
     non-positive density; from then on the carry keeps the last valid state
     and its potential and ``count`` stops. Jit it once and advance it with
-    :func:`advance_checked`.
+    :func:`advance_checked`. With ``slabs`` all devices take the same decision.
     """
 
     def advance(carry, *args):
         done, current, current_phi, ok = carry
         candidate, candidate_phi = step(current, current_phi, *args)
-        ok = ok & _state_is_valid(candidate, candidate_phi)
+        valid = _state_is_valid(candidate, candidate_phi)
+        ok = ok & (valid if slabs is None else slabs.all(valid))
         keep = lambda new, old: jnp.where(ok, new, old)  # noqa: E731
         return (done + ok.astype(done.dtype), jax.tree_util.tree_map(keep, candidate, current),
                 keep(candidate_phi, current_phi), ok)
@@ -524,6 +540,33 @@ def toroidal_placement(shape: tuple[int, int, int], devices: tuple) -> Callable:
     return lambda tree: jax.tree.map(place, tree)
 
 
+def _jit_on_slabs(build: Callable, slabs: ToroidalSlabs, geometry: FciGeometry3D, curvature: jnp.ndarray,
+                  projectors: tuple, blocks: jnp.ndarray | None) -> Callable:
+    """Jit ``build(geometry, curvature, projectors, blocks)(tree, dt)`` as one ``shard_map`` over the toroidal axis.
+
+    ``build`` gets this device's padded slabs and the plane blocks it owns.
+    Fields in ``tree`` are split along z and scalars are the same on every
+    device. The geometry travels as arguments, bound by ``functools.partial``.
+    """
+
+    from jax.sharding import NamedSharding, PartitionSpec as P
+
+    leaves, specs, treedef = slabs.split(geometry, curvature, projectors)
+    block_spec = None if blocks is None else P(slabs.axis)
+    if blocks is not None:
+        blocks = jax.device_put(blocks, NamedSharding(slabs.mesh, block_spec))
+
+    def run(arrays, tree, dt):
+        spec = jax.tree.map(lambda a: P(None, None, slabs.axis) if jnp.ndim(a) == 3 else P(), tree)
+        # check_vma is off because the zero-filled Krylov basis starts equal on all devices.
+        return jax.shard_map(
+            lambda arrays, tree, dt: build(*jax.tree.unflatten(treedef, arrays[0]), arrays[1])(tree, dt),
+            mesh=slabs.mesh, in_specs=((specs, block_spec), spec, P()), out_specs=spec, check_vma=False,
+        )(arrays, tree, dt)
+
+    return partial(jax.jit(run), (leaves, blocks))
+
+
 class TurbulenceRun(NamedTuple):
     """Density/vorticity frames plus particle-content and sheath-flux traces."""
 
@@ -595,26 +638,46 @@ def run_stellarator_turbulence(geometry: FciGeometry3D, *, steps: int, dt: float
         say(f"[turbulence] toroidal axis split over {len(devices)} devices ({devices[0].platform})")
     density_frames, omega_frames, times, content, flux = [], [], [], [], []
 
-    def step(current, guess, step_dt):
-        # The whole RK4 step (four RHS evaluations, each with a GMRES phi
-        # inversion) and the sheath sink are sync-free.
-        current, guess = four_field_rk4_step(
-            current, geometry=geometry, timestep=step_dt, parameters=parameters,
-            curvature_coefficients=curvature, stencil_builder=stencil_builder,
-            conservative_stencil_builder=conservative_builder,
-            boundary_conditions=boundary_conditions, phi_face_projectors=projectors,
-            phi_inverse_solver=phi_solver, phi_guess=guess, electromagnetic=closure,
-        )
-        return (apply_sheath_sink(current, geometry, step_dt)[0], guess) if sheath_sink else (current, guess)
+    # XLA partitions the step itself when a device holds fewer planes than the operators read.
+    slabs = (ToroidalSlabs(geometry.shape[2], devices)
+             if devices and geometry.shape[2] // len(devices) >= ToroidalSlabs.reach else None)
+
+    def make_step(geometry, curvature, projectors, boundary_conditions, phi_solver, closure):
+        def step(current, guess, step_dt):
+            # The whole RK4 step (four RHS evaluations, each with a GMRES phi
+            # inversion) and the sheath sink are sync-free.
+            current, guess = four_field_rk4_step(
+                current, geometry=geometry, timestep=step_dt, parameters=parameters,
+                curvature_coefficients=curvature, stencil_builder=stencil_builder,
+                conservative_stencil_builder=conservative_builder,
+                boundary_conditions=boundary_conditions, phi_face_projectors=projectors,
+                phi_inverse_solver=phi_solver, phi_guess=guess, electromagnetic=closure, slabs=slabs,
+            )
+            if sheath_sink:
+                current, _loss = apply_sheath_sink(current, geometry, step_dt, slabs=slabs)
+            return current, guess
+
+        return step
+
+    def slab_step(geometry, curvature, projectors, blocks):
+        return make_step(
+            geometry, curvature, projectors, build_free_decay_boundary_conditions(geometry),
+            phi_solver.on_slab(slabs, geometry, projectors, blocks),
+            closure and replace(closure, solver=closure.solver.on_slab(slabs, geometry, projectors, None)))
+
+    def compiled(wrap, *example):
+        if slabs is None:
+            step = make_step(geometry, curvature, projectors, boundary_conditions, phi_solver, closure)
+            return _jit_with_array_arguments(wrap(step), *example, place=place)
+        return _jit_on_slabs(lambda *local: wrap(slab_step(*local)), slabs, geometry, curvature, projectors,
+                             getattr(phi_solver.plane_preconditioner, "blocks", None))
 
     # Chunks of up to frame_stride checked steps at a traced dt; between
     # chunks the host checks the step count, caps dt at the explicit limit,
     # records a frame and prints progress. The arrays the step closes over are
     # passed as arguments, not compiled in as constants.
-    advance = _jit_with_array_arguments(
-        checked_step(step), (jnp.zeros((), dtype=jnp.int32), state, phi_guess, jnp.asarray(True)), dt,
-        place=place,
-    )
+    advance = compiled(partial(checked_step, slabs=slabs),
+                       (jnp.zeros((), dtype=jnp.int32), state, phi_guess, jnp.asarray(True)), dt)
     step_limit = jax.jit(lambda current, guess: four_field_step_limit(
         current, guess, geometry=geometry, parameters=parameters, stencil_builder=stencil_builder,
         boundary_conditions=boundary_conditions))
@@ -668,8 +731,9 @@ def run_stellarator_turbulence(geometry: FciGeometry3D, *, steps: int, dt: float
         if int(done) < count:
             # Rerun the failed step with the same hoisting as the loop, so the
             # stored plane blocks stay arguments instead of compiled constants.
-            rerun = _jit_with_array_arguments(step, state_next, phi_next, step_dt, place=place)
-            failed, failed_phi = rerun(state_next, phi_next, step_dt)
+            rerun = compiled(lambda step: lambda fields, step_dt: step(*fields, step_dt),
+                             (state_next, phi_next), step_dt)
+            failed, failed_phi = rerun((state_next, phi_next), step_dt)
             raise FloatingPointError(_invalid_step_message(state_next, failed, failed_phi, step_index + int(done) + 1,
                                                            time_value + (int(done) + 1) * step_dt, step_dt))
         state, phi_guess = state_next, phi_next

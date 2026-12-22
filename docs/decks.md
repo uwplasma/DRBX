@@ -329,7 +329,7 @@ Density, vorticity and parallel velocities with a GMRES potential inversion on a
 | `run.seed` | `int` | `0` | RNG seed of the initial noise (Hasegawa-Wakatani) or of the seeded mode phases (turbulence). |
 | `run.sheath_sink` | `bool` | `False` | Drain the open (SOL) endpoints with the Bohm sheath sink each step. |
 | `run.frame_stride` | `int` | `1` | Record a frame every this many steps (the last step is always recorded). (steps) |
-| `run.shard_toroidal` | `bool` | `False` | Split the state and the plane-block preconditioner over the local devices along the toroidal axis; the toroidal size must divide by the device count. Measured for the rotating ellipse in float64 on one node of four A100-40GB: slower than one GPU at 32^3 to 48^3, and up to 56^3 with two GPUs; a median step 1.44x faster at 64^3 on four GPUs. |
+| `run.shard_toroidal` | `bool` | `False` | Split the state and the plane-block preconditioner over the local devices along the toroidal axis; the toroidal size must divide by the device count. Three steps of the rotating ellipse in float64 on A100-40GB run 1.59x faster on two GPUs and 2.14x on four than on one at 48x48x32, and 1.94x and 3.70x at 56x56x188; smaller grids are not measured. |
 | `run.distributed_blocks` | `bool` | `False` | Build the potential solver’s plane blocks on the devices that own the toroidal planes. Requires `run.shard_toroidal = true` and at least two devices. The memory estimate excludes temporary arrays inside the operator. |
 | `runtime.precision` | `str` | `'float64'` | `float64` or `float32` floating-point precision for the whole run. |
 | `output.directory` | `Path | None` | `None` | Directory for the two result files. Default `./output/<case_name>`; relative paths resolve against the deck file. |
