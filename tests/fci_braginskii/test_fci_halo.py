@@ -1214,9 +1214,9 @@ def test_cubic_weights_overshoot_a_step_and_bilinear_weights_do_not():
     assert 0.2 <= -under_all <= 0.35 and 0.2 <= over_all <= 0.35
 
 
-@pytest.mark.parametrize("option", ["bilinear", "cubic"])
-def test_map_interpolation_endpoint_gradient_matches_finite_differences(option):
-    host, values, _ = _screw_case(12, option)
+@pytest.mark.parametrize("option,polar", [("bilinear", False), ("cubic", False), ("cubic", True)])
+def test_map_interpolation_endpoint_gradient_matches_finite_differences(option, polar):
+    host, values, _ = (_polar_case if polar else _screw_case)(12, option)
     weights = jnp.asarray(np.random.default_rng(0).standard_normal(values.shape))
     shift = np.zeros(host.map_fields.shape)
     shift[..., 0], shift[..., 1] = 0.7, -0.4  # forward x and y fractional indices
@@ -1235,9 +1235,9 @@ def test_map_interpolation_endpoint_gradient_matches_finite_differences(option):
     len(jax.local_devices()) < 4,
     reason="requires four local devices (XLA_FLAGS=--xla_force_host_platform_device_count=4)",
 )
-@pytest.mark.parametrize("option", ["bilinear", "cubic"])
-def test_map_interpolation_sharded_endpoints_match_single_device(option):
-    """Radial and field-line shards: cubic rows that leave a shard use the remote table."""
+@pytest.mark.parametrize("option,polar", [("bilinear", False), ("cubic", False), ("cubic", True)])
+def test_map_interpolation_sharded_endpoints_match_single_device(option, polar):
+    """Cubic rows that leave a shard, also across the axis to theta + pi, use the remote table."""
     from drbx.fci_braginskii.geometry.fci_geometry import (
         StencilBuilderContext,
         _evaluate_local_fci_direction_endpoint,
@@ -1245,9 +1245,10 @@ def test_map_interpolation_sharded_endpoints_match_single_device(option):
     from drbx.fci_braginskii.native.fci_sharding import assemble_local_fci_geometry, make_shard_mesh
 
     n, nz = 16, 4
-    single, values, (x, z) = _screw_case(n, option, nz=nz)
+    case, shards = (_polar_case, (2, 2, 1)) if polar else (_screw_case, (2, 1, 2))
+    single, values, (x, z) = case(n, option, nz=nz)
     reference = _forward_endpoint(single, values)
-    sharded, _, _ = _screw_case(n, option, nz=nz, shard_counts=(2, 1, 2))
+    sharded, _, _ = case(n, option, nz=nz, shard_counts=shards)
     domain, layout = sharded.domain, sharded.domain.layout
     spec = P("x", "y", "z")
 
@@ -1272,34 +1273,34 @@ def test_map_interpolation_sharded_endpoints_match_single_device(option):
         )
 
     mapped = jax.jit(
-        jax.shard_map(kernel, mesh=make_shard_mesh((2, 1, 2)), in_specs=(spec,) * 3, out_specs=spec, check_vma=False)
+        jax.shard_map(kernel, mesh=make_shard_mesh(shards), in_specs=(spec,) * 3, out_specs=spec, check_vma=False)
     )
     out = np.asarray(mapped(sharded.cell_fields, sharded.map_fields, values))
-    inside = (x * x + z * z <= 0.85**2)[..., None]
+    inside = (x * x + z * z <= 0.8**2)[..., None]
     assert np.max(np.abs(out - np.asarray(reference)) * inside) <= 1e-14
 
 
-def _near_axis_error(nx, option, shift=(0.11, 0.07)):
-    """Max error within 3 cells of an axis-regular lower radial side (ghost cell -1 in use)."""
+def _polar_field(a, b):
+    return np.sin(3 * a + 0.4) * np.cos(2 * b - 0.3) + 0.5 * np.cos(2.5 * (a + b))
+
+
+def _polar_case(nx, option, field=_polar_field, shift=(0.11, 0.07), shard_counts=(1, 1, 1), nz=3):
+    """Polar grid (r, theta) with a regular axis; a field line moves by ``shift`` in (x, y) per plane."""
     import dataclasses
 
     from drbx.fci_braginskii.geometry.fci_geometry import FciGeometry3D
-    from drbx.fci_braginskii.native.fci_sharding import (
-        assemble_single_device_local_fci_geometry,
-        build_local_fci_geometries,
-    )
+    from drbx.fci_braginskii.native.fci_sharding import build_local_fci_geometries
     from drbx.geometry.open_slab import build_open_slab_geometry
 
-    ny, nz = 2 * nx, 3
+    ny = 2 * nx
     legacy = build_open_slab_geometry((nx, ny, nz), binormal_extent=2 * np.pi)
     geometry = FciGeometry3D(**{f.name: getattr(legacy, f.name) for f in dataclasses.fields(legacy)})
     host = build_local_fci_geometries(
-        geometry, (1, 1, 1), axis_regular_axes=(True, False, False), map_interpolation=option
+        geometry, shard_counts, axis_regular_axes=(True, False, False), map_interpolation=option
     )
     dr, dth = 1.0 / nx, 2 * np.pi / ny
     r, th = np.meshgrid((np.arange(nx) + 0.5) * dr, (np.arange(ny) + 0.5) * dth, indexing="ij")
     x, y = r * np.cos(th), r * np.sin(th)
-    field = lambda a, b: np.sin(3 * a + 0.4) * np.cos(2 * b - 0.3) + 0.5 * np.cos(2.5 * (a + b))
     z_meta, channels = host.axis_meta[2], {}
     for prefix, sign in (("forward", 1), ("backward", -1)):
         xl, yl = x + sign * shift[0], y + sign * shift[1]
@@ -1312,31 +1313,102 @@ def _near_axis_error(nx, option, shift=(0.11, 0.07)):
         channels[f"{prefix}_length"] = np.ones((nx, ny, nz))
         channels[f"{prefix}_boundary"] = np.zeros((nx, ny, nz))
     host = replace(
-        host, map_fields=jnp.asarray(np.stack([channels[k] for k in _MAP_CHANNELS], axis=-1)), maps_valid=True
+        host,
+        map_fields=jnp.asarray(np.stack([channels[k] for k in _MAP_CHANNELS], axis=-1)),
+        maps_valid=True,
+        cell_fields=host.cell_fields.at[..., 0].set(r[..., None]),  # J = r
     )
-    values = jnp.asarray(np.repeat(field(x, y)[..., None], nz, axis=2))
-    h = host.domain.layout.halo_width
-    halo = jnp.pad(values, h, mode="edge")
-    # signed-radius extension: q(-u, theta) = q(u, theta + pi)
-    halo = halo.at[h - 1, h : h + ny, h : h + nz].set(jnp.roll(values[0], ny // 2, axis=0))
-    from drbx.fci_braginskii.geometry.fci_geometry import _evaluate_local_fci_direction_endpoint
+    return host, jnp.asarray(np.repeat(field(x, y)[..., None], nz, axis=2)), (x, y)
 
-    geometry_local = assemble_single_device_local_fci_geometry(host)
+
+def _near_axis_error(nx, option, shift=(0.11, 0.07)):
+    """Max forward endpoint error within 3 cells of the axis; cubic must not read the axis ghosts."""
+    from drbx.fci_braginskii.geometry.fci_geometry import _evaluate_local_fci_direction_endpoint
+    from drbx.fci_braginskii.native.fci_sharding import assemble_single_device_local_fci_geometry
+
+    host, values, (x, y) = _polar_case(nx, option, shift=shift)
+    geometry = assemble_single_device_local_fci_geometry(host)
+    h = geometry.layout.halo_width
+    ghost = jnp.nan if option == "cubic" else jnp.roll(values[0], nx, axis=0)  # q(-u, theta) = q(u, theta + pi)
+    halo = jnp.pad(values, h, mode="edge").at[h - 1, h:-h, h:-h].set(ghost)
     out = _evaluate_local_fci_direction_endpoint(
         field_halo=halo,
-        direction=geometry_local.maps.forward,
+        direction=geometry.maps.forward,
         remote_values=None,
         cut_wall_values=jnp.zeros((0,)),
         n_owned=values.size,
     )
-    return float(np.max(np.abs(np.asarray(out)[:, :, 1] - field(x + shift[0], y + shift[1]))[r < 3 * dr]))
+    error = np.abs(np.asarray(out)[:, :, 1] - _polar_field(x + shift[0], y + shift[1]))
+    return float(np.max(error[np.hypot(x, y) < 3 / nx]))
 
 
-def test_cubic_weights_use_the_axis_ghost_cell_at_fourth_order():
+def test_cubic_weights_reach_across_the_axis_at_fourth_order():
     sizes = (8, 12, 16)
     errors = [_near_axis_error(n, "cubic") for n in sizes]
     assert -np.polyfit(np.log(sizes), np.log(errors), 1)[0] >= 3.5
     assert errors[-1] < 0.05 * _near_axis_error(sizes[-1], "bilinear")
+
+
+def _parallel_model(host):
+    """The production RHS object with only what its parallel support pair reads."""
+    from drbx.fci_braginskii.native.fci_drb_EB_rhs import LocalFciDrbEBRhs, _dirichlet_face_bc_from_values
+    from drbx.fci_braginskii.native.fci_sharding import assemble_single_device_local_fci_geometry
+
+    model = object.__new__(LocalFciDrbEBRhs)
+    for name, value in dict(
+        geometry=assemble_single_device_local_fci_geometry(host),
+        domain=replace(host.domain, mesh_axis_names=(None, None, None)),
+        halo_exchange=HaloExchange3D(),
+        topology_filler=fci_halo.make_default_topology_halo_filler_3d(),
+        physical_ghost_filler=_linear_dirichlet_ghost_filler(),
+        control_volume_geometry=None,
+        sparse_rows=None,
+    ).items():
+        object.__setattr__(model, name, value)
+    layout = host.domain.layout
+    shapes = [layout.face_control_shape(axis) for axis in range(3)]
+    masks = [jnp.zeros(shape, dtype=bool) for shape in shapes]
+    masks[0] = masks[0].at[-1].set(True)
+    phi = _dirichlet_face_bc_from_values(tuple(jnp.zeros(shape) for shape in shapes), layout, tuple(masks))
+
+    @dataclass
+    class FaceBC:
+        phi: object
+
+    return model, dict(face_bc=FaceBC(phi), context=StencilBuilderContext(layout=layout, domain=model.domain))
+
+
+def test_cubic_parallel_operators_are_live_and_accurate_on_the_first_ring():
+    """Rows that reach across the axis stay in the parallel pair (they read owned cells at theta + pi)."""
+    poly = lambda a, b: 1.0 + a - 0.5 * b + a * a - 2.0 * a * b + 0.5 * a**3
+    shift, errors, sizes = (0.013, 0.009), [], (8, 16)
+    for nx in sizes:
+        host, f, (x, y) = _polar_case(nx, "cubic", field=poly, shift=shift)
+        model, args = _parallel_model(host)
+        assert bool(jnp.all(model._fci_pair_active_mask()[:3]))
+        exact = 0.5 * (poly(x + shift[0], y + shift[1]) - poly(x - shift[0], y - shift[1]))[:3]
+        divergence0 = model._fci_support_core_divergence(**args)(f)[:3, :, 1]
+        errors.append(float(np.max(np.abs(divergence0 - exact))))
+    assert errors[-1] < 1e-3 * np.max(np.abs(exact)) and np.log2(errors[0] / errors[1]) >= 3.5
+    gradient, divergence, _ = model._fci_support_core_pair(**args)
+    u, v = (jnp.asarray(a) for a in np.random.default_rng(0).standard_normal((2,) + f.shape))
+    gu, dv, mass = gradient(u), divergence(v), model._fci_pair_cell_mass()
+    assert np.all(np.asarray(gu[0]) != 0.0) and np.all(np.asarray(dv[0]) != 0.0)
+    assert abs(float(jnp.sum(mass * (gu * v + u * dv)))) <= 1e-13 * float(jnp.sum(mass * jnp.abs(gu * v)))
+    assert float(jnp.max(jnp.abs(gradient(jnp.ones(f.shape))))) <= 1e-13
+
+
+def test_cubic_endpoint_value_is_continuous_where_the_radial_order_drops():
+    """Past the outermost cell centres only the radial stencil becomes linear; theta stays cubic."""
+    n = 8
+    host, values, _ = _screw_case(n, "cubic")
+    values = jnp.asarray(np.random.default_rng(0).standard_normal(values.shape))
+    for edge, outward in ((0.0, -1.0), (n - 1.0, 1.0)):
+        inside, outside = (
+            _forward_endpoint(host, values, host.map_fields.at[..., 0].set(edge + side * outward * 1e-9))
+            for side in (-1, 1)
+        )
+        assert float(jnp.max(jnp.abs(inside - outside))) <= 1e-7
 
 
 def test_production_host_rebuild_keeps_map_interpolation():

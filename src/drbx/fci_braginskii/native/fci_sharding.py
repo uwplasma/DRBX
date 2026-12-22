@@ -177,19 +177,19 @@ def build_local_fci_geometries(
     - The weights can be negative.  Per axis the smallest weight is -0.064
       for a centred stencil and -0.316 (at s = 0.45) for a one-sided one.
       In sampled scans of a one-cell step the largest overshoot above and
-      below was 0.113 with centred stencils and about 0.33 with one-sided
-      ones, so positivity of a density or temperature is not guaranteed near
-      steep gradients.
+      below was 0.113 with centred stencils (0.15 on the first rings of a
+      polar grid) and about 0.33 with one-sided ones, so positivity of a
+      density or temperature is not guaranteed near steep gradients.
     - The along-line derivative keeps its order-2 three-point stencil, so
       the total parallel-derivative error is still limited by it.
-    - An endpoint between the two outermost cell centres at either radial
-      side uses the one-sided 4-point stencil that stays on valid cells (radial
-      indices from -1 on an axis-regular lower side, otherwise from 0, up
-      to the last owned cell).  The poloidal axis is periodic and needs no
-      shift.  An endpoint whose position lies outside that radial range
-      (it would need the upper ghost cell or, off the axis, the lower ghost
-      cell) and every physical-boundary endpoint keep the bilinear rows and
-      the present ghost or wall treatment.
+    - Across an axis-regular lower side the stencil stays centred: a radial
+      node at ``-u`` is read from the owned cell at ``u``, ``theta + pi``, so
+      no axis ghost cell is used.
+    - An endpoint between the two outermost cell centres at any other radial
+      side uses the one-sided 4-point radial stencil.  An endpoint past the
+      outermost cell centre and every physical-boundary endpoint are linear
+      in the radial direction (and eta, on a wall) with the present ghost or
+      wall treatment; they stay cubic in the poloidal direction.
     - Cubic weights need ``nx >= 4`` (``nx >= 3`` with an axis-regular lower
       side), a non-periodic x and a periodic ``ny >= 4``; otherwise a
       ``ValueError`` is raised.
@@ -386,8 +386,8 @@ def _lower_local_fci_maps(
     The map tracer stores fractional cell indices for ordinary endpoints and
     logical endpoint coordinates for boundary endpoints.  Ordinary endpoints
     use four second-order bilinear rows, or 16 with ``cubic`` (see
-    :func:`build_local_fci_geometries`).  A physical endpoint stays bilinear,
-    duplicates the radial source index and marks all its rows
+    :func:`build_local_fci_geometries`).  A physical endpoint stays linear
+    across the wall, duplicates the radial source index and marks all its rows
     with a target-specific ``FCI_DEP_PHYSICAL_BOUNDARY`` slot.  This preserves
     the endpoint interpolation geometry without choosing a wall value here.
 
@@ -428,7 +428,7 @@ def _lower_local_fci_maps(
     target = jnp.arange(math.prod(owned_shape), dtype=jnp.int32).reshape(owned_shape)
     # Bilinear reserves eight rows per target: the x/y endpoint, then four
     # upper-z rows active only for a physical endpoint (eta interpolated too).
-    # Cubic reserves 16: the tensor-product stencil, or those eight padded.
+    # Cubic reserves 16: four poloidal nodes times four radial (and eta) slots.
     cubic = map_interpolation == "cubic"
     n_rows = 16 if cubic else 8
     target_flat = jnp.repeat(target.reshape(-1), n_rows)
@@ -543,48 +543,41 @@ def _lower_local_fci_maps(
         weights = weights.at[..., :4].multiply(1.0 - wz[..., None])
 
         if cubic:
-            # Non-physical endpoints whose radial position lies on valid
-            # cells get 16 tensor-product cubic rows (one-sided near the
-            # radial edges); the others keep the rows above, padded with
-            # zero-weight rows.
-            x_low = -1 if bool(domain.axis_regular_axes[0]) else 0
+            # Every endpoint gets four cubic poloidal nodes times four slots:
+            # the radial cubic nodes, or, past the outermost cell centres and
+            # on a wall, the radial (and wall eta) pairs of the rows above.
+            axis = bool(domain.axis_regular_axes[0])
             use_cubic = (
                 ~physical_boundary
-                & (x_fractional >= x_low)
+                & (x_fractional >= (-1 if axis else 0))
                 & (x_fractional <= global_nx - 1)
-            )
+            )[..., None]
+            nodes = jnp.arange(4, dtype=jnp.int32)
             cx0 = jnp.clip(
-                jnp.floor(x_fractional).astype(jnp.int32) - 1, x_low, global_nx - 4
+                jnp.floor(x_fractional).astype(jnp.int32) - 1, -2 if axis else 0, global_nx - 4
             )
             cy0 = jnp.floor(y_fractional).astype(jnp.int32) - 1
-            cw = (
-                _cubic_lagrange_weights(x_fractional - cx0)[..., :, None]
-                * _cubic_lagrange_weights(y_fractional - cy0)[..., None, :]
-            ).reshape(weights.shape[:-1] + (16,))
-            ci = jnp.broadcast_to(
-                (cx0[..., None] + jnp.arange(4, dtype=jnp.int32))[..., :, None],
-                cx0.shape + (4, 4),
-            ).reshape(cx0.shape + (16,))
-            cj = _periodic_index(
-                jnp.broadcast_to(
-                    (cy0[..., None] + jnp.arange(4, dtype=jnp.int32))[..., None, :],
-                    cy0.shape + (4, 4),
-                ).reshape(cy0.shape + (16,)),
-                1,
+            slot_i = jnp.where(use_cubic, cx0[..., None] + nodes, jnp.stack((x0, x1, x0, x1), axis=-1))
+            slot_k = jnp.where(use_cubic, z_index[..., None], jnp.stack((z0, z0, z1, z1), axis=-1))
+            slot_weight = jnp.where(
+                use_cubic,
+                _cubic_lagrange_weights(x_fractional - cx0),
+                jnp.stack(
+                    ((1.0 - wx) * (1.0 - wz), wx * (1.0 - wz), (1.0 - wx) * wz, wx * wz), axis=-1
+                ),
             )
-            ck = jnp.broadcast_to(z_index[..., None], z_index.shape + (16,))
-            use = use_cubic[..., None]
-            source_global_i = jnp.where(
-                use, ci, jnp.concatenate((source_global_i, source_global_i), axis=-1)
-            )
-            source_global_j = jnp.where(
-                use, cj, jnp.concatenate((source_global_j, source_global_j), axis=-1)
-            )
-            source_global_k = jnp.where(
-                use, ck, jnp.concatenate((source_global_k, source_global_k), axis=-1)
-            )
-            weights = jnp.where(
-                use, cw, jnp.concatenate((weights, jnp.zeros_like(weights)), axis=-1)
+            weights = (
+                slot_weight[..., None] * _cubic_lagrange_weights(y_fractional - cy0)[..., None, :]
+            ).reshape(owned_shape + (16,))
+            source_global_i = jnp.repeat(slot_i, 4, axis=-1)
+            source_global_j = cy0[..., None] + jnp.tile(nodes, 4)
+            source_global_k = jnp.repeat(slot_k, 4, axis=-1)
+            # Signed radius: q(-u, theta) = q(u, theta + pi).  Only scalars go
+            # through the maps (parity +1), so cell -1-i is owned cell i there.
+            mirrored = use_cubic & (source_global_i < 0)
+            source_global_i = jnp.where(mirrored, -1 - source_global_i, source_global_i)
+            source_global_j = _periodic_index(
+                jnp.where(mirrored, source_global_j + global_ny // 2, source_global_j), 1
             )
 
         owner_x, owner_local_i = _owner_local(source_global_i, 0)
@@ -629,11 +622,8 @@ def _lower_local_fci_maps(
             (~row_physical) & (row_number[None, None, None, :] < 4)
         )
         if cubic:
-            row_active = jnp.where(
-                use,
-                True,
-                row_active & (row_number[None, None, None, :] < 8),
-            )
+            # The upper-eta pair of a linear endpoint is used on a wall only.
+            row_active = use_cubic | row_physical | (row_number < 8)
         # Physical endpoints are read from the prepared owner-shard ghost
         # halo, just like ordinary field endpoints.  ``endpoint_kind`` and
         # ``value_slot`` preserve the later operator-aware wall metadata, but
