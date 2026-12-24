@@ -22,7 +22,7 @@ dependencies = [
     "netCDF4",
     "platformdirs",
     "rich",
-    "solvax>=0.43.0",
+    "solvax>=0.44.1",
     "tomli; python_version < '3.11'",
 ]
 

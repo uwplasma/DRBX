@@ -155,6 +155,7 @@ def configure_jax_runtime(
         os.environ["DRBX_HOST_DEVICE_COUNT"] = str(resolved_host_device_count)
         _configure_host_device_count_xla_flags(resolved_host_device_count)
     import jax
+    import solvax  # noqa: F401  Install CPU hang guards before geometry or linear analysis can trace.
 
     jax.config.update("jax_enable_x64", resolved_precision == "float64")
     if os.environ.get("DRBX_DISABLE_COMPILATION_CACHE", "").strip().lower() in {"1", "true", "yes", "on"}:
