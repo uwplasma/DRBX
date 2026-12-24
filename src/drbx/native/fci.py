@@ -206,16 +206,18 @@ def _cross_metric_stencil(kxz, kx, kx_face, kz_face, dx, dz, dx_face, dz_plus):
     """Return the clipped corner coefficient of the ``g13`` fluxes and the
     ``z`` conductance the zero-flux wall condition removes from the wall rows."""
 
+    tiny = jnp.finfo(kxz.dtype).tiny
+    floor = jnp.maximum(jnp.asarray(1.0e-30, dtype=kxz.dtype), 16.0 * jnp.sqrt(tiny))
     kxz_x = 0.5 * (kxz[1:] + kxz[:-1])
     w = 0.5 * (kxz_x + jnp.roll(kxz_x, -1, axis=2))
     kx_next, dz_next = jnp.roll(kx_face, -1, axis=2), jnp.roll(dz, -1, axis=2)[1:]
-    hx = 2.0 * dz_plus[1:] * kx_face * kx_next / jnp.maximum(dz[1:] * kx_next + dz_next * kx_face, 1.0e-30)
-    hz = 2.0 * dx_face * kz_face[1:] * kz_face[:-1] / jnp.maximum(dx[1:] * kz_face[:-1] + dx[:-1] * kz_face[1:], 1.0e-30)
-    bound = jnp.sqrt(jnp.maximum(hx * hz, 1.0e-300))
+    hx = 2.0 * dz_plus[1:] * kx_face * kx_next / jnp.maximum(dz[1:] * kx_next + dz_next * kx_face, floor)
+    hz = 2.0 * dx_face * kz_face[1:] * kz_face[:-1] / jnp.maximum(dx[1:] * kz_face[:-1] + dx[:-1] * kz_face[1:], floor)
+    bound = jnp.sqrt(jnp.maximum(hx * hz, tiny))
     rows = jnp.asarray([0, kx.shape[0] - 1])
     kxz_z = 0.5 * (kxz[rows] + jnp.roll(kxz[rows], -1, axis=2))
     kx_z = 0.5 * (kx[rows] + jnp.roll(kx[rows], -1, axis=2))
-    wall = 0.5 * kxz_z * kxz_z / jnp.maximum(kx_z, 1.0e-30) / jnp.maximum(dz_plus[rows], 1.0e-30)
+    wall = 0.5 * kxz_z * kxz_z / jnp.maximum(kx_z, floor) / jnp.maximum(dz_plus[rows], floor)
     return jnp.clip(w, -bound, bound), jnp.zeros_like(kx).at[rows].add(wall)
 
 

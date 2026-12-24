@@ -309,6 +309,31 @@ def test_vorticity_jacobi_cg_converges_within_120_iterations_with_cross_metric_t
     assert residuals[True, None] > 1.0e3 * residuals[True, "jacobi"]
 
 
+def test_cross_metric_stencil_float32_zero_diffusivity_has_finite_gradients() -> None:
+    from drbx.native.fci import _cross_metric_stencil
+
+    shape = (4, 1, 5)
+    dx = jnp.full(shape, 0.25, dtype=jnp.float32)
+    dz = jnp.full(shape, 0.5, dtype=jnp.float32)
+    dx_face = 0.5 * (dx[1:] + dx[:-1])
+    dz_plus = 0.5 * (dz + jnp.roll(dz, -1, axis=2))
+
+    def loss(coef: jnp.ndarray) -> jnp.ndarray:
+        kx = coef
+        kz = coef
+        kxz = 0.5 * coef
+        kx_face = 0.5 * (kx[1:] + kx[:-1])
+        kz_face = 0.5 * (kz + jnp.roll(kz, -1, axis=2))
+        w, wall = _cross_metric_stencil(kxz, kx, kx_face, kz_face, dx, dz, dx_face, dz_plus)
+        return jnp.sum(w) + jnp.sum(wall)
+
+    zero_coef = jnp.zeros(shape, dtype=jnp.float32)
+    val, grad = jax.value_and_grad(loss)(zero_coef)
+    assert val.dtype == jnp.float32 and grad.dtype == jnp.float32
+    assert bool(jnp.isfinite(val))
+    assert bool(jnp.all(jnp.isfinite(grad)))
+
+
 def test_metric_weighted_scalar_laplacian_3d_matches_cartesian_mms() -> None:
     errors = []
     resolutions = np.asarray([12, 16, 24], dtype=np.int64)
