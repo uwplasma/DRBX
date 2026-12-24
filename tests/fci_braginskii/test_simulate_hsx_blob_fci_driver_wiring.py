@@ -270,15 +270,16 @@ def test_geometry_only_lowers_the_artifact_and_stops(monkeypatch, fake_geometry_
     monkeypatch.setattr(
         hsx,
         "build_local_fci_geometries",
-        lambda *args, **kwargs: lowering_calls.append(args) or _sharded_geometry(),
+        lambda *args, **kwargs: lowering_calls.append((args, kwargs)) or _sharded_geometry(),
     )
     monkeypatch.setattr(
         hsx, "run_full_eb", lambda *_a, **_k: pytest.fail("--geometry-only must not run")
     )
 
-    hsx.run(hsx.HsxBlobConfig(geometry=path, geometry_only=True))
+    hsx.run(hsx.HsxBlobConfig(geometry=path, geometry_only=True, map_interpolation="cubic"))
 
-    assert [call[0] for call in lowering_calls] == [artifact.geometry]
+    assert [args[0] for args, _ in lowering_calls] == [artifact.geometry]
+    assert lowering_calls[0][1]["map_interpolation"] == "cubic"
 
 
 def test_fci_main_passes_production_scheme_and_metadata_to_run(
@@ -304,6 +305,7 @@ def test_fci_main_passes_production_scheme_and_metadata_to_run(
     assert metadata["geometry_manifest_sha256"] == hashlib.sha256(b"{}").hexdigest()
     assert metadata["fci_trace_substeps"] == 7
     assert metadata["metric_radial_degree"] == 17
+    assert metadata["map_interpolation"] == "bilinear"
     assert metadata["angular_owner_profile"] == "geometry-artifact"
     assert calls[0]["checkpoint_every"] == 17
     assert calls[0]["control_volume_descriptor"] is not None

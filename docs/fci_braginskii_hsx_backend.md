@@ -49,6 +49,23 @@ backend.
   ghosts for density and temperatures, Dirichlet potential and vorticity.
 - Potential solve: SOLVAX FGMRES with the line-u preconditioner, or on the single-shard RLP geometry the parallel-current-aware product form (`gmres_preconditioner = "auto"`, the default).
 
+Field-line endpoints are interpolated in the two perpendicular coordinates of
+the target plane. `map_interpolation = "bilinear"` (default) uses the 2x2
+weights, second order (measured order 2.0 on a sheared-rotation test map).
+`map_interpolation = "cubic"` uses 4x4 tensor-product cubic Lagrange weights
+(measured order 4.0). Across the axis the radial stencil stays centred: a node at
+`-u` is read from the cell at `u`, `theta + pi`, so the first rings keep their
+parallel gradient and divergence. The radial stencil is one-sided between the two
+outermost cell centres and linear past them and on the wall; the poloidal stencil
+is cubic everywhere. It works with sharding. It costs about 2 times per
+application (1.7 to 2.5 measured) and stores 2 times the weight tables (16 rows
+per target and direction instead of 8, of which 4 are active by default). Weights can be negative: the smallest per-axis weight is -0.064 for centred stencils
+and -0.316 for the one-sided ones. In sampled scans a step was overshot by up to 0.113
+above and below with centred stencils (0.15 on the first rings) and by about 0.33 next to a radial edge, so
+positivity of density or temperature is not guaranteed near steep gradients. The parallel derivative keeps its order-2 three-point stencil along the
+line, so its total error is still limited by that stencil; the measured gain is
+in the interpolated endpoint value only.
+
 The wall closure is a Bohm sheath entrance (see Wall closure below). An
 optional fluid neutral model (off by default) is described under Neutrals
 below. No presheath model is included; recycling is optional (see Recycling below).

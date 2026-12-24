@@ -67,6 +67,7 @@ from drbx.fci_braginskii.native.fci_halo import (  # noqa: E402
     make_default_topology_halo_filler_3d,
 )
 from drbx.fci_braginskii.native.fci_sharding import (  # noqa: E402
+    MAP_INTERPOLATIONS,
     ShardedFciGeometry3D,
     assemble_local_fci_geometry,
     assemble_single_device_local_fci_geometry,
@@ -319,6 +320,18 @@ def _assert_owner_sparse(state: FciDrbEBState, host_geometry) -> None:
         raise FloatingPointError(
             f"RLP owner-sparse invariant violated: alias magnitude={maximum:.3e}"
         )
+
+
+def _one_device_geometry(global_geometry, sharded_geometry) -> ShardedFciGeometry3D:
+    """Rebuild the sharded geometry on one device, with the same map options."""
+    return build_local_fci_geometries(
+        global_geometry,
+        (1, 1, 1),
+        halo_width=int(sharded_geometry.domain.layout.halo_width),
+        periodic_axes=sharded_geometry.domain.periodic_axes,
+        axis_regular_axes=sharded_geometry.domain.axis_regular_axes,
+        map_interpolation=sharded_geometry.map_interpolation,
+    )
 
 
 def build_face_bc_bundle(
@@ -1634,13 +1647,7 @@ def run_full_eb(
         "coefficients",
     )
     curvature_precompute_start = time.perf_counter()
-    host_sharded_geometry = build_local_fci_geometries(
-        global_geometry,
-        (1, 1, 1),
-        halo_width=int(sharded_geometry.domain.layout.halo_width),
-        periodic_axes=sharded_geometry.domain.periodic_axes,
-        axis_regular_axes=sharded_geometry.domain.axis_regular_axes,
-    )
+    host_sharded_geometry = _one_device_geometry(global_geometry, sharded_geometry)
     host_local_geometry = assemble_single_device_local_fci_geometry(
         host_sharded_geometry
     )
@@ -3603,6 +3610,7 @@ class HsxBlobConfig:
     geometry: Path | None = None
     shard_counts: tuple[int, int, int] = (1, 1, 1)
     halo_width: int = 2
+    map_interpolation: str = "bilinear"
     filament_cache_dir: Path = DEFAULT_FILAMENT_CACHE_DIR
     no_filament_cache: bool = False
     rebuild_filament_cache: bool = False
@@ -3672,6 +3680,7 @@ class HsxBlobConfig:
             ("advance_execution", ("compiled", "staged-compiled", "eager")),
             ("parallel_conduction", ("auto", "spitzer", "off")),
             ("gmres_preconditioner", GMRES_PRECONDITIONERS),
+            ("map_interpolation", MAP_INTERPOLATIONS),
         ):
             if getattr(self, name) not in allowed:
                 raise ValueError(f"[fci_braginskii] {name} must be one of {allowed}")
@@ -3845,6 +3854,7 @@ def run(
         halo_width=int(args.halo_width),
         periodic_axes=descriptor.periodic_axes,
         axis_regular_axes=descriptor.axis_regular_axes,
+        map_interpolation=str(args.map_interpolation),
     )
     control_volume_field_count = RLP_PACKED_FIELD_COUNT
     owner_host_geometry = simulation_geometry.polar_angular_geometry
@@ -4151,6 +4161,7 @@ def run(
             "sharding_policy": "eta-only",
             "shard_counts": [int(value) for value in shard_counts],
             "halo_width": int(args.halo_width),
+            "map_interpolation": str(args.map_interpolation),
             **{key: geometry_metadata.get(key) for key in GEOMETRY_PRODUCER_METADATA_KEYS},
             "fci_trace_substeps": geometry_metadata.get("trace_substeps"),
             "parallel_operator_scheme": "fci",
