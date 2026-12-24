@@ -31,7 +31,10 @@ def clip_polygon(poly, count, land, quad, quad_count, xy):
         vertices, n, overflow = carry
         a = quad[edge]
         b = quad[jnp.where(edge + 1 < quad_count, edge + 1, 0)]
-        values = vertices @ cross(b - a, land - a)
+        weights = cross(b - a, land - a)
+        values = vertices @ weights
+        # A vertex within rounding of the edge is on it, whether or not the compiler fuses the products.
+        values = jnp.where(jnp.abs(values) <= 1e-15 * (jnp.abs(vertices) @ jnp.abs(weights)), 0., values)
         prev = jnp.where(slots == 0, jnp.maximum(0, n - 1), slots - 1)
         v0, v1 = values[prev], values
         inside = v1 >= 0
