@@ -116,7 +116,7 @@ def test_prescribed_wall_load_includes_only_native_fluxes():
             q=dict(RT=rt, sg=jnp.array([1., -1., 1.]), mu=jnp.array([1., 2., .5])),
             endpoint=dict(weight=jnp.array([.1, -.2]), heat_lift=SimpleNamespace(
                 transpose_apply=lambda v: lift.T @ v)),
-            wall_ops=SimpleNamespace(H=jnp.array([.4, .8]), Js=jnp.ones(2)),
+            wall_ops=SimpleNamespace(H=jnp.array([.4, .8]), Js=jnp.ones(2)), chi=jnp.ones(6),
         )
         args = dict(wall_law="floating_wall", z_ext=jnp.ones((2, 3)))
         zero = walls.make_wall_data(plan, WallData(), **args).closure

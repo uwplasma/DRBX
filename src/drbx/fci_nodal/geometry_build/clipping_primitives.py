@@ -8,6 +8,8 @@ def clip(poly, values):
     if not len(poly):
         return poly
     f = poly @ values
+    # Same rounding rule as compiled_polygons.clip_polygon.
+    f = np.where(np.abs(f) <= 1e-15 * (np.abs(poly) @ np.abs(values)), 0., f)
     out = []
     for i in range(len(poly)):
         a = poly[i - 1]

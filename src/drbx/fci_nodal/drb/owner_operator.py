@@ -221,8 +221,8 @@ def owner_actions(resolution, *, switches, face_record_chunk=None, optimistic_re
     def raw(U,wall):
         return raw_ex(U,*args,wall,*active,(None,None))
 
-    def force(U,stage,guesses=(None,None)):
-        return force_ex(U,*args,stage,*active,guesses)
+    def force(U,stage,guesses=(None,None),*,plan=plan):
+        return force_ex(U,plan,args[1],stage,*active,guesses)
 
     def update(index, initial, current, tendency, h, stage):
         return update_ex(index, initial, current, tendency, h, plan, stage.wall)

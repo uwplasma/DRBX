@@ -52,12 +52,12 @@ def _flush_reports(pending, stages):
 
 def _with_root_recovery(action, recover):
     """One host decision on success. A root retry takes precedence over other errors."""
-    def evaluate(*args):
-        result, aux = action(*args)
+    def evaluate(*args, **kwargs):
+        result, aux = action(*args, **kwargs)
         if not bool(_local(aux["stage_ok"])):
             if not bool(_local(aux["needs_root_recovery"])):
                 _raise_stage_error(aux)
-            result, aux = recover(*args)
+            result, aux = recover(*args, **kwargs)
             _check_stage(aux)
         return result, aux
     return evaluate
