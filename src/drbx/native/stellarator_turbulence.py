@@ -27,7 +27,9 @@ Used by ``tests/test_stellarator_turbulence.py`` and
 
 from __future__ import annotations
 
+import math
 import time
+import warnings
 from functools import partial
 from typing import Callable, Literal, NamedTuple
 
@@ -383,25 +385,60 @@ def apply_sheath_sink(
     return drained, sheath.total_ion_particle_loss
 
 
-def _state_is_valid(state: Fci4FieldState, phi: jnp.ndarray) -> jnp.ndarray:
+DEFAULT_MAX_ABS_FIELD = 1.0e12
+
+
+def _validate_max_abs_field(max_abs_field: float | None) -> float | None:
+    """Validate ``max_abs_field`` as ``None`` or a finite positive float."""
+    if max_abs_field is None:
+        return None
+    if isinstance(max_abs_field, bool):
+        raise ValueError(f"max_abs_field must be None or a finite positive number, got {max_abs_field!r}")
+    try:
+        value = float(max_abs_field)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"max_abs_field must be None or a finite positive number, got {max_abs_field!r}") from exc
+    if not math.isfinite(value) or value <= 0.0:
+        raise ValueError(f"max_abs_field must be None or a finite positive number, got {max_abs_field!r}")
+    return value
+
+
+def _state_is_valid(
+    state: Fci4FieldState,
+    phi: jnp.ndarray,
+    *,
+    max_abs_field: float | None = DEFAULT_MAX_ABS_FIELD,
+) -> jnp.ndarray:
+    max_abs_field = _validate_max_abs_field(max_abs_field)
     fields = [value for _name, value in state.field_items()] + [phi]
     finite = jnp.all(jnp.stack([jnp.all(jnp.isfinite(field)) for field in fields]))
-    return finite & (jnp.min(state.density) > 0.0)
+    valid = finite & (jnp.min(state.density) > 0.0)
+    if max_abs_field is not None:
+        bounded = jnp.all(jnp.stack([jnp.max(jnp.abs(field)) <= max_abs_field for field in fields]))
+        valid = valid & bounded
+    return valid
 
 
-def checked_step(step: Callable[..., tuple[Fci4FieldState, jnp.ndarray]]) -> Callable:
+def checked_step(
+    step: Callable[..., tuple[Fci4FieldState, jnp.ndarray]],
+    *,
+    max_abs_field: float | None = DEFAULT_MAX_ABS_FIELD,
+) -> Callable:
     """Wrap ``step(state, phi, *args) -> (state, phi)`` as a step on the carry ``(count, state, phi, ok)``.
 
-    ``ok`` turns False at the first result with a non-finite field or a
-    non-positive density; from then on the carry keeps the last valid state
-    and its potential and ``count`` stops. Jit it once and advance it with
-    :func:`advance_checked`.
+    ``ok`` turns False at the first result with a non-finite field, a
+    non-positive density, or any field exceeding ``max_abs_field`` (which
+    defaults to :data:`DEFAULT_MAX_ABS_FIELD` for both electrostatic and
+    electromagnetic runs; pass ``None`` to disable the magnitude bound); from
+    then on the carry keeps the last valid state and its potential and
+    ``count`` stops. Jit it once and advance it with :func:`advance_checked`.
     """
+    max_abs_field = _validate_max_abs_field(max_abs_field)
 
     def advance(carry, *args):
         done, current, current_phi, ok = carry
         candidate, candidate_phi = step(current, current_phi, *args)
-        ok = ok & _state_is_valid(candidate, candidate_phi)
+        ok = ok & _state_is_valid(candidate, candidate_phi, max_abs_field=max_abs_field)
         keep = lambda new, old: jnp.where(ok, new, old)  # noqa: E731
         return (done + ok.astype(done.dtype), jax.tree_util.tree_map(keep, candidate, current),
                 keep(candidate_phi, current_phi), ok)
@@ -435,10 +472,20 @@ def _summary(state: Fci4FieldState) -> str:
 
 
 def _invalid_step_message(last_valid: Fci4FieldState, failed: Fci4FieldState, failed_phi: jnp.ndarray,
-                          step_index: int, time_value: float, dt: float) -> str:
+                          step_index: int, time_value: float, dt: float,
+                          *, max_abs_field: float | None = DEFAULT_MAX_ABS_FIELD) -> str:
     fields = [*failed.field_items(), ("phi", failed_phi)]
     bad = [name for name, field in fields if not bool(jnp.all(jnp.isfinite(field)))]
-    reason = f"non-finite {', '.join(bad)}" if bad else f"min density {float(jnp.min(failed.density)):.3e} <= 0"
+    if bad:
+        reason = f"non-finite {', '.join(bad)}"
+    elif float(jnp.min(failed.density)) <= 0.0:
+        reason = f"min density {float(jnp.min(failed.density)):.3e} <= 0"
+    elif max_abs_field is not None:
+        runaway = [f"{name}={float(jnp.max(jnp.abs(field))):.3e}"
+                   for name, field in fields if float(jnp.max(jnp.abs(field))) > max_abs_field]
+        reason = f"runaway field(s) > {max_abs_field:.3e}: {', '.join(runaway)}"
+    else:
+        reason = "invalid state"
     if "phi" in bad:
         reason += " (a potential solve that misses its GMRES tolerance returns NaN)"
     return (f"four-field run stopped at step {step_index} (t = {time_value:.6g}, dt = {dt:.3g}): {reason}. "
@@ -541,6 +588,7 @@ def run_stellarator_turbulence(geometry: FciGeometry3D, *, steps: int, dt: float
                                sheath_sink: bool = False, frame_stride: int = 1,
                                physics: EmPhysics = EmPhysics(), shard_toroidal: bool | Literal["global"] = False,
                                distributed_blocks: bool = False,
+                               max_abs_field: float | None = DEFAULT_MAX_ABS_FIELD,
                                say: Callable[[str], None] = console_status) -> TurbulenceRun:
     """Advance the seeded four-field state; optionally drain open endpoints.
 
@@ -558,8 +606,16 @@ def run_stellarator_turbulence(geometry: FciGeometry3D, *, steps: int, dt: float
     With at least two devices, set ``distributed_blocks=True`` to build
     the plane inverses on their owning devices using SOLVAX. This requires
     the slab block Jacobi API. The memory estimate excludes temporary arrays inside the operator.
+    ``max_abs_field`` caps the maximum allowed field magnitude on every step
+    for both electrostatic and electromagnetic runs (defaults to
+    :data:`DEFAULT_MAX_ABS_FIELD`; must be ``None`` or a finite positive
+    number). For electromagnetic runs, a heuristic ``UserWarning`` is emitted
+    when ``nz > nx``, and frame energies are checked for finiteness and
+    non-negative magnetic energy at recorded frames only (every
+    ``frame_stride`` steps plus ``t = 0``).
     """
 
+    max_abs_field = _validate_max_abs_field(max_abs_field)
     if shard_toroidal == "global" and physics.electromagnetic:
         raise ValueError("global toroidal sharding requires electrostatic physics")
     parameters = Fci4FieldBlobParameters(rho_star=1.0, mi_over_me=physics.mi_over_me, phi_inversion_tol=5.0e-5,
@@ -586,6 +642,14 @@ def run_stellarator_turbulence(geometry: FciGeometry3D, *, steps: int, dt: float
 
     closure = build_fci_em_closure(geometry, physics, conservative_stencil_builder=conservative_builder,
                                    face_projectors=projectors)
+    # Heuristic warning: nz > nx on the non-SBP A_par Laplacian can be indefinite.
+    if closure is not None and geometry.shape[2] > geometry.shape[0]:
+        warnings.warn(
+            f"Electromagnetic run with nz={geometry.shape[2]} > nx={geometry.shape[0]} on the non-SBP A_par "
+            "Laplacian can produce negative eigenvalues and runaway EM states; prefer nz <= nx.",
+            UserWarning,
+            stacklevel=2,
+        )
     temperature = jnp.full(geometry.shape, TEMPERATURE)
     jacobian = np.asarray(geometry.cell_metric.J)
     state = multi_mode_state(geometry, amplitude=amplitude, seed=seed)
@@ -612,7 +676,8 @@ def run_stellarator_turbulence(geometry: FciGeometry3D, *, steps: int, dt: float
     # records a frame and prints progress. The arrays the step closes over are
     # passed as arguments, not compiled in as constants.
     advance = _jit_with_array_arguments(
-        checked_step(step), (jnp.zeros((), dtype=jnp.int32), state, phi_guess, jnp.asarray(True)), dt,
+        checked_step(step, max_abs_field=max_abs_field),
+        (jnp.zeros((), dtype=jnp.int32), state, phi_guess, jnp.asarray(True)), dt,
         place=place,
     )
     step_limit = jax.jit(lambda current, guess: four_field_step_limit(
@@ -651,7 +716,19 @@ def run_stellarator_turbulence(geometry: FciGeometry3D, *, steps: int, dt: float
                     f"four-field run stopped at t = {time_value:.6g}: the electromagnetic diagnostics got a "
                     "non-finite phi or A_par (a potential solve that misses its GMRES tolerance returns NaN)")
             apar_frames.append(frame(apar, "A_par", time_value))
-            energies.append([float(e) for e in em_energies(closure, current, phi, apar, jacobian)])
+            # Energy finiteness and non-negative E_mag are checked at recorded frames only.
+            frame_energies = [float(e) for e in em_energies(closure, current, phi, apar, jacobian)]
+            if not np.all(np.isfinite(frame_energies)):
+                raise FloatingPointError(
+                    f"four-field run stopped at t = {time_value:.6g}: non-finite electromagnetic energies "
+                    f"{frame_energies} (finite fields can overflow quadratic energy products)"
+                )
+            if frame_energies[1] < -1.0e-12:
+                raise FloatingPointError(
+                    f"four-field run stopped at t = {time_value:.6g}: negative magnetic energy "
+                    f"E_mag = {frame_energies[1]:.3e} (indefinite A_par operator or runaway EM state)"
+                )
+            energies.append(frame_energies)
 
     record(0.0, state)
     start, last_print, step_index, time_value, step_dt = time.perf_counter(), 0.0, 0, 0.0, dt
@@ -671,7 +748,8 @@ def run_stellarator_turbulence(geometry: FciGeometry3D, *, steps: int, dt: float
             rerun = _jit_with_array_arguments(step, state_next, phi_next, step_dt, place=place)
             failed, failed_phi = rerun(state_next, phi_next, step_dt)
             raise FloatingPointError(_invalid_step_message(state_next, failed, failed_phi, step_index + int(done) + 1,
-                                                           time_value + (int(done) + 1) * step_dt, step_dt))
+                                                           time_value + (int(done) + 1) * step_dt, step_dt,
+                                                           max_abs_field=max_abs_field))
         state, phi_guess = state_next, phi_next
         step_index, time_value = step_index + count, time_value + count * step_dt
         record(time_value, state)
