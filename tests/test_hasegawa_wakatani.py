@@ -21,6 +21,7 @@ from drbx.linear import eigenmodes, resistive_drift_wave_operator
 from drbx.native.hasegawa_wakatani import (
     HasegawaWakataniParameters,
     hw_grid,
+    hw_rhs,
     hw_run,
     particle_flux,
     potential_from_vorticity,
@@ -59,6 +60,22 @@ def test_linear_growth_matches_drift_wave_eigenvalue(mx, my) -> None:
     amplitude_ratio = abs(complex(np.asarray(zeta_f)[i, j])) / abs(complex(np.asarray(zeta)[i, j]))
     growth = math.log(amplitude_ratio) / (dt * steps)
     assert growth == pytest.approx(eigenvalue.real, rel=1e-6)
+
+
+@pytest.mark.parametrize("alpha,kappa", [(0.3, 1.0), (5.0, 2.0)])
+def test_rhs_mode_has_the_closed_form_drift_wave_root(alpha, kappa) -> None:
+    # exp(i k.x - i w t) in -k^2 d_t phi = alpha (phi - n), d_t n = -i kappa k_y phi + alpha (phi - n)
+    # gives k^2 w^2 + i alpha (1 + k^2) w - i alpha kappa k_y = 0 (Hasegawa & Wakatani 1983).
+    grid = hw_grid(8, 2.0 * np.pi)
+    params = HasegawaWakataniParameters(adiabaticity=alpha, gradient=kappa, hyperviscosity=0.0)
+    mode = (1, 2)
+    ky, k2 = float(grid.ky[mode]), float(grid.k2[mode])
+    unit = jnp.zeros((8, 8), dtype=complex).at[mode].set(1.0)
+    columns = [hw_rhs(unit, 0 * unit, grid, params), hw_rhs(0 * unit, unit, grid, params)]
+    matrix = np.array([[complex(field[mode]) for field in column] for column in columns]).T
+    measured = np.sort_complex(1j * np.linalg.eigvals(matrix))
+    exact = np.sort_complex(np.roots([k2, 1j * alpha * (1.0 + k2), -1j * alpha * kappa * ky]))
+    np.testing.assert_allclose(measured, exact, rtol=1e-10)
 
 
 def test_single_mode_has_zero_self_bracket() -> None:
