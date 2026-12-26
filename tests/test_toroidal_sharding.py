@@ -139,10 +139,27 @@ def test_split_step_matches_the_single_device_step(preconditioner):
     # Every stage exchanges its fields once each way and every operator application its one field;
     # the rest are Krylov reductions. The four stages are unrolled on CPU and share each solve's wall source.
     # Newer JAX merges the two directions on two devices, which halves the count.
+    # These are places in the compiled program. A loop body counts once, however often it runs.
     collectives, solves = result["collectives"], 3 if preconditioner == "electromagnetic" else 1
     assert set(collectives) == {"all-reduce", "collective-permute"}, collectives
     assert collectives["collective-permute"] <= 4 * (2 + 10 * solves) + 2 * solves, collectives
+    # Forward and reverse mode, compared for the plane blocks only.
+    assert len(result["derivatives"]) == (2 if preconditioner == "plane_blocks" else 0), result["derivatives"]
     assert all(d <= 1e-12 for d in result["derivatives"]), result["derivatives"]
+
+
+@pytest.mark.parametrize("option", [{"project_mean_zero": True}, {"target_mean_phi": 0.0}, {"pin_point": (0, 0, 0)}])
+def test_slab_solver_refuses_a_mean_or_a_pinned_cell(option):
+    from drbx.geometry import ConservativeStencilBuilder, build_rotating_ellipse_geometry
+    from drbx.geometry.fci_geometry import build_conservative_stencil_from_field
+    from drbx.native.fci_operators import PerpLaplacianInverseSolver
+
+    geometry = build_rotating_ellipse_geometry((6, 8, 4))
+    builder = ConservativeStencilBuilder(build_conservative_stencil_from_field.build_fn)
+    solver = PerpLaplacianInverseSolver(geometry, builder, **option)
+    with pytest.raises(ValueError, match=next(iter(option))):
+        solver.on_slab(None, geometry, solver.face_projectors, None)
+    assert PerpLaplacianInverseSolver(geometry, builder).on_slab(None, geometry, solver.face_projectors, None)
 
 
 class _Device:

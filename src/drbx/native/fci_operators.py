@@ -2291,9 +2291,16 @@ class PerpLaplacianInverseSolver:
         holds the inverse plane blocks of the owned planes, or None. The Krylov
         vectors hold owned planes only. Each operator application exchanges
         the pad once, and the inner products are summed over the devices.
-        Fields passed to and returned by a solve are padded.
+        Fields passed to and returned by a solve are padded. A mean or a pinned
+        cell would be taken on each slab instead of the whole field, so solvers
+        with ``project_mean_zero``, ``target_mean_phi`` or ``pin_point`` are refused.
         """
 
+        refused = [name for name, used in (("project_mean_zero", self.project_mean_zero),
+                                           ("target_mean_phi", self.target_mean_phi is not None),
+                                           ("pin_point", self.pin_point is not None)) if used]
+        if refused:
+            raise ValueError(f"a solver with {', '.join(refused)} cannot run on toroidal slabs")
         local = copy.copy(self)
         local.slabs, local.geometry, local.face_projectors = slabs, geometry, face_projectors
         local.regular_face_geometry = RegularFaceGeometry3D.unit(geometry)
