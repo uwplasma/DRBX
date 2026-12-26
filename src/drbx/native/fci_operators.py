@@ -1042,11 +1042,6 @@ def _build_cut_wall_flux_payload(
         | (cut_wall_kind == BC_NORMALFLUX)
         | (cut_wall_kind == BC_NOFLUX)
     )
-    if not bool(jnp.all(supported)):
-        raise NotImplementedError(
-            "cut-wall BC kinds other than NONE, NOFLUX, and NORMALFLUX are not implemented"
-        )
-
     owner_i = jnp.asarray(cut_wall_geometry.owner_i, dtype=jnp.int32)
     owner_j = jnp.asarray(cut_wall_geometry.owner_j, dtype=jnp.int32)
     owner_k = jnp.asarray(cut_wall_geometry.owner_k, dtype=jnp.int32)
@@ -1103,7 +1098,9 @@ def _build_cut_wall_flux_payload(
         raise ValueError(
             f"cut_wall_geometry.sign must have shape {wall_flux_area.shape}, got {sign.shape}"
         )
-    return sign * wall_flux_area
+    # Dynamic kinds require a primal finiteness check. The constant NaN branch
+    # has a zero derivative, so checking the gradient alone misses invalid faces.
+    return jnp.where(supported, sign * wall_flux_area, jnp.nan)
 
 
 def divergence_conservative_op(

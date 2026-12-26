@@ -296,3 +296,9 @@ def test_cache_reuse_depends_on_cpu_count_not_cpu_ids(tmp_path, monkeypatch):
     assert _compilation_cache_dir() == single
     monkeypatch.setenv("DRBX_CACHE_DIR", str(tmp_path))
     assert _compilation_cache_dir() == tmp_path
+
+
+def test_cpu_guard_import_before_solver_modules() -> None:
+    code = "import sys, drbx; assert 'solvax' in sys.modules"
+    env = dict(os.environ, JAX_PLATFORMS="cpu", DRBX_DISABLE_COMPILATION_CACHE="1")
+    subprocess.run([sys.executable, "-c", code], env=env, check=True, timeout=120)
