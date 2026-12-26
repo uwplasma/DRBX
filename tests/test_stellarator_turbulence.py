@@ -484,3 +484,72 @@ def test_periodic_face_normal_derivative_uses_unique_faces(axis) -> None:
     faces = np.indices(grad.shape)[axis] * h
     np.testing.assert_allclose(grad, factor * np.cos(faces), atol=1e-13)
     np.testing.assert_allclose(tangent, -factor * np.sin(faces), atol=1e-13)
+
+
+def test_state_is_valid_rejects_runaway_field_and_preserves_ad() -> None:
+    ones = jnp.ones((2, 2, 2), dtype=jnp.float64)
+    normal = Fci4FieldState(density=ones, omega=ones, v_ion_parallel=ones, v_electron_parallel=ones)
+    runaway = normal.replace(density=jnp.full((2, 2, 2), 7.0e157, dtype=jnp.float64))
+    phi = jnp.zeros((2, 2, 2), dtype=jnp.float64)
+
+    assert bool(st._state_is_valid(normal, phi))
+    assert not bool(st._state_is_valid(runaway, phi))
+    assert bool(st._state_is_valid(runaway, phi, max_abs_field=None))
+
+    def step(current, cur_phi, scale):
+        return current.replace(density=current.density + scale * 0.1), cur_phi + scale * 0.2
+
+    def loss(scale, max_abs_field):
+        carry = (jnp.zeros((), dtype=jnp.int32), normal, phi, jnp.asarray(True))
+        _done, out_state, out_phi, _ok = checked_step(step, max_abs_field=max_abs_field)(carry, scale)
+        return jnp.sum(out_state.density**2 + out_phi**2)
+
+    g_guarded = jax.jit(jax.grad(lambda s: loss(s, st.DEFAULT_MAX_ABS_FIELD)))(1.5)
+    g_unguarded = jax.jit(jax.grad(lambda s: loss(s, None)))(1.5)
+    np.testing.assert_allclose(g_guarded, g_unguarded, rtol=0.0, atol=0.0)
+
+
+@pytest.mark.parametrize("bad_max", [0, 0.0, -1.0, float("nan"), float("inf"), float("-inf"), True, False])
+def test_max_abs_field_validation_rejects_invalid_values(bad_max) -> None:
+    ones = jnp.ones((2, 2, 2), dtype=jnp.float64)
+    state = Fci4FieldState(density=ones, omega=ones, v_ion_parallel=ones, v_electron_parallel=ones)
+    phi = jnp.zeros((2, 2, 2), dtype=jnp.float64)
+
+    with pytest.raises(ValueError, match="max_abs_field"):
+        st._state_is_valid(state, phi, max_abs_field=bad_max)
+
+    with pytest.raises(ValueError, match="max_abs_field"):
+        checked_step(lambda s, p: (s, p), max_abs_field=bad_max)
+
+    with pytest.raises(ValueError, match="max_abs_field"):
+        run_stellarator_turbulence(
+            build_rotating_ellipse_geometry((4, 6, 4)), steps=1, dt=1.0e-4, seed=0, max_abs_field=bad_max,
+        )
+
+
+def test_em_guardrail_valid_run_passes() -> None:
+    geometry_ok = build_rotating_ellipse_geometry((4, 6, 4))
+    run = run_stellarator_turbulence(
+        geometry_ok, steps=1, dt=1.0e-4, seed=0,
+        physics=st.EmPhysics(electromagnetic=True, beta=1.0e-3),
+    )
+    assert run.energies is not None
+    assert np.all(np.isfinite(run.energies))
+    assert np.all(run.energies[:, 1] >= -1.0e-12)
+
+
+@pytest.mark.parametrize(
+    ("mock_energies", "match"),
+    [
+        ((1.0, -849.0, 1.0, 1.0), "negative magnetic energy"),
+        ((1.0, float("nan"), 1.0, 1.0), "non-finite electromagnetic energies"),
+        ((1.0, float("inf"), 1.0, 1.0), "non-finite electromagnetic energies"),
+    ],
+)
+def test_em_guardrail_aborts_on_invalid_em_energies(monkeypatch, mock_energies, match) -> None:
+    monkeypatch.setattr(st, "em_energies", lambda *args, **kwargs: mock_energies)
+    with pytest.raises(FloatingPointError, match=match):
+        run_stellarator_turbulence(
+            build_rotating_ellipse_geometry((4, 6, 4)), steps=1, dt=1.0e-4, seed=0,
+            physics=st.EmPhysics(electromagnetic=True, beta=1.0e-3),
+        )
