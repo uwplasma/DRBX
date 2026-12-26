@@ -30,7 +30,7 @@ if sys.argv[1] == "drop":
     fci_operators._plane_block_fits = lambda *a, **k: (False, "forced off in the test")
 states, advance = [], st.advance_checked
 
-placements, collectives = [], set()
+placements, collectives, checked_steps = [], [], {}
 
 
 def where(state):
@@ -48,12 +48,8 @@ def keep_states(*args, **kwargs):
         for line in text.splitlines():
             op = re.search(r" (all-gather|all-to-all|all-reduce|collective-permute)(?:-start)?\(", line)
             if op:
-                # JAX 0.6.2 redistributes the A_par solver's C-order reshapes by all-to-all.
-                if (jax.__version_info__[:2] < (0, 7) and sys.argv[1] == "electromagnetic"
-                        and op[1] == "all-to-all"
-                        and '/reshape"' in line and 'fci_operators.py"' in line):
-                    continue
-                collectives.add(op[1])
+                collectives.append(op[1])
+    checked_steps[args[1].density.sharding.num_devices] = args[0], args[1:3], args[4]
     out = advance(*args, **kwargs)
     placements.append(("out", where(out[0])))
     states.append({name: np.asarray(value, dtype=np.float64) for name, value in out[0].field_items()})
@@ -66,6 +62,30 @@ for mode in (False, True):
                                                physics=physics, shard_toroidal=mode, say=said.append,
                                                distributed_blocks=mode and sys.argv[1] == "distributed")
 half = len(states) // 2
+
+derivatives = []
+if sys.argv[1] == "plane_blocks":
+    rng = np.random.default_rng(2)
+    direction = [rng.standard_normal(geometry.shape) for _ in range(5)]
+
+    def derivative(count):
+        # Jacobian products of one checked step, forward along ``direction`` and in reverse from it.
+        checked, (state, phi), dt = checked_steps[count]
+        leaves, tree = jax.tree.flatten((state, phi))
+        seed = [jax.device_put(d, leaf.sharding) for d, leaf in zip(direction, leaves)]
+
+        def step(leaves):
+            _done, new, new_phi, _ok = checked((jax.numpy.zeros((), "int32"), *jax.tree.unflatten(tree, leaves),
+                                                jax.numpy.asarray(True)), dt)
+            return jax.tree.leaves((new, new_phi))
+
+        forward = jax.jvp(step, (leaves,), (seed,))[1]
+        reverse = jax.vjp(step, leaves)[1](seed)[0]
+        return [np.asarray(a) for a in forward], [np.asarray(a) for a in reverse]
+
+    one, two = derivative(1), derivative(2)
+    derivatives = [float(max(np.max(np.abs(a - b)) for a, b in zip(x, y)) / max(np.max(np.abs(a)) for a in x))
+                   for x, y in zip(one, two)]
 fields = [f for f in ("density_frames", "omega_frames", "times", "particle_content", "target_flux",
                       "apar_frames", "energies") if getattr(runs[False], f) is not None]
 print(json.dumps({
@@ -76,7 +96,8 @@ print(json.dumps({
     "split": sum("split over 2 devices" in line for line in said),
     "placements": placements[len(placements) // 2:],  # the split run's inputs and step outputs
     "steps": half,
-    "collectives": sorted(collectives),
+    "collectives": {kind: collectives.count(kind) for kind in set(collectives)},
+    "derivatives": derivatives,
 }))
 """
 
@@ -115,10 +136,30 @@ def test_split_step_matches_the_single_device_step(preconditioner):
         for slabs in fields.values():
             assert slabs == [[0, 0, 2], [1, 2, 4]], fields
     assert result["state"] <= 1e-14 and result["outputs"] <= 1e-14, result
-    # The split step exchanges halo planes and reduces scalars. Only the A_par solve still gathers.
-    gathers = {"all-gather"} if preconditioner == "electromagnetic" else set()
-    required = {"all-reduce", "collective-permute"}
-    assert required <= set(result["collectives"]) <= required | gathers, result["collectives"]
+    # Every stage exchanges its fields once each way and every operator application its one field;
+    # the rest are Krylov reductions. The four stages are unrolled on CPU and share each solve's wall source.
+    # Newer JAX merges the two directions on two devices, which halves the count.
+    # These are places in the compiled program. A loop body counts once, however often it runs.
+    collectives, solves = result["collectives"], 3 if preconditioner == "electromagnetic" else 1
+    assert set(collectives) == {"all-reduce", "collective-permute"}, collectives
+    assert collectives["collective-permute"] <= 4 * (2 + 10 * solves) + 2 * solves, collectives
+    # Forward and reverse mode, compared for the plane blocks only.
+    assert len(result["derivatives"]) == (2 if preconditioner == "plane_blocks" else 0), result["derivatives"]
+    assert all(d <= 1e-12 for d in result["derivatives"]), result["derivatives"]
+
+
+@pytest.mark.parametrize("option", [{"project_mean_zero": True}, {"target_mean_phi": 0.0}, {"pin_point": (0, 0, 0)}])
+def test_slab_solver_refuses_a_mean_or_a_pinned_cell(option):
+    from drbx.geometry import ConservativeStencilBuilder, build_rotating_ellipse_geometry
+    from drbx.geometry.fci_geometry import build_conservative_stencil_from_field
+    from drbx.native.fci_operators import PerpLaplacianInverseSolver
+
+    geometry = build_rotating_ellipse_geometry((6, 8, 4))
+    builder = ConservativeStencilBuilder(build_conservative_stencil_from_field.build_fn)
+    solver = PerpLaplacianInverseSolver(geometry, builder, **option)
+    with pytest.raises(ValueError, match=next(iter(option))):
+        solver.on_slab(None, geometry, solver.face_projectors, None)
+    assert PerpLaplacianInverseSolver(geometry, builder).on_slab(None, geometry, solver.face_projectors, None)
 
 
 class _Device:

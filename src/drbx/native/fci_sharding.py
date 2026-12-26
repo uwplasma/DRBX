@@ -15,6 +15,8 @@ extends them from operator-level tests to a full two-field RHS + RK4 step:
 - :func:`make_sharded_2field_step` returns a jitted RK4 step for the reduced
   two-field model where every stage prepares state halos (exchange plus
   periodic topology fill) before evaluating the RHS on local geometry.
+- :class:`ToroidalSlabs` splits the toroidal axis alone and runs the
+  single-device operators on slabs padded with the planes they read.
 
 The reduced two-field direct stencil path closes physical sides with
 one-sided derivative stencils and consumes no face-BC payload, matching the
@@ -445,6 +447,72 @@ def _make_prepared_local_stencil_builder(
         )
 
     return LocalStencilBuilder(_build)
+
+
+class ToroidalSlabs:
+    """The toroidal planes split over ``devices``, each block padded with the wrapped planes it reads.
+
+    The perpendicular Laplacian reads planes k +- 2 and the direct stencils
+    k +- 1, so a single-device operator applied to a slab with two extra
+    planes per side is exact on the owned planes. Its periodic closure in z
+    only reaches the pad, which :meth:`trim` drops. :meth:`pad`, :meth:`trim`
+    and :meth:`all` run inside a ``shard_map`` over ``mesh``.
+    """
+
+    axis = "z"
+    reach = 2
+
+    def __init__(self, nz: int, devices) -> None:
+        self.nz, self.count = int(nz), len(devices)
+        self.owned = self.nz // self.count
+        if self.nz % self.count or self.owned < self.reach:
+            raise ValueError(f"{nz} toroidal planes over {self.count} devices: each needs the same number, "
+                             f"at least {self.reach}")
+        self.mesh = Mesh(np.asarray(devices), (self.axis,))
+
+    def split(self, geometry: FciGeometry3D, *fields):
+        """The padded slabs of ``(geometry, *fields)`` as ``(leaves, specs, treedef)``.
+
+        Unflattening a device's leaves inside ``shard_map`` gives its slab.
+        Arrays with three or more axes hold z cells or z faces on the third.
+        """
+
+        z = geometry.grid.z
+        leaves, treedef = jax.tree.flatten((geometry, *fields))
+        placed, specs = [], []
+        for leaf in leaves:
+            on_grid = leaf is z.centers or leaf is z.faces
+            spec = P(self.axis) if on_grid else P(None, None, self.axis) if leaf.ndim >= 3 else P()
+            if len(spec):
+                extra = leaf.shape[len(spec) - 1] - self.nz  # 1 on faces
+                planes = np.concatenate([np.arange(-self.reach, self.owned + self.reach + extra) + i * self.owned
+                                         for i in range(self.count)])
+                leaf = jnp.take(leaf, planes % self.nz, axis=len(spec) - 1)
+                if on_grid:
+                    leaf = leaf + planes // self.nz * (z.faces[-1] - z.faces[0])
+            placed.append(jax.device_put(leaf, NamedSharding(self.mesh, spec)))
+            specs.append(spec)
+        return placed, specs, treedef
+
+    def pad(self, tree):
+        """Add the neighbours' planes to every owned field of ``tree`` in one exchange per direction."""
+
+        leaves, treedef = jax.tree.flatten(tree)
+        fields = jnp.stack(leaves)
+        ring = range(self.count)
+        below = jax.lax.ppermute(fields[..., -self.reach:], self.axis, [(i, (i + 1) % self.count) for i in ring])
+        above = jax.lax.ppermute(fields[..., :self.reach], self.axis, [(i, (i - 1) % self.count) for i in ring])
+        return jax.tree.unflatten(treedef, list(jnp.concatenate((below, fields, above), axis=-1)))
+
+    def trim(self, tree):
+        """The owned planes of every padded cell field of ``tree``."""
+
+        return jax.tree.map(lambda a: a[:, :, self.reach:-self.reach], tree)
+
+    def all(self, flag: jnp.ndarray) -> jnp.ndarray:
+        """Whether ``flag`` holds on every device."""
+
+        return jax.lax.pmin(flag.astype(jnp.int32), self.axis) > 0
 
 
 @dataclass(frozen=True)

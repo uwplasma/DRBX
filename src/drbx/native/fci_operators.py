@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import copy
 import os
 import warnings
 from functools import partial
@@ -2041,6 +2042,14 @@ def _warn_skipped(reason: str) -> None:
                   stacklevel=3)
 
 
+def _solve_flat_planes(solve_planes, shape: tuple[int, int, int], flat: jnp.ndarray) -> jnp.ndarray:
+    """Apply a batched solve over toroidal planes to a field flattened as (x, y, z)."""
+
+    nx, ny, nz = shape
+    planes_first = jnp.moveaxis(jnp.reshape(flat, shape), 2, 0).reshape(nz, nx * ny)
+    return jnp.ravel(jnp.moveaxis(solve_planes(planes_first).reshape(nz, nx, ny), 0, 2))
+
+
 def build_plane_block_preconditioner(
     apply_operator,
     shape: tuple[int, int, int],
@@ -2179,8 +2188,7 @@ def build_plane_block_preconditioner(
         solve_planes = partial(lu_solve, factors)
 
     def precondition(flat: jnp.ndarray) -> jnp.ndarray:
-        planes_first = jnp.moveaxis(jnp.reshape(flat, shape), 2, 0).reshape(nz, plane)
-        return jnp.ravel(jnp.moveaxis(solve_planes(planes_first).reshape(nz, nx, ny), 0, 2))
+        return _solve_flat_planes(solve_planes, (nx, ny, nz), flat)
 
     precondition.blocks = inverses if inverse else factors  # what the solver holds, for inspection
     return precondition
@@ -2260,6 +2268,7 @@ class PerpLaplacianInverseSolver:
         # build_plane_block_preconditioner); set it before the first solve.
         self.plane_preconditioner = None
         self.plane_major = False
+        self.slabs = None  # set by on_slab
         self.gmres_debug = bool(gmres_debug)
         self.check_residual = bool(check_residual)
         # With require_converged every GMRES call that misses its tolerance returns NaN:
@@ -2275,6 +2284,33 @@ class PerpLaplacianInverseSolver:
         self._solve_lifted_jit = jax.jit(self._solve_lifted_impl, static_argnums=(7,))
         self._solve_fast_jit = jax.jit(self._solve_fast_impl, static_argnums=(4,))
 
+    def on_slab(self, slabs, geometry, face_projectors, blocks) -> "PerpLaplacianInverseSolver":
+        """This solver on one padded slab of a :class:`ToroidalSlabs` split, for use inside its ``shard_map``.
+
+        ``geometry`` and ``face_projectors`` cover the padded slab and ``blocks``
+        holds the inverse plane blocks of the owned planes, or None. The Krylov
+        vectors hold owned planes only. Each operator application exchanges
+        the pad once, and the inner products are summed over the devices.
+        Fields passed to and returned by a solve are padded. A mean or a pinned
+        cell would be taken on each slab instead of the whole field, so solvers
+        with ``project_mean_zero``, ``target_mean_phi`` or ``pin_point`` are refused.
+        """
+
+        refused = [name for name, used in (("project_mean_zero", self.project_mean_zero),
+                                           ("target_mean_phi", self.target_mean_phi is not None),
+                                           ("pin_point", self.pin_point is not None)) if used]
+        if refused:
+            raise ValueError(f"a solver with {', '.join(refused)} cannot run on toroidal slabs")
+        local = copy.copy(self)
+        local.slabs, local.geometry, local.face_projectors = slabs, geometry, face_projectors
+        local.regular_face_geometry = RegularFaceGeometry3D.unit(geometry)
+        local.plane_major = False
+        if blocks is not None:
+            shape = (*geometry.shape[:2], blocks.shape[0])
+            local.plane_preconditioner = partial(
+                _solve_flat_planes, partial(jnp.einsum, "kij,kj->ki", blocks), shape)
+        return local
+
     def _apply_A(
         self,
         phi: jnp.ndarray,
@@ -2283,6 +2319,8 @@ class PerpLaplacianInverseSolver:
         project_mean_zero: bool,
     ) -> jnp.ndarray:
         values = jnp.asarray(phi, dtype=jnp.float64)
+        if self.slabs is not None:
+            values = self.slabs.pad(values)
         if project_mean_zero:
             values = _remove_weighted_mean(values, self.geometry)
         local = self.stencil_builder(
@@ -2308,7 +2346,7 @@ class PerpLaplacianInverseSolver:
             result = result + self.regularization_epsilon * values
         if project_mean_zero:
             result = _remove_weighted_mean(result, self.geometry)
-        return result
+        return result if self.slabs is None else self.slabs.trim(result)
 
 
     def _gmres_flat(self, apply_A, rhs: jnp.ndarray, guess: jnp.ndarray) -> tuple[jnp.ndarray, jnp.ndarray]:
@@ -2325,6 +2363,7 @@ class PerpLaplacianInverseSolver:
         """
 
         shape = rhs.shape
+        slabs = getattr(self, "slabs", None)
 
         # Contiguous z slabs must stay contiguous in Arnoldi vectors. In
         # C order the z indices interleave and XLA can gather every matvec.
@@ -2370,6 +2409,7 @@ class PerpLaplacianInverseSolver:
                 rtol=self.tol,
                 atol=0.0,
                 max_restarts=max_restarts,
+                **({} if slabs is None else {"axis_name": slabs.axis}),
             )
             x = solution.x
             if self.require_converged:
@@ -2379,6 +2419,8 @@ class PerpLaplacianInverseSolver:
                 # right-hand side has the exact solution 0 (its tolerance is 0,
                 # which a nonzero x0 cannot meet); a missed tolerance gives NaN.
                 zero = jnp.all(target == 0)
+                if slabs is not None:
+                    zero = slabs.all(zero)
                 x = jnp.where(zero, jnp.zeros_like(x), jnp.where(solution.converged, x, jnp.nan))
             return x, jnp.asarray(solution.iterations, dtype=jnp.int32)
 
@@ -2786,6 +2828,9 @@ class PerpLaplacianInverseSolver:
             # Inside an outer jit, trace the body directly: a nested jit of
             # this bound method would compile the solver's arrays in as
             # constants instead of letting the caller pass them in.
+            if self.slabs is not None:
+                owned, guess = self.slabs.trim((rhs, phi_guess))
+                return self.slabs.pad(self._solve_fast_impl(owned, guess, face_bc, cut_wall_bc, throw))
             if isinstance(rhs, jax.core.Tracer):
                 return self._solve_fast_impl(rhs, phi_guess, face_bc, cut_wall_bc, throw)
             return self._solve_fast_jit(rhs, phi_guess, face_bc, cut_wall_bc, throw)
