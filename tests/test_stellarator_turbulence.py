@@ -527,14 +527,7 @@ def test_max_abs_field_validation_rejects_invalid_values(bad_max) -> None:
         )
 
 
-def test_em_guardrail_warns_nz_gt_nx_and_valid_run_passes() -> None:
-    geometry_warn = build_rotating_ellipse_geometry((4, 6, 6))
-    with pytest.warns(UserWarning, match="nz=6 > nx=4"):
-        run_stellarator_turbulence(
-            geometry_warn, steps=1, dt=1.0e-4, seed=0,
-            physics=st.EmPhysics(electromagnetic=True, beta=1.0e-3),
-        )
-
+def test_em_guardrail_valid_run_passes() -> None:
     geometry_ok = build_rotating_ellipse_geometry((4, 6, 4))
     run = run_stellarator_turbulence(
         geometry_ok, steps=1, dt=1.0e-4, seed=0,

@@ -29,7 +29,6 @@ from __future__ import annotations
 
 import math
 import time
-import warnings
 from functools import partial
 from typing import Callable, Literal, NamedTuple
 
@@ -609,9 +608,8 @@ def run_stellarator_turbulence(geometry: FciGeometry3D, *, steps: int, dt: float
     ``max_abs_field`` caps the maximum allowed field magnitude on every step
     for both electrostatic and electromagnetic runs (defaults to
     :data:`DEFAULT_MAX_ABS_FIELD`; must be ``None`` or a finite positive
-    number). For electromagnetic runs, a heuristic ``UserWarning`` is emitted
-    when ``nz > nx``, and frame energies are checked for finiteness and
-    non-negative magnetic energy at recorded frames only (every
+    number). For electromagnetic runs, frame energies are checked for
+    finiteness and non-negative magnetic energy at recorded frames only (every
     ``frame_stride`` steps plus ``t = 0``).
     """
 
@@ -642,14 +640,6 @@ def run_stellarator_turbulence(geometry: FciGeometry3D, *, steps: int, dt: float
 
     closure = build_fci_em_closure(geometry, physics, conservative_stencil_builder=conservative_builder,
                                    face_projectors=projectors)
-    # Heuristic warning: nz > nx on the non-SBP A_par Laplacian can be indefinite.
-    if closure is not None and geometry.shape[2] > geometry.shape[0]:
-        warnings.warn(
-            f"Electromagnetic run with nz={geometry.shape[2]} > nx={geometry.shape[0]} on the non-SBP A_par "
-            "Laplacian can produce negative eigenvalues and runaway EM states; prefer nz <= nx.",
-            UserWarning,
-            stacklevel=2,
-        )
     temperature = jnp.full(geometry.shape, TEMPERATURE)
     jacobian = np.asarray(geometry.cell_metric.J)
     state = multi_mode_state(geometry, amplitude=amplitude, seed=seed)
