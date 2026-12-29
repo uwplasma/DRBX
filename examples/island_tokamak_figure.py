@@ -8,7 +8,8 @@ amplitudes, island width checked against W = 4 sqrt(eps / (m |iota'|))), ``evolu
     PYTHONPATH=src python examples/island_tokamak_figure.py
 
 Writes ``output/island_tokamak/``; set ``OUT_DIR = Path("docs/media")`` to regenerate the
-documentation media (only from a production npz).
+documentation media (only from a production npz). The matching CLI deck for the
+island-chain geometry is ``examples/inputs/island_divertor.toml``.
 """
 
 from __future__ import annotations
@@ -485,7 +486,7 @@ for name in FIGURES:
     if name != "poincare" and not NPZ_PATH.exists():
         print(f"[{name}] skipped: {NPZ_PATH} missing (run island_tokamak_profiles.py)")
         continue
-    print(f"[{name}] rendering into {OUT_DIR}/ ...", flush=True)
+    print(f"[{name}] rendering into {OUT_DIR}/ ...")
     {"poincare": lambda: fig_poincare(), "evolution": lambda: fig_evolution(NPZ_PATH),
      "3d": lambda: fig_3d(NPZ_PATH, EPS_RUN),
      "dashboard": lambda: fig_dashboard(NPZ_PATH, EPS_RUN)}[name]()
