@@ -9,7 +9,10 @@ amplitudes, island width checked against W = 4 sqrt(eps / (m |iota'|))), ``evolu
 
 Writes ``output/island_tokamak/``; set ``OUT_DIR = Path("docs/media")`` to regenerate the
 documentation media (only from a production npz). The matching CLI deck for the
-island-chain geometry is ``examples/inputs/island_divertor.toml``.
+There is no TOML deck for this tokamak case, and the data come from
+examples/island_tokamak_profiles.py. For a related open-field-line stellarator
+island-divertor example with different resonances, see
+examples/inputs/island_divertor.toml.
 """
 
 from __future__ import annotations
