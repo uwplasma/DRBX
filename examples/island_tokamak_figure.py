@@ -8,7 +8,8 @@ amplitudes, island width checked against W = 4 sqrt(eps / (m |iota'|))), ``evolu
     PYTHONPATH=src python examples/island_tokamak_figure.py
 
 Writes ``output/island_tokamak/``; set ``OUT_DIR = Path("docs/media")`` to regenerate the
-documentation media (only from a production npz). The matching CLI deck for the
+documentation media (only from a production npz).
+
 There is no TOML deck for this tokamak case, and the data come from
 examples/island_tokamak_profiles.py. For a related open-field-line stellarator
 island-divertor example with different resonances, see
