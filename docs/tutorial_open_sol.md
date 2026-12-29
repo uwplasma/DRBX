@@ -18,7 +18,7 @@ The equations for each stage are on
 
 ## Step 1 — the open flux tube and the two-point steady state
 
-![Open SOL flux tube](media/open_sol_flux_tube.png)
+![Open SOL flux tube](media/open_sol_flux_tube.webp)
 
 An "open" geometry is one whose field lines terminate on material targets.
 In `drbx` that is a property of the FCI maps, not a special coordinate
@@ -83,7 +83,7 @@ PYTHONPATH=src python examples/sol/open_sol_flux_tube.py
 
 ## Step 2 — neutrals, recycling, and the onset of detachment
 
-![Recycling SOL](media/recycling_sol.png)
+![Recycling SOL](media/recycling_sol.webp)
 
 Real targets are not perfect absorbers: most of the ion flux returns as
 neutral gas, which diffuses upstream, ionizes where the plasma is hot, and
@@ -171,7 +171,7 @@ The steady state is differentiable through the implicit-function theorem, so
 iteration on \(T_t(n_{\mathrm{up}})\) with the exact sensitivity from the
 converged state (no differentiation through the pseudo-time iterations):
 
-![Detachment control](media/detachment_control.png)
+![Detachment control](media/detachment_control.webp)
 
 See [`examples/autodiff/detachment_control.py`](../examples/autodiff/detachment_control.py)
 and the write-up on [Neutrals and Recycling](neutrals_recycling.md). Gates for

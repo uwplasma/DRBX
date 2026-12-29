@@ -33,11 +33,11 @@ related JAX solver papers).
 
 ## Linear Dispersion And Turbulence
 
-![Linear dispersion benchmark](media/linear_dispersion.png)
+![Linear dispersion benchmark](media/linear_dispersion.webp)
 
-![Linearized DRB survey](media/linear_drb_survey.png)
+![Linearized DRB survey](media/linear_drb_survey.webp)
 
-![Drift-wave turbulence](media/drift_wave_turbulence.gif)
+![Drift-wave turbulence](media/drift_wave_turbulence.webp)
 
 Every analytic limit of the dispersion operators is reproduced to
 1e-12–1e-16 in `tests/test_linear_dispersion.py`, and the nonlinear
@@ -57,15 +57,15 @@ tests. Details: [Fluid 1D MMS Convergence](fluid_1d_mms_convergence.md).
 
 ## Open SOL, Recycling, Detachment
 
-![Open SOL flux tube](media/open_sol_flux_tube.png)
+![Open SOL flux tube](media/open_sol_flux_tube.webp)
 
-![Recycling SOL](media/recycling_sol.png)
+![Recycling SOL](media/recycling_sol.webp)
 
 ![B6 SD1D scan](media/b6_detachment.png)
 
 The 1D model is also compared with Hermes-3 on five grids at three operating points (grid-converged, pinned versions, swap tests of the sheath closure): [`benchmarks/hermes3_1d/README.md`](../benchmarks/hermes3_1d/README.md). The remaining difference is +3.4% in `n_up` and +5% in `T_t` at equal recycled-neutral energy and is not yet attributed to a process.
 
-![Detachment control](media/detachment_control.png)
+![Detachment control](media/detachment_control.webp)
 
 The open-slab two-point steady state, the coupled recycling SOL with the
 hermes-3 AMJUEL reactions, the SD1D-matched 13.6 eV scan, and gradient-based
@@ -77,7 +77,7 @@ target-temperature control. Gates: `tests/test_open_field_line_sol.py`,
 
 ## Rotating-Ellipse FCI
 
-![Rotating-ellipse FCI](media/rotating_ellipse_fci.png)
+![Rotating-ellipse FCI](media/rotating_ellipse_fci.webp)
 
 The classical rotating-ellipse (`l = 2`) stellarator — the canonical minimal
 non-axisymmetric field. Its metric is built by automatic differentiation of
@@ -93,7 +93,7 @@ PYTHONPATH=src python examples/stellarator/rotating_ellipse_fci.py
 
 ## Stellarator Turbulence And Geometry
 
-![Stellarator turbulence summary](media/stellarator_turbulence_summary.png)
+![Stellarator turbulence summary](media/stellarator_turbulence_summary.webp)
 
 ![Island divertor](media/island_divertor.png)
 
@@ -143,11 +143,11 @@ Details and commands: [Autodiff And Scaling Examples](autodiff_and_scaling_examp
 
 ## Performance Evidence
 
-![Turbulence performance](media/performance.png)
+![Turbulence performance](media/performance.webp)
 
-![Differentiation methods](media/differentiation_methods.png)
+![Differentiation methods](media/differentiation_methods.webp)
 
-![Strong scaling](media/strong_scaling.png)
+![Strong scaling](media/strong_scaling.webp)
 
 ![Fixed-work diffusion scaling](media/strong_scaling_diffusion.png)
 

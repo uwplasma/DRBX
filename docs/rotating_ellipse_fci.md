@@ -8,7 +8,7 @@ flux-coordinate-independent (FCI) parallel operators are correct on a genuinely
 three-dimensional field, and it is the flagship non-axisymmetric benchmark in
 `drbx`.
 
-![Rotating-ellipse FCI](media/rotating_ellipse_fci.png)
+![Rotating-ellipse FCI](media/rotating_ellipse_fci.webp)
 
 ## Geometry
 
@@ -80,7 +80,7 @@ interchange mechanism that moves a filament -- and because the flux surfaces
 rotate with the toroidal angle, the filament evolves differently in each
 toroidal plane.
 
-![Seeded filament on the rotating ellipse](media/rotating_ellipse_filament.png)
+![Seeded filament on the rotating ellipse](media/rotating_ellipse_filament.webp)
 
 The figure shows, in physical `(R, Z)` cross-sections at three toroidal angles
 (each a differently oriented ellipse), the seeded density blob, the evolved

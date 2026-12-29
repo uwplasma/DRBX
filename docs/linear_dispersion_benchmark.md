@@ -36,7 +36,7 @@ Two entry points, one engine:
 
 ## Regimes and literature anchors
 
-![Linear DRB survey](media/linear_drb_survey.png)
+![Linear DRB survey](media/linear_drb_survey.webp)
 
 | Regime | Physics | Analytic limit reproduced | Reference |
 |---|---|---|---|

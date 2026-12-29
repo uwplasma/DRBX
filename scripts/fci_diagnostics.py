@@ -1,10 +1,10 @@
-"""Phase A diagnostics of docs/plan.md for the HSX FCI backend (diagnosis only, no model change).
+"""Diagnostics for the HSX FCI backend (diagnosis only, no model change).
 
 Edit the constants and run ``python scripts/fci_diagnostics.py``.  The script runs the deck up to the
 point where the sharded model can be built, captures that model and then reports
 
 A1  adjointness of the parallel operator pairs (G, D) as dense matrices, spectra of the linearised Ve-Te
-    and Ve-phi-omega blocks with and without the sheath rows (advection and heat-blob tests: see plan.md);
+    and Ve-phi-omega blocks with and without the sheath rows (advection and heat-blob tests);
 A2  host synchronisations and callbacks of one step;
 A3  electron energy rates of the state, term by term;
 A4 (sheath heat transmission) is tests/test_sheath_heat_transmission.py.

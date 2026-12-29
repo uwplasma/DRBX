@@ -7,7 +7,7 @@ and `z = L_parallel`, where a Bohm sheath drains the plasma at the sound speed.
 This is the open-field-line counterpart to the closed flux tubes (rotating
 ellipse, shifted torus, Hasegawa-Wakatani flux tube).
 
-![Open-field-line SOL flux tube](media/open_sol_flux_tube.png)
+![Open-field-line SOL flux tube](media/open_sol_flux_tube.webp)
 
 ## Geometry — open field lines
 

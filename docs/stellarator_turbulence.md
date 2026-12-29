@@ -12,13 +12,13 @@ In three dimensions — the cutaway torus colored by the evolving density
 fluctuation, and the field-line topology (closed core in blue, open
 scrape-off-layer lines ending on the limiter in red):
 
-![Stellarator turbulence in 3D](media/stellarator_3d_turbulence.gif)
+![Stellarator turbulence in 3D](media/stellarator_3d_turbulence.webp)
 
 ![Closed and open field lines in 3D](media/stellarator_3d_field_lines.png)
 
 | Closed field lines | Open field lines (limiter SOL) |
 |---|---|
-| ![Stellarator turbulence, closed](media/stellarator_turbulence_closed.gif) | ![Stellarator SOL turbulence, open](media/stellarator_turbulence_open.gif) |
+| ![Stellarator turbulence, closed](media/stellarator_turbulence_closed.webp) | ![Stellarator SOL turbulence, open](media/stellarator_turbulence_open.webp) |
 
 ## Open field lines: the limiter
 
@@ -31,7 +31,7 @@ exactly the scrape-off-layer surfaces, and the Bohm sheath closure
 figure of the demo shows the consequence: with the same seed, the open run
 loses particle content through the limiter while the closed run conserves it.
 
-![Stellarator turbulence summary](media/stellarator_turbulence_summary.png)
+![Stellarator turbulence summary](media/stellarator_turbulence_summary.webp)
 
 ## What is checked
 

@@ -11,7 +11,7 @@ line by line, explaining every parameter choice. The governing equations are on
 [Models and Governing Equations](models_and_equations.md); the physics context
 is on [Drift-Wave Turbulence](drift_wave_turbulence.md).
 
-![Drift-wave turbulence movie](media/drift_wave_turbulence.gif)
+![Drift-wave turbulence movie](media/drift_wave_turbulence.webp)
 
 ## 1. Imports and float64
 

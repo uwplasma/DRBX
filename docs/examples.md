@@ -25,7 +25,7 @@ inputs, outputs, source modules, tests, and documentation page, see
 | [`examples/tokamak/drift_wave_turbulence.py`](../examples/tokamak/drift_wave_turbulence.py) | Hasegawa-Wakatani turbulence from noise: instability growth, outward particle flux, vorticity movie. [Tutorial](tutorial_hasegawa_wakatani.md). |
 | [`examples/tokamak/drift_wave_inverse_design.py`](../examples/tokamak/drift_wave_inverse_design.py) | Autodiff *through* the turbulence: transport sensitivities vs finite differences, gradient-descent recovery of the drive. |
 
-![Drift-wave turbulence](media/drift_wave_turbulence.gif)
+![Drift-wave turbulence](media/drift_wave_turbulence.webp)
 
 ## Electromagnetic
 
@@ -48,7 +48,7 @@ inputs, outputs, source modules, tests, and documentation page, see
 | [`examples/neutrals/fig3_conservation.py`](../examples/neutrals/fig3_conservation.py) | README figure: wall-face conservation ledger of the 16^3 HSX run, from the saved run logs. |
 | [`examples/neutrals/fig4_rates.py`](../examples/neutrals/fig4_rates.py) | README figure: AMJUEL 2020 ionisation, charge-exchange and recombination rates against the SD1D fits. |
 
-![Open SOL flux tube](media/open_sol_flux_tube.png)
+![Open SOL flux tube](media/open_sol_flux_tube.webp)
 
 ## Stellarator (3D FCI, closed and open)
 
@@ -61,7 +61,7 @@ inputs, outputs, source modules, tests, and documentation page, see
 | [`examples/stellarator/stellarator_3d_render.py`](../examples/stellarator/stellarator_3d_render.py) | 3D rendering of turbulence on traced flux surfaces. |
 | [`examples/stellarator/fci_differentiable.py`](../examples/stellarator/fci_differentiable.py) | Gradients through the FCI geometry and reduced dynamics ([details](stellarator_fci_differentiable.md)). |
 
-![Stellarator turbulence summary](media/stellarator_turbulence_summary.png)
+![Stellarator turbulence summary](media/stellarator_turbulence_summary.webp)
 
 ## Benchmarks
 
@@ -86,7 +86,7 @@ inputs, outputs, source modules, tests, and documentation page, see
 | [`examples/autodiff_diffusion_inverse_design.py`](../examples/autodiff_diffusion_inverse_design.py) | Gradient-based inverse-design loop. |
 | [`examples/strong_scaling_diffusion.py`](../examples/strong_scaling_diffusion.py) | Fixed-work CPU/GPU process-group scaling on a differentiable objective. |
 
-![Detachment control](media/detachment_control.png)
+![Detachment control](media/detachment_control.webp)
 
 ## Native runtime (TOML decks)
 

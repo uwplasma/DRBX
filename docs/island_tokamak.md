@@ -5,7 +5,7 @@ tokamak-like configuration with a single internal magnetic-island chain, and
 `examples/island_tokamak_figure.py` renders every figure and movie on this
 page from its outputs.
 
-![3-D geometry and final state](media/island_tokamak_3d.png)
+![3-D geometry and final state](media/island_tokamak_3d.webp)
 
 ## The configuration
 
@@ -28,7 +28,7 @@ cross-section rings are colored by the final simulated density.
 Poincare sections of the traced field reproduce the textbook island
 structure quantitatively:
 
-![Poincare sections and width scaling](media/island_tokamak_poincare.png)
+![Poincare sections and width scaling](media/island_tokamak_poincare.webp)
 
 * the chain sits exactly at `iota = n/m` (dashed line);
 * the analytic pendulum-model separatrix (red), with no fitted parameter,
@@ -72,7 +72,7 @@ evolving turbulent radial particle-flux profile
 `Gamma_r = <n~ v~_r>`, and the fluctuation-energy and sinks/source
 traces with a time cursor.
 
-![Evolution summary](media/island_tokamak_evolution.png)
+![Evolution summary](media/island_tokamak_evolution.webp)
 
 ![2-D cross-section movie](media/island_tokamak_evolution.gif)
 

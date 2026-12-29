@@ -11,11 +11,11 @@ means. Developers and reviewers should be able to trace every advertised
 feature to source code, validation tests, algorithm notes, and capability
 boundaries.
 
-![Drift-wave turbulence](media/drift_wave_turbulence.gif)
+![Drift-wave turbulence](media/drift_wave_turbulence.webp)
 
-![Stellarator SOL turbulence (open field lines)](media/stellarator_turbulence_open.gif)
+![Stellarator SOL turbulence (open field lines)](media/stellarator_turbulence_open.webp)
 
-![Stellarator 3D turbulence](media/stellarator_3d_turbulence.gif)
+![Stellarator 3D turbulence](media/stellarator_3d_turbulence.webp)
 
 ## Start Here
 
