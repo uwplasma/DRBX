@@ -220,7 +220,7 @@ python examples/geometry-3D/essos-field-lines/closed_open_vacuum_poincare.py
 
 Four-field turbulence on the Landreman-Paul precise-QA field
 ([`landreman_paul_turbulence.py`](examples/stellarator/landreman_paul_turbulence.py))
-additionally needs the QA `wout` from an ESSOS checkout:
+also needs the QA `wout` from an ESSOS checkout:
 `DRBX_ESSOS_ROOT=/path/to/ESSOS python examples/stellarator/landreman_paul_turbulence.py`.
 
 ## Sheath-bounded SOL, neutrals and detachment
@@ -395,7 +395,7 @@ the geometry bundle is described in
 first run is `drbx run examples/inputs/hsx_fci_blob.toml`, which builds a 16^3
 geometry from the shipped coils and vessel (about 4 min on a laptop). The default
 HSX deck is verified to t = 0.6 at 16^3, and at 32^3 with
-`sheath_potential = "current"`.
+`sheath_potential = "current"` ([docs/plan.md](docs/plan.md), C3a).
 
 The movie is the default 32^3 HSX deck with `sheath_potential = "current"` (800
 steps, t = 0 to 0.6 in L_ref/c_s, about 40 min on a laptop CPU). It shows
