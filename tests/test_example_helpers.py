@@ -61,6 +61,37 @@ def test_restart_segment_paths_and_stitch_portable_histories(tmp_path: Path) -> 
     assert np.allclose(stitched["variables"]["Nh"][3], 1.5)
 
 
+def test_stitch_portable_histories_rejects_invalid_seams_and_segments() -> None:
+    def _seg(ts: list[float], keys: tuple[str, ...] = ("Nh",)) -> dict[str, object]:
+        return {
+            "time_points": ts,
+            "variables": {k: np.ones((len(ts), 2, 2, 1)) for k in keys},
+        }
+
+    # Disjoint segments [0, 1] + [2, 3]
+    with pytest.raises(ValueError, match="exact restart seam"):
+        stitch_portable_histories(_seg([0.0, 1.0]), _seg([2.0, 3.0]))
+
+    # Overlapping segments [0, 1] + [0.5, 2]
+    with pytest.raises(ValueError, match="exact restart seam"):
+        stitch_portable_histories(_seg([0.0, 1.0]), _seg([0.5, 2.0]))
+
+    # Mismatched variable keys
+    with pytest.raises(ValueError, match="variable keys mismatch"):
+        stitch_portable_histories(_seg([0.0, 1.0], ("Nh",)), _seg([1.0, 2.0], ("Nh", "Ph")))
+
+    # Non-increasing / empty / non-finite / mismatched time-axis length
+    with pytest.raises(ValueError, match="strictly increasing"):
+        stitch_portable_histories(_seg([0.0, 1.0, 1.0]), _seg([1.0, 2.0]))
+    with pytest.raises(ValueError, match="nonempty 1-D"):
+        stitch_portable_histories(_seg([]), _seg([0.0, 1.0]))
+    with pytest.raises(ValueError, match="finite"):
+        stitch_portable_histories(_seg([0.0, float("nan")]), _seg([1.0, 2.0]))
+    bad_len = {"time_points": [0.0, 1.0], "variables": {"Nh": np.ones((3, 2, 2, 1))}}
+    with pytest.raises(ValueError, match="leading axis"):
+        stitch_portable_histories(bad_len, _seg([1.0, 2.0]))
+
+
 def test_model_selection_guide_helpers(tmp_path: Path, capsys) -> None:
     summaries = write_model_selection_artifacts(tmp_path)
     assert len(summaries) == 2

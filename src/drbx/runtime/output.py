@@ -387,27 +387,50 @@ def restart_segment_paths(case_name: str, output_dir: str | Path) -> dict[str, P
     }
 
 
+def _validate_history_segment(payload: Mapping[str, Any], label: str) -> tuple[np.ndarray, dict[str, np.ndarray]]:
+    times = np.asarray(payload["time_points"], dtype=np.float64)
+    if times.ndim != 1 or times.size == 0:
+        raise ValueError(f"{label} time_points must be a nonempty 1-D array, got shape {times.shape}")
+    if not np.all(np.isfinite(times)):
+        raise ValueError(f"{label} time_points must be finite")
+    if times.size > 1 and not np.all(np.diff(times) > 0.0):
+        raise ValueError(f"{label} time_points must be strictly increasing")
+    variables: dict[str, np.ndarray] = {}
+    for name, raw in payload["variables"].items():
+        arr = np.asarray(raw, dtype=np.float64)
+        if arr.ndim < 1 or arr.shape[0] != times.size:
+            raise ValueError(
+                f"{label} variable {name!r} leading axis ({arr.shape}) must match time_points length ({times.size})"
+            )
+        variables[name] = arr
+    return times, variables
+
+
 def stitch_portable_histories(
     first_payload: Mapping[str, Any],
     resumed_payload: Mapping[str, Any],
     *,
     case_name: str | None = None,
 ) -> dict[str, Any]:
-    """Concatenate sequential portable array payloads, dropping the repeated boundary point."""
+    """Concatenate sequential portable array payloads sharing an exact restart seam."""
 
-    first_times = np.asarray(first_payload["time_points"], dtype=np.float64)
-    resumed_times = np.asarray(resumed_payload["time_points"], dtype=np.float64)
-    stitched_times = np.concatenate([first_times, resumed_times[1:]], axis=0)
-    stitched_variables: dict[str, np.ndarray] = {}
-    for name, first_values in first_payload["variables"].items():
-        resumed_values = resumed_payload["variables"][name]
-        stitched_variables[name] = np.concatenate(
-            [
-                np.asarray(first_values, dtype=np.float64),
-                np.asarray(resumed_values, dtype=np.float64)[1:],
-            ],
-            axis=0,
+    first_times, first_vars = _validate_history_segment(first_payload, "first_payload")
+    resumed_times, resumed_vars = _validate_history_segment(resumed_payload, "resumed_payload")
+    if set(first_vars) != set(resumed_vars):
+        raise ValueError(
+            f"variable keys mismatch between segments: {sorted(first_vars)} vs {sorted(resumed_vars)}"
         )
+    if not np.isclose(resumed_times[0], first_times[-1], rtol=1e-12, atol=1e-12):
+        raise ValueError(
+            f"segments must share an exact restart seam: first ends at {first_times[-1]!r}, "
+            f"resumed starts at {resumed_times[0]!r}"
+        )
+
+    stitched_times = np.concatenate([first_times, resumed_times[1:]], axis=0)
+    stitched_variables: dict[str, np.ndarray] = {
+        name: np.concatenate([first_vars[name], resumed_vars[name][1:]], axis=0)
+        for name in first_vars
+    }
     stitched = dict(first_payload)
     if case_name is not None:
         stitched["case_name"] = case_name
