@@ -72,9 +72,11 @@ def test_stitch_portable_histories_rejects_invalid_seams_and_segments() -> None:
     with pytest.raises(ValueError, match="exact restart seam"):
         stitch_portable_histories(_seg([0.0, 1.0]), _seg([2.0, 3.0]))
 
-    # Overlapping segments [0, 1] + [0.5, 2]
+    # Overlapping segments [0, 1] + [0.5, 2] and near-seam overlap [0, 1] + [1 - 5e-13, 1, 2]
     with pytest.raises(ValueError, match="exact restart seam"):
         stitch_portable_histories(_seg([0.0, 1.0]), _seg([0.5, 2.0]))
+    with pytest.raises(ValueError, match="exact restart seam"):
+        stitch_portable_histories(_seg([0.0, 1.0]), _seg([1.0 - 5e-13, 1.0, 2.0]))
 
     # Mismatched variable keys
     with pytest.raises(ValueError, match="variable keys mismatch"):

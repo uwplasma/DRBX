@@ -420,7 +420,7 @@ def stitch_portable_histories(
         raise ValueError(
             f"variable keys mismatch between segments: {sorted(first_vars)} vs {sorted(resumed_vars)}"
         )
-    if not np.isclose(resumed_times[0], first_times[-1], rtol=1e-12, atol=1e-12):
+    if float(resumed_times[0]) != float(first_times[-1]):
         raise ValueError(
             f"segments must share an exact restart seam: first ends at {first_times[-1]!r}, "
             f"resumed starts at {resumed_times[0]!r}"
