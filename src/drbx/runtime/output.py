@@ -1,9 +1,10 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Mapping
+from typing import Any
 
 import numpy as np
 
@@ -372,3 +373,45 @@ def _jsonify_event_value(value: Any) -> Any:
     if isinstance(value, (list, tuple)):
         return [_jsonify_event_value(item) for item in value]
     return value
+
+
+def restart_segment_paths(case_name: str, output_dir: str | Path) -> dict[str, Path]:
+    """Return standard summary, arrays, restart, and log artifact paths for one CLI run."""
+
+    root = Path(output_dir)
+    return {
+        "summary": root / f"{case_name}_summary.json",
+        "arrays": root / f"{case_name}_arrays.npz",
+        "restart": root / f"{case_name}_restart.npz",
+        "log": root / f"{case_name}_run_log.json",
+    }
+
+
+def stitch_portable_histories(
+    first_payload: Mapping[str, Any],
+    resumed_payload: Mapping[str, Any],
+    *,
+    case_name: str | None = None,
+) -> dict[str, Any]:
+    """Concatenate sequential portable array payloads, dropping the repeated boundary point."""
+
+    first_times = np.asarray(first_payload["time_points"], dtype=np.float64)
+    resumed_times = np.asarray(resumed_payload["time_points"], dtype=np.float64)
+    stitched_times = np.concatenate([first_times, resumed_times[1:]], axis=0)
+    stitched_variables: dict[str, np.ndarray] = {}
+    for name, first_values in first_payload["variables"].items():
+        resumed_values = resumed_payload["variables"][name]
+        stitched_variables[name] = np.concatenate(
+            [
+                np.asarray(first_values, dtype=np.float64),
+                np.asarray(resumed_values, dtype=np.float64)[1:],
+            ],
+            axis=0,
+        )
+    stitched = dict(first_payload)
+    if case_name is not None:
+        stitched["case_name"] = case_name
+    stitched["time_points"] = stitched_times.tolist()
+    stitched["variables"] = stitched_variables
+    stitched["effective_output_points"] = int(stitched_times.size)
+    return stitched
