@@ -321,7 +321,7 @@ def _prune_compilation_cache(cache_dir: Path) -> None:
             break
         with contextlib.suppress(OSError, RuntimeError):
             if root in Path(path).resolve().parents:
-                Path(path).unlink()
+                Path(path).unlink(missing_ok=True)  # Another process may have deleted it.
                 excess -= size
 
 

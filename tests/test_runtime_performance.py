@@ -342,6 +342,21 @@ def test_cache_limit_counts_disk_blocks(cache_paths, prune):
     assert sum(path.exists() for path in small) < 20
 
 
+def test_cache_limit_counts_files_deleted_by_another_process(cache_paths, prune, monkeypatch):
+    cache = cache_paths()
+    new, old = _cache_file(cache / "new-cache"), _cache_file(cache / "old-cache", 1)
+    unlink = Path.unlink
+
+    def vanish_first(path, missing_ok=False):
+        if path.name == "old-cache":
+            os.unlink(path)
+        unlink(path, missing_ok=missing_ok)
+
+    monkeypatch.setattr(Path, "unlink", vanish_first)
+    prune(1.5)
+    assert new.exists() and not old.exists()
+
+
 def test_cache_limit_leaves_a_chosen_directory_alone(cache_paths, prune, tmp_path, monkeypatch):
     monkeypatch.setenv("DRBX_CACHE_DIR", str(tmp_path / "chosen"))
     entry = _cache_file(cache_paths() / "mine-cache")
