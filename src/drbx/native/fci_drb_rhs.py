@@ -36,6 +36,8 @@ class FciDrbRhsParameters:
     potential_iterations: int = 40
     potential_regularization: float = 1.0e-9
     potential_preconditioner: str | None = None
+    # g13 fluxes in the vorticity diffusion, the potential solve and the neutral diffusion.
+    perp_cross_term: bool = False
 
 
 @dataclass(frozen=True)
@@ -79,6 +81,7 @@ def compute_fci_drb_rhs(
         electron_pressure=state.electron_pressure,
         maps=maps,
         metric=metric,
+        perp_cross_term=parameters.perp_cross_term,
     )
     potential_solve = solve_fci_vorticity_potential_cg(
         state.vorticity,
@@ -88,11 +91,13 @@ def compute_fci_drb_rhs(
         boussinesq=parameters.potential_boussinesq,
         regularization=parameters.potential_regularization,
         preconditioner=parameters.potential_preconditioner,
+        cross_term=parameters.perp_cross_term,
     )
     vorticity_rhs = conservative_perp_diffusion_xz(
         state.vorticity,
         jnp.ones_like(state.vorticity, dtype=jnp.float64) * parameters.vorticity_diffusivity,
         metric,
+        cross_term=parameters.perp_cross_term,
     )
     plasma_exb = _plasma_exb_advection_terms(
         state,

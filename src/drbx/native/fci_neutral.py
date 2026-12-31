@@ -50,6 +50,7 @@ def compute_fci_neutral_reaction_diffusion(
     neutral_mass: float = 1.0,
     ion_mass: float = 1.0,
     density_floor: float = 1.0e-12,
+    perp_cross_term: bool = False,
 ) -> FciNeutralReactionDiffusionResult:
     """Compute compact FCI neutral diffusion, ionisation, recombination, and CX gates."""
 
@@ -74,13 +75,13 @@ def compute_fci_neutral_reaction_diffusion(
         neutral_diffusion_coefficient,
         maps,
         jacobian=metric.J,
-    ) + conservative_perp_diffusion_xz(nn, neutral_perp_coefficient, metric)
+    ) + conservative_perp_diffusion_xz(nn, neutral_perp_coefficient, metric, cross_term=perp_cross_term)
     neutral_pressure_diffusion_source = conservative_parallel_diffusion_fci(
         pn,
         neutral_diffusion_coefficient,
         maps,
         jacobian=metric.J,
-    ) + conservative_perp_diffusion_xz(pn, neutral_perp_coefficient, metric)
+    ) + conservative_perp_diffusion_xz(pn, neutral_perp_coefficient, metric, cross_term=perp_cross_term)
 
     ionisation_rate = ionisation_coefficient * nn * ne * jnp.sqrt(jnp.maximum(te, 1.0e-12))
     recombination_rate = recombination_coefficient * ni * ne / jnp.sqrt(jnp.maximum(te, 1.0e-12))

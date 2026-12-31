@@ -144,14 +144,29 @@ def conservative_perp_diffusion_xz(
     field: jnp.ndarray,
     coefficient: jnp.ndarray,
     metric: MetricTensor3D,
+    *,
+    cross_term: bool = False,
 ) -> jnp.ndarray:
     """Metric-weighted conservative perpendicular diffusion in logical ``x-z``.
 
-    This first production-facing operator uses the diagonal perpendicular
-    metric terms ``g11`` and ``g33`` with zero radial flux and periodic
-    poloidal/toroidal-binormal flux. Cross-metric terms are deliberately left
-    for the next manufactured-solution gate so this operator remains symmetric,
-    compact, and directly testable.
+    By default the operator uses the diagonal perpendicular metric terms
+    ``g11`` and ``g33`` with zero radial flux and periodic flux in ``z``.
+    ``cross_term=True`` adds the ``g13`` fluxes ``J K g13 d_z f`` across
+    ``x`` faces and ``J K g13 d_x f`` across ``z`` faces, with both slopes
+    taken at cell corners. A corner slope averages its two face slopes with
+    the cell shares ``dz_k / (dz_k + dz_k+1)`` or ``dx_i / (dx_i + dx_i+1)``,
+    so the mixed part is symmetric in the ``J dx dz`` inner product for any
+    spacing ``dx(x)``, ``dz(z)``. The corner coefficient is clipped to
+    ``sqrt(Hx Hz)``, with ``Hx`` and ``Hz`` the harmonic means of the two
+    adjacent ``x`` and ``z`` face diffusivities under the same shares.
+    Each corner then owns half the energy of its four faces, and a weighted
+    Cauchy inequality keeps the operator dissipative for discontinuous ``K``.
+    For smooth coefficients with ``g13^2 < g11 g33`` the clip is inactive
+    once the grid resolves them. At the radial walls the total normal flux is
+    zero, so the missing exterior corner slope is replaced by
+    ``d_x f = -(g13/g11) d_z f``. This lowers the ``z`` diffusivity of the
+    two wall rows by ``J K g13^2 / (2 g11)``, which is at most half of that
+    diffusivity while the metric is positive definite.
     """
 
     values = jnp.asarray(field, dtype=jnp.float64)
@@ -174,9 +189,49 @@ def conservative_perp_diffusion_xz(
     dz_plus = 0.5 * (dz + jnp.roll(dz, -1, axis=2))
     kz_face = 0.5 * (kz + kz_plus)
     flux_z_plus = kz_face * (values_plus_z - values) / jnp.maximum(dz_plus, 1.0e-30)
+    if cross_term:
+        kxz = jac * coef * jnp.asarray(metric.g13, dtype=jnp.float64)
+        w, wall = _cross_metric_stencil(kxz, kx, kx_face, kz_face, dx, dz, dx_face, dz_plus)
+        flux_x_cross, flux_z_cross = _cross_metric_fluxes(values, w, dx, dz, dx_face, dz_plus)
+        flux_x_plus = flux_x_plus.at[:-1].add(flux_x_cross)
+        flux_x_minus = flux_x_minus.at[1:].add(flux_x_cross)
+        div_x = (flux_x_plus - flux_x_minus) / jnp.maximum(dx, 1.0e-30)
+        flux_z_plus = flux_z_plus + flux_z_cross - wall * (values_plus_z - values)
     flux_z_minus = jnp.roll(flux_z_plus, 1, axis=2)
     div_z = (flux_z_plus - flux_z_minus) / jnp.maximum(dz, 1.0e-30)
     return (div_x + div_z) / jnp.maximum(jac, 1.0e-30)
+
+
+def _cross_metric_stencil(kxz, kx, kx_face, kz_face, dx, dz, dx_face, dz_plus):
+    """Return the clipped corner coefficient of the ``g13`` fluxes and the
+    ``z`` conductance the zero-flux wall condition removes from the wall rows."""
+
+    tiny = jnp.finfo(kxz.dtype).tiny
+    floor = jnp.maximum(jnp.asarray(1.0e-30, dtype=kxz.dtype), 16.0 * jnp.sqrt(tiny))
+    kxz_x = 0.5 * (kxz[1:] + kxz[:-1])
+    w = 0.5 * (kxz_x + jnp.roll(kxz_x, -1, axis=2))
+    kx_next, dz_next = jnp.roll(kx_face, -1, axis=2), jnp.roll(dz, -1, axis=2)[1:]
+    hx = 2.0 * dz_plus[1:] * kx_face * kx_next / jnp.maximum(dz[1:] * kx_next + dz_next * kx_face, floor)
+    hz = 2.0 * dx_face * kz_face[1:] * kz_face[:-1] / jnp.maximum(dx[1:] * kz_face[:-1] + dx[:-1] * kz_face[1:], floor)
+    bound = jnp.sqrt(jnp.maximum(hx * hz, tiny))
+    rows = jnp.asarray([0, kx.shape[0] - 1])
+    kxz_z = 0.5 * (kxz[rows] + jnp.roll(kxz[rows], -1, axis=2))
+    kx_z = 0.5 * (kx[rows] + jnp.roll(kx[rows], -1, axis=2))
+    wall = 0.5 * kxz_z * kxz_z / jnp.maximum(kx_z, floor) / jnp.maximum(dz_plus[rows], floor)
+    return jnp.clip(w, -bound, bound), jnp.zeros_like(kx).at[rows].add(wall)
+
+
+def _cross_metric_fluxes(values, w, dx, dz, dx_face, dz_plus):
+    """Return the ``g13`` fluxes across interior ``x`` faces and across ``z``
+    faces, built from corner slopes with cell-share weights times ``w``."""
+
+    dfx = (values[1:] - values[:-1]) / jnp.maximum(dx_face, 1.0e-30)
+    dfz = (jnp.roll(values, -1, axis=2) - values) / jnp.maximum(dz_plus, 1.0e-30)
+    dfx, dfz = dz[1:] * dfx, dx * dfz
+    corner_x = w * 0.5 * (dfx + jnp.roll(dfx, -1, axis=2)) / jnp.maximum(dz_plus[1:], 1.0e-30)
+    corner_z = w * 0.5 * (dfz[1:] + dfz[:-1]) / jnp.maximum(dx_face, 1.0e-30)
+    flux_z = jnp.zeros_like(values).at[1:].add(0.5 * corner_x).at[:-1].add(0.5 * corner_x)
+    return 0.5 * (corner_z + jnp.roll(corner_z, 1, axis=2)), flux_z
 
 
 def logical_exb_bracket_xz(
