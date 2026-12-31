@@ -505,7 +505,9 @@ def _turbulence_tables() -> dict[str, type]:
 
     return {**{k: _sig(k) for k in ("rotating_ellipse", "shifted_torus", "island_divertor", "essos")},
             "physics": _lazy(".native.electromagnetic", "EmPhysics"),
-            "run": from_signature("TurbulenceRun", run_stellarator_turbulence, exclude=("geometry", "physics", "say"),
+            "run": from_signature("TurbulenceRun", run_stellarator_turbulence,
+                                  exclude=("geometry", "physics", "say", "rho_star", "phi_tol", "phi_maxiter",
+                                           "phi_restart", "modes"),
                                   shard_toroidal=bool)}  # Only Python callers initialize distributed JAX.
 
 

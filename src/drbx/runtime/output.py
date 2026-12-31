@@ -1,9 +1,10 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Mapping
+from typing import Any
 
 import numpy as np
 
@@ -372,3 +373,68 @@ def _jsonify_event_value(value: Any) -> Any:
     if isinstance(value, (list, tuple)):
         return [_jsonify_event_value(item) for item in value]
     return value
+
+
+def restart_segment_paths(case_name: str, output_dir: str | Path) -> dict[str, Path]:
+    """Return standard summary, arrays, restart, and log artifact paths for one CLI run."""
+
+    root = Path(output_dir)
+    return {
+        "summary": root / f"{case_name}_summary.json",
+        "arrays": root / f"{case_name}_arrays.npz",
+        "restart": root / f"{case_name}_restart.npz",
+        "log": root / f"{case_name}_run_log.json",
+    }
+
+
+def _validate_history_segment(payload: Mapping[str, Any], label: str) -> tuple[np.ndarray, dict[str, np.ndarray]]:
+    times = np.asarray(payload["time_points"], dtype=np.float64)
+    if times.ndim != 1 or times.size == 0:
+        raise ValueError(f"{label} time_points must be a nonempty 1-D array, got shape {times.shape}")
+    if not np.all(np.isfinite(times)):
+        raise ValueError(f"{label} time_points must be finite")
+    if times.size > 1 and not np.all(np.diff(times) > 0.0):
+        raise ValueError(f"{label} time_points must be strictly increasing")
+    variables: dict[str, np.ndarray] = {}
+    for name, raw in payload["variables"].items():
+        arr = np.asarray(raw, dtype=np.float64)
+        if arr.ndim < 1 or arr.shape[0] != times.size:
+            raise ValueError(
+                f"{label} variable {name!r} leading axis ({arr.shape}) must match time_points length ({times.size})"
+            )
+        variables[name] = arr
+    return times, variables
+
+
+def stitch_portable_histories(
+    first_payload: Mapping[str, Any],
+    resumed_payload: Mapping[str, Any],
+    *,
+    case_name: str | None = None,
+) -> dict[str, Any]:
+    """Concatenate sequential portable array payloads sharing an exact restart seam."""
+
+    first_times, first_vars = _validate_history_segment(first_payload, "first_payload")
+    resumed_times, resumed_vars = _validate_history_segment(resumed_payload, "resumed_payload")
+    if set(first_vars) != set(resumed_vars):
+        raise ValueError(
+            f"variable keys mismatch between segments: {sorted(first_vars)} vs {sorted(resumed_vars)}"
+        )
+    if float(resumed_times[0]) != float(first_times[-1]):
+        raise ValueError(
+            f"segments must share an exact restart seam: first ends at {first_times[-1]!r}, "
+            f"resumed starts at {resumed_times[0]!r}"
+        )
+
+    stitched_times = np.concatenate([first_times, resumed_times[1:]], axis=0)
+    stitched_variables: dict[str, np.ndarray] = {
+        name: np.concatenate([first_vars[name], resumed_vars[name][1:]], axis=0)
+        for name in first_vars
+    }
+    stitched = dict(first_payload)
+    if case_name is not None:
+        stitched["case_name"] = case_name
+    stitched["time_points"] = stitched_times.tolist()
+    stitched["variables"] = stitched_variables
+    stitched["effective_output_points"] = int(stitched_times.size)
+    return stitched

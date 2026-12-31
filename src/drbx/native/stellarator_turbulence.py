@@ -69,6 +69,7 @@ from .fci_sheath_recycling import compute_fci_sheath_recycling
 
 TEMPERATURE = 1.0  # normalized Te = Ti for the sheath sound speed
 SHEATH_DENSITY_FLOOR = 1.0e-4  # positivity floor after the sheath sink
+SEED_MODES = ((2, 1), (3, 2), (4, 1), (5, 3))  # (poloidal m, toroidal n)
 
 __all__ = [
     "TEMPERATURE",
@@ -450,7 +451,7 @@ def multi_mode_state(
     *,
     amplitude: float = 0.08,
     seed: int = 0,
-    modes: tuple[tuple[int, int], ...] = ((2, 1), (3, 2), (4, 1), (5, 3)),
+    modes: tuple[tuple[int, int], ...] = SEED_MODES,
 ) -> Fci4FieldState:
     """Seed a random-phase multi-mode density perturbation with a radial envelope."""
 
@@ -541,7 +542,9 @@ def run_stellarator_turbulence(geometry: FciGeometry3D, *, steps: int, dt: float
                                sheath_sink: bool = False, frame_stride: int = 1,
                                physics: EmPhysics = EmPhysics(), shard_toroidal: bool | Literal["global"] = False,
                                distributed_blocks: bool = False,
-                               say: Callable[[str], None] = console_status) -> TurbulenceRun:
+                               say: Callable[[str], None] = console_status, rho_star: float = 1.0,
+                               phi_tol: float = 5.0e-5, phi_maxiter: int = 100, phi_restart: int = 200,
+                               modes: tuple[tuple[int, int], ...] = SEED_MODES) -> TurbulenceRun:
     """Advance the seeded four-field state; optionally drain open endpoints.
 
     ``dt`` is the largest step: before every chunk of ``frame_stride`` steps it
@@ -562,8 +565,8 @@ def run_stellarator_turbulence(geometry: FciGeometry3D, *, steps: int, dt: float
 
     if shard_toroidal == "global" and physics.electromagnetic:
         raise ValueError("global toroidal sharding requires electrostatic physics")
-    parameters = Fci4FieldBlobParameters(rho_star=1.0, mi_over_me=physics.mi_over_me, phi_inversion_tol=5.0e-5,
-                                         phi_inversion_maxiter=100, phi_inversion_restart=200)
+    parameters = Fci4FieldBlobParameters(rho_star=rho_star, mi_over_me=physics.mi_over_me, phi_inversion_tol=phi_tol,
+                                         phi_inversion_maxiter=phi_maxiter, phi_inversion_restart=phi_restart)
     stencil_builder = LocalStencilBuilder(build_local_stencil_from_field.build_fn)
     conservative_builder = ConservativeStencilBuilder(build_conservative_stencil_from_field.build_fn)
     boundary_conditions = build_free_decay_boundary_conditions(geometry)
@@ -588,7 +591,7 @@ def run_stellarator_turbulence(geometry: FciGeometry3D, *, steps: int, dt: float
                                    face_projectors=projectors)
     temperature = jnp.full(geometry.shape, TEMPERATURE)
     jacobian = np.asarray(geometry.cell_metric.J)
-    state = multi_mode_state(geometry, amplitude=amplitude, seed=seed)
+    state = multi_mode_state(geometry, amplitude=amplitude, seed=seed, modes=modes)
     phi_guess = jnp.zeros(geometry.shape, dtype=jnp.float64)
     if place is not None:
         state, phi_guess = place(state), place(phi_guess)
