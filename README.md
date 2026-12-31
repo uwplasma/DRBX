@@ -220,7 +220,7 @@ python examples/geometry-3D/essos-field-lines/closed_open_vacuum_poincare.py
 
 Four-field turbulence on the Landreman-Paul precise-QA field
 ([`landreman_paul_turbulence.py`](examples/stellarator/landreman_paul_turbulence.py))
-additionally needs the QA `wout` from an ESSOS checkout:
+also needs the QA `wout` from an ESSOS checkout:
 `DRBX_ESSOS_ROOT=/path/to/ESSOS python examples/stellarator/landreman_paul_turbulence.py`.
 
 ## Sheath-bounded SOL, neutrals and detachment
