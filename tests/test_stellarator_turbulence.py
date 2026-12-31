@@ -473,9 +473,8 @@ def test_ampere_rejects_an_unconverged_solve() -> None:
         conservative_stencil_builder=ConservativeStencilBuilder(build_conservative_stencil_from_field.build_fn),
         maxiter=1, restart=1,
     )
-    bc = st.build_free_decay_boundary_conditions(geometry).v_electron_parallel_face_bc
     zero = jnp.zeros(geometry.shape)
-    solve = jax.jit(lambda w: closure.solve_apar(jnp.ones_like(w), zero, w, face_bc=bc))
+    solve = jax.jit(lambda w: closure.solve_apar(jnp.ones_like(w), zero, w))
     np.testing.assert_array_equal(solve(zero), zero)
     assert jnp.isnan(solve(jnp.arange(zero.size, dtype=zero.dtype).reshape(zero.shape))).all()
     for bad in (jnp.inf, -jnp.inf, 1e308):
@@ -499,7 +498,8 @@ def test_full_density_ampere_with_nonzero_boundary(boundary) -> None:
     solver = closure.solver
 
     def solve(t):
-        return closure.solve_apar(t * n, velocity, zero, face_bc=bc.replace(value_x=t * wall))
+        return solver(physics.beta * t * n * velocity, face_bc=bc.replace(value_x=t * wall),
+                      diagonal_shift=physics.beta * physics.mi_over_me * t * n)
 
     def apply(a):
         return solver._apply_A(a, bc.replace(value_x=wall), solver.cut_wall_bc, False)
@@ -526,8 +526,8 @@ def test_full_density_ampere_with_nonzero_boundary(boundary) -> None:
     np.testing.assert_allclose(projected, np.ravel(velocity) @ tangent, atol=1e-12, rtol=1e-8)
 
 
-def test_ampere_plane_blocks_use_electron_wall_and_reference_shift(monkeypatch):
-    """Probe a constant vector. A Dirichlet wall would add a boundary term."""
+def test_ampere_plane_blocks_use_conducting_wall_and_reference_shift(monkeypatch):
+    """The blocks for A_par are those for phi, which has the same wall, plus the shift."""
     physics = st.EmPhysics(electromagnetic=True, reference_density=1.7)
     geometry = build_rotating_ellipse_geometry((6, 8, 6), limiter_radius=0.6)
     actions = []
@@ -547,7 +547,7 @@ def test_ampere_plane_blocks_use_electron_wall_and_reference_shift(monkeypatch):
         st.run_stellarator_turbulence(geometry, steps=1, dt=1e-3, physics=physics)
     assert len(actions) == 2
     assert np.max(np.abs(actions[0])) > 0
-    np.testing.assert_allclose(actions[1], physics.beta * physics.mi_over_me * physics.reference_density,
+    np.testing.assert_allclose(actions[1] - actions[0], physics.beta * physics.mi_over_me * physics.reference_density,
                                rtol=1e-12, atol=1e-12)
 
 

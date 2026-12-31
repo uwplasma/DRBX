@@ -51,12 +51,12 @@ from .fci_4_field_rhs import (
     compute_4field_blob_rhs,
 )
 from .fci_boundaries import (
-    BC_DIRICHLET,
     BC_NEUMANN,
     BoundaryFaceBC3D,
     CutWallBC3D,
     CutWallGeometry3D,
     FourFieldBoundaryConditions,
+    radial_dirichlet_face_bc,
 )
 from ..fci._shared import _take_stencil_finite_difference
 from .fci_operators import (
@@ -88,23 +88,6 @@ __all__ = [
     "radial_neumann_face_bc",
     "run_stellarator_turbulence",
 ]
-
-
-def radial_dirichlet_face_bc(geometry: FciGeometry3D) -> BoundaryFaceBC3D:
-    """Zero-Dirichlet at the two radial (x) walls; periodic elsewhere."""
-
-    face = RegularFaceGeometry3D.unit(geometry)
-    return BoundaryFaceBC3D(
-        kind_x=jnp.zeros_like(face.x_area, dtype=jnp.int32).at[0].set(BC_DIRICHLET).at[-1].set(BC_DIRICHLET),
-        kind_y=jnp.zeros_like(face.y_area, dtype=jnp.int32),
-        kind_z=jnp.zeros_like(face.z_area, dtype=jnp.int32),
-        value_x=jnp.zeros_like(face.x_area, dtype=jnp.float64),
-        value_y=jnp.zeros_like(face.y_area, dtype=jnp.float64),
-        value_z=jnp.zeros_like(face.z_area, dtype=jnp.float64),
-        mask_x=jnp.zeros_like(face.x_open_mask, dtype=bool).at[0].set(True).at[-1].set(True),
-        mask_y=jnp.zeros_like(face.y_open_mask, dtype=bool),
-        mask_z=jnp.zeros_like(face.z_open_mask, dtype=bool),
-    )
 
 
 def radial_neumann_face_bc(geometry: FciGeometry3D) -> BoundaryFaceBC3D:
@@ -587,14 +570,12 @@ def run_stellarator_turbulence(geometry: FciGeometry3D, *, steps: int, dt: float
     closure = build_fci_em_closure(geometry, physics, conservative_stencil_builder=conservative_builder,
                                    face_projectors=projectors)
     if closure is not None and closure.full_density:
-        # The electron velocity has Neumann walls, unlike the potential.
         # Freeze only the preconditioner shift. The solve uses the stage density.
         solver = closure.solver
         solver.plane_major = place is not None
-        face_bc = boundary_conditions.v_electron_parallel_face_bc
         shift = closure.beta * closure.mi_over_me * closure.reference_density
         solver.plane_preconditioner = build_plane_block_preconditioner(
-            lambda x: solver._apply_A(x, face_bc, solver.cut_wall_bc, False) + shift * x,
+            lambda x: solver._apply_A(x, closure.face_bc, solver.cut_wall_bc, False) + shift * x,
             geometry.shape, place=place, mesh=block_mesh,
         )
     temperature = jnp.full(geometry.shape, TEMPERATURE)
@@ -654,8 +635,7 @@ def run_stellarator_turbulence(geometry: FciGeometry3D, *, steps: int, dt: float
         else:
             flux.append(0.0)
         if closure is not None:
-            apar = closure.solve_apar(current.density, current.v_ion_parallel, current.v_electron_parallel,
-                                      face_bc=boundary_conditions.v_electron_parallel_face_bc)
+            apar = closure.solve_apar(current.density, current.v_ion_parallel, current.v_electron_parallel)
             phi = phi_solver(-current.omega, face_bc=boundary_conditions.phi_face_bc)
             if not (bool(jnp.all(jnp.isfinite(phi))) and bool(jnp.all(jnp.isfinite(apar)))):
                 raise FloatingPointError(

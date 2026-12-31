@@ -1295,6 +1295,23 @@ class BoundaryFaceBC3D(_DataclassPyTreeMixin):
         )
 
 
+def radial_dirichlet_face_bc(geometry: FciGeometry3D) -> BoundaryFaceBC3D:
+    """Zero-Dirichlet at the two radial (x) walls; periodic elsewhere."""
+
+    face = RegularFaceGeometry3D.unit(geometry)
+    return BoundaryFaceBC3D(
+        kind_x=jnp.zeros_like(face.x_area, dtype=jnp.int32).at[0].set(BC_DIRICHLET).at[-1].set(BC_DIRICHLET),
+        kind_y=jnp.zeros_like(face.y_area, dtype=jnp.int32),
+        kind_z=jnp.zeros_like(face.z_area, dtype=jnp.int32),
+        value_x=jnp.zeros_like(face.x_area, dtype=jnp.float64),
+        value_y=jnp.zeros_like(face.y_area, dtype=jnp.float64),
+        value_z=jnp.zeros_like(face.z_area, dtype=jnp.float64),
+        mask_x=jnp.zeros_like(face.x_open_mask, dtype=bool).at[0].set(True).at[-1].set(True),
+        mask_y=jnp.zeros_like(face.y_open_mask, dtype=bool),
+        mask_z=jnp.zeros_like(face.z_open_mask, dtype=bool),
+    )
+
+
 @_pytree_base
 @dataclass(frozen=True)
 class LocalBoundaryFaceBC3D(_DataclassPyTreeMixin):
@@ -2267,4 +2284,5 @@ __all__ = [
     "LocalStencil1D",
     "LocalStencil3D",
     "RegularFaceGeometry3D",
+    "radial_dirichlet_face_bc",
 ]

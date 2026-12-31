@@ -43,7 +43,7 @@ so the electron parallel force balance is
 and the vorticity equation carries the flutter current divergence
 `(B^2/n) grad_par (v_i - v_e)`. By default, one GMRES solve uses the local density in
 the Helmholtz diagonal at every stage. For fixed turbulence geometry the
-plane preconditioner uses the electron velocity boundary conditions and a
+plane preconditioner uses the wall condition of A_par and a
 constant shift based on `reference_density`. The shift affects convergence,
 while the stage density determines the equation. If the blocks exceed the
 memory budget, the solver warns and continues without them.
@@ -53,6 +53,13 @@ under `[physics]`. Only this mode uses `ampere_iterations`, default 2.
 It solves with the fixed coefficient `beta (mi/me) n_ref` and moves the
 remaining density variation to the right-hand side. One pass suffices
 when the density equals `reference_density` everywhere.
+
+Both radial walls are ideal conductors, `A_par = 0`, whatever the boundary
+condition of the electron velocity. A_par is then constant along the wall, so
+the normal component of the flutter field `grad A_par x b` vanishes there
+(Stegmeir et al., 2019, Sec. 2.2). A zero radial coordinate derivative does not
+ensure this, and on a nonorthogonal grid it also leaves a perpendicular flux
+through the wall.
 
 `ampere_tol` bounds the relative residual of each GMRES solve using the
 right-hand side after subtraction of the boundary source. A missed

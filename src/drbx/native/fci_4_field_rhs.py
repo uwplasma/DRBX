@@ -503,17 +503,13 @@ def compute_4field_rhs(
     apar_stencil = None
     if electromagnetic is not None:
         # v_electron_parallel is the canonical momentum w = v_e - (mi/me) A_par; v_e = w + (mi/me) A_par.
-        apar = electromagnetic.solve_apar(
-            density, v_ion_parallel, v_electron_parallel, face_bc=bcs.v_electron_parallel_face_bc
-        )
+        apar = electromagnetic.solve_apar(density, v_ion_parallel, v_electron_parallel)
         v_electron_parallel = v_electron_parallel + electromagnetic.mi_over_me * apar
         apar_stencil = stencil_builder(
             apar,
             geometry,
             periodic_axes=periodic_axes,
-            face_bc=bcs.v_electron_parallel_face_bc,
-            cut_wall_geometry=bcs.v_electron_parallel_cut_wall_geometry,
-            cut_wall_bc=bcs.v_electron_parallel_cut_wall_bc,
+            face_bc=electromagnetic.face_bc,
         )
 
     stencil_start = time_module.perf_counter() if with_diagnostics else 0.0
