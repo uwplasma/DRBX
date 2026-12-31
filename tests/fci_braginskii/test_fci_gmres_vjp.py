@@ -115,8 +115,8 @@ def test_driver_gradient_over_steps_matches_finite_difference_on_hsx_16_cubed(ne
         return out
 
     class _JitSpy:
-        def __init__(self, f):
-            self.f = real_jit(f)
+        def __init__(self, f, **k):
+            self.f = real_jit(f, **k)
 
         def lower(self, *args):
             if "advance" in cap and len(args) >= 4 and hasattr(args[0], "Te"):
@@ -133,7 +133,7 @@ def test_driver_gradient_over_steps_matches_finite_difference_on_hsx_16_cubed(ne
         if getattr(f, "__name__", "") == "neutral_split_kernel":  # the split substep that follows each advance
             cap["split"] = f
             raise _Captured
-        return _JitSpy(f) if not (a or k) else real_jit(f, *a, **k)
+        return _JitSpy(f, **k) if not a and set(k) <= {"compiler_options"} else real_jit(f, *a, **k)
 
     monkeypatch.setattr(jax, "jit", jit_spy)
     deck = tmp_path / "hsx.toml"

@@ -24,6 +24,7 @@ EXAMPLE = Path(__file__).resolve().parents[2] / "examples" / "inputs" / "hsx_fci
         ('geometry = "g"\nwall_closure = "mpe"\n', "wall_closure"),
         ('geometry = "g"\nion_heat_transmission = 1.0\n', "ion_heat_transmission"),
         ('geometry = "g"\ngmres_preconditioner = "x"\n', "gmres_preconditioner must be one of"),
+        ('geometry = "g"\nmap_interpolation = "quintic"\n', "map_interpolation must be one of"),
     ],
 )
 def test_deck_errors(tmp_path, body, message):

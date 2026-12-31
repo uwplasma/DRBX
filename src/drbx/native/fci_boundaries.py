@@ -5,6 +5,7 @@ from typing import Any, Callable, Generic, TypeVar
 
 import jax
 import jax.numpy as jnp
+import numpy as np
 
 from ..geometry.fci_geometry import (
     _DataclassPyTreeMixin,
@@ -1573,6 +1574,13 @@ class CutWallBC3D(_DataclassPyTreeMixin):
     value: jnp.ndarray  # (n_cut_faces,)
 
     def __post_init__(self) -> None:
+        # Validate closed-over configuration before JAX casts it into a tracer.
+        traced = any(isinstance(x, jax.core.Tracer) for x in jax.tree_util.tree_leaves(self.kind))
+        kinds = (BC_NONE, BC_DIRICHLET, BC_NEUMANN, BC_NORMALFLUX, BC_NOFLUX)
+        if not traced and not np.isin(np.asarray(self.kind), kinds).all():
+            raise NotImplementedError(
+                "unsupported cut-wall BC kind (expected NONE, DIRICHLET, NEUMANN, NORMALFLUX or NOFLUX)"
+            )
         kind = jnp.asarray(self.kind, dtype=jnp.int32)
         value = jnp.asarray(self.value, dtype=jnp.float64)
         if kind.ndim != 1 or value.ndim != 1:
