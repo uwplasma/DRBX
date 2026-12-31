@@ -108,6 +108,9 @@ fig_path = save_island_divertor_figure(
             "open_fraction_edge": float(is_open[x_map > 0.9].mean()),
             "open_fraction_core": float(is_open[x_map < 0.5].mean()),
             "median_edge_connection_transits": float(np.median(transits[(x_map[:, None] > 0.9) & is_open])),
+            "dt_max": DT,  # requested maximum; the stability limit can cap the step
+            "closed_end_time": float(closed_run.times[-1]),
+            "open_end_time": float(open_run.times[-1]),
             "closed_content_change": float(closed_run.particle_content[-1] - closed_run.particle_content[0]),
             "open_content_change": float(open_run.particle_content[-1] - open_run.particle_content[0]),
             "final_divertor_flux": float(open_run.target_flux[-1]),

@@ -1,7 +1,8 @@
 """3D stellarator renders: cutaway turbulence movie + closed/open field lines.
 
-README movie: the defaults below (STEPS = 500, DT = 2e-3, so t = 1.0; FRAME_STRIDE = 10; frames
-from t = 0.04 on, colour scale from the developed state). STEPS = 120 is a 1-2 minute preset.
+README movie: the defaults below (STEPS = 500, DT = 2e-3, FRAME_STRIDE = 10, colour scale from the
+developed state). DT is the requested maximum step: the run ends at t = 1.0, with frames from
+t = 0.04 on, only if the stability limit never lowers it. STEPS = 120 is a 1-2 minute preset.
 
 Two three-dimensional views of the rotating-ellipse stellarator:
 

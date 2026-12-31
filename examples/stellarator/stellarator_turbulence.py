@@ -124,7 +124,9 @@ summary_png = save_closed_vs_open_turbulence_summary(
     json.dumps(
         {
             "steps": STEPS,
-            "dt": DT,
+            "dt_max": DT,  # requested maximum; the stability limit can cap the step
+            "closed_end_time": float(closed.times[-1]),
+            "open_end_time": float(open_run.times[-1]),
             "shape": list(SHAPE),
             "limiter_radius": LIMITER_RADIUS,
             "closed_content_change": float(closed.particle_content[-1] - closed.particle_content[0]),

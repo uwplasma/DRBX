@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import runpy
 from pathlib import Path
 
 import matplotlib
@@ -11,6 +12,7 @@ import pytest
 
 matplotlib.use("Agg")
 
+import drbx.geometry
 from drbx.geometry import (
     IslandDivertorField,
     build_rotating_ellipse_geometry,
@@ -22,6 +24,7 @@ from drbx.runtime.model_guide import (
     print_model_selection_guide,
     write_model_selection_artifacts,
 )
+from drbx.validation import publication_plotting
 from drbx.validation.publication_plotting import (
     compute_island_divertor_connection_map,
     extract_2d_slice,
@@ -230,3 +233,29 @@ def test_island_divertor_diagnostic_and_figure_helpers(tmp_path: Path) -> None:
         field, sections, x_map, theta_map, transits, is_open, dummy_run, dummy_run, tmp_path / "divertor.png"
     )
     assert fig_path.stat().st_size > 0
+
+
+@pytest.mark.parametrize("script", ["stellarator_turbulence", "island_divertor"])
+def test_stellarator_summaries_save_end_times(tmp_path: Path, monkeypatch, script: str) -> None:
+    ones = np.ones((2, 2, 2, 2), dtype=np.float32)
+    runs = [TurbulenceRun(ones, ones, np.array([0.0, end]), np.ones(2), np.zeros(2)) for end in (0.04, 0.03)]
+    connection = (np.array([0.1, 0.95]), np.zeros(2), np.ones((2, 2)), np.ones((2, 2), dtype=bool))
+    for target, name, result in (
+        (publication_plotting, "load_or_run_stellarator_turbulence", None),
+        (stellarator_turbulence, "run_stellarator_turbulence", None),
+        (publication_plotting, "render_rotating_ellipse_cross_section_movie", Path(__file__)),
+        (publication_plotting, "save_closed_vs_open_turbulence_summary", "summary.png"),
+        (publication_plotting, "trace_island_divertor_poincare", []),
+        (publication_plotting, "compute_island_divertor_connection_map", connection),
+        (publication_plotting, "save_island_divertor_figure", "figure.png"),
+        (drbx.geometry, "build_island_divertor_geometry", None),
+    ):
+        if result is None and name.endswith("turbulence"):
+            monkeypatch.setattr(target, name, lambda *a, _runs=iter(runs), **k: next(_runs))
+        else:
+            monkeypatch.setattr(target, name, lambda *a, _result=result, **k: _result)
+    monkeypatch.chdir(tmp_path)
+    runpy.run_path(str(Path(__file__).parents[1] / "examples" / "stellarator" / f"{script}.py"))
+    summary = json.loads((tmp_path / "output" / script / "summary.json").read_text(encoding="utf-8"))
+    assert (summary["closed_end_time"], summary["open_end_time"]) == (0.04, 0.03)
+    assert summary["dt_max"] == 2.0e-3 and "dt" not in summary
