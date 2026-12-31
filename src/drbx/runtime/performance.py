@@ -262,7 +262,7 @@ def _prune_compilation_cache(cache_dir: Path) -> None:
     """Delete the least recently used entries above the size limit, at most once a day.
 
     JAX's own ``jax_compilation_cache_max_size`` rescans the directory at every
-    write, needs ``filelock`` and, before JAX 0.12, fails on entries it wrote
+    write, needs ``filelock`` and, before JAX 0.11.2, fails on entries it wrote
     without a limit.
     """
     limit = float(os.environ.get("DRBX_CACHE_MAX_GB") or 2.0) * 1e9
