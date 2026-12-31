@@ -323,8 +323,8 @@ def test_invalid_cache_limit_warns_once_and_uses_the_default(prune, cache_paths,
 def test_cache_limit_skips_entries_it_cannot_delete(cache_paths, prune):
     cache = cache_paths()
     entry = _cache_file(cache / "z-cache")
-    (cache.parent / "jax_compilation_cache-stray").write_text("file")
-    (cache.parent / "jax_compilation_cache-lost").symlink_to("missing")
+    (cache.parent / "jax_compilation_cache-cpu3").write_text("file")
+    (cache.parent / "jax_compilation_cache-cpu4").symlink_to("missing")
     (cache / "a-cache").mkdir()
     (cache / "b-cache").symlink_to("missing")
     prune(0.5)
@@ -340,6 +340,23 @@ def test_cache_limit_counts_disk_blocks(cache_paths, prune):
         pytest.skip("the filesystem stores small files inline")
     prune(0.5)
     assert sum(path.exists() for path in small) < 20
+
+
+@pytest.mark.parametrize("location", ["user", "scratch"])
+def test_cache_limit_only_prunes_folders_drbx_creates(cache_paths, prune, tmp_path, monkeypatch, location):
+    if location == "scratch":
+        if os.name != "posix":
+            pytest.skip("Unix scratch permissions")
+        tmp_path.chmod(0o700)
+        monkeypatch.setenv("SCRATCH", str(tmp_path))
+    root, stem = cache_paths().parent, cache_paths().name.removesuffix("-cpu2")
+    names = ["jax_compilation_cache-backup", ".drbx-jax-cache-other", ".drbx-jax-cache", f"{stem}-cpu", f"{stem}-cpu0", f"{stem}-cpu2-old"]
+    if location == "scratch":
+        names.append("jax_compilation_cache")
+    foreign = [_cache_file(root / name / "old-cache", 9) for name in names]
+    own = _cache_file(root / f"{stem}-cpu16" / "old-cache", 1)
+    prune(0.5)
+    assert all(path.exists() for path in foreign) and not own.exists()
 
 
 def test_cache_limit_counts_files_deleted_by_another_process(cache_paths, prune, monkeypatch):

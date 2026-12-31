@@ -5,6 +5,7 @@ import functools
 import logging
 import math
 import os
+import re
 import shlex
 import stat
 import sys
@@ -277,11 +278,11 @@ def _cache_limit_bytes(value: str | None) -> float:
     return limit * 1e9
 
 
-def _real_entries(directory: Path, prefix: str, suffix: str, *, folders: bool) -> Iterator[os.DirEntry]:
+def _real_entries(directory: Path, pattern: str, *, folders: bool) -> Iterator[os.DirEntry]:
     """Matching files or folders of a directory, without symlinks and unreadable entries."""
     try:
         for entry in os.scandir(directory):
-            if entry.name.startswith(prefix) and entry.name.endswith(suffix):
+            if re.fullmatch(pattern, entry.name):
                 if entry.is_dir(follow_symlinks=False) if folders else entry.is_file(follow_symlinks=False):
                     yield entry
     except OSError:
@@ -309,8 +310,11 @@ def _prune_compilation_cache(cache_dir: Path) -> None:
         return
     entries = []
     # The default location holds one folder per CPU count: count them together.
-    for folder in _real_entries(root, cache_dir.name.split("-cpu")[0], "", folders=True):
-        for entry in _real_entries(Path(folder.path), "", "-cache", folders=False):
+    # Earlier versions wrote to jax_compilation_cache without a count.
+    stem = cache_dir.name.split("-cpu")[0]
+    count = "(-cpu[1-9][0-9]*)" + ("?" if stem == "jax_compilation_cache" else "")
+    for folder in _real_entries(root, re.escape(stem) + count, folders=True):
+        for entry in _real_entries(Path(folder.path), ".*-cache", folders=False):
             with contextlib.suppress(OSError):
                 info = entry.stat(follow_symlinks=False)
                 size = info.st_blocks * 512 if hasattr(info, "st_blocks") else info.st_size
