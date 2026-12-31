@@ -10,6 +10,9 @@ working directory), parses those decks with the runtime configuration layer,
 prints the decision guide and API discovery commands, and optionally runs the
 generated tiny diffusion deck.
 
+For a runnable next step after the tiny diffusion case, use
+``drbx run examples/inputs/restartable_diffusion.toml`` to save a restart bundle.
+
 Run from the repository root:
 
     PYTHONPATH=src python examples/model_selection_guide.py

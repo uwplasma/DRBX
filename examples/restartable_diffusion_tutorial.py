@@ -11,6 +11,9 @@ public ``drbx`` CLI entry point three times:
 It then stitches the first and resumed histories, verifies them against the
 uninterrupted reference, and renders Matplotlib QA artifacts under ``OUTPUT_ROOT``.
 
+For the same default diffusion problem without the plots, follow the run
+and resume commands in ``examples/inputs/restartable_diffusion.toml``.
+
 Run from the repository root:
 
     PYTHONPATH=src python examples/restartable_diffusion_tutorial.py
@@ -77,7 +80,7 @@ def _run_segment(
         argv.extend(["--restart-in", str(restart_in)])
     if resume_steps is not None:
         argv.extend(["--resume-steps", str(resume_steps)])
-    print(f"  cli_argv: drbx {' '.join(argv)}", flush=True)
+    print(f"  cli_argv: drbx {' '.join(argv)}")
     started = time.perf_counter()
     if (exit_code := cli_main(argv)) != 0:
         raise RuntimeError(f"drbx run failed for {case_name} with exit code {exit_code}")

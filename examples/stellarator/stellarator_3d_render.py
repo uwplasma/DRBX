@@ -11,6 +11,10 @@ Two three-dimensional views of the rotating-ellipse stellarator:
 2. ``stellarator_3d_field_lines.png``: closed core field lines and limiter-open
    scrape-off-layer field lines on the same geometry.
 
+To try the movie's closed-field model on a smaller grid, remove
+``limiter_radius`` and set ``sheath_sink = false`` in a copy of
+``examples/inputs/stellarator_turbulence.toml``. The deck runs the solver only.
+
 Run:
 
     PYTHONPATH=src python examples/stellarator/stellarator_3d_render.py

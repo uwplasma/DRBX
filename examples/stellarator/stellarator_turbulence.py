@@ -6,6 +6,9 @@ toroidal limiter opening the outer flux surfaces into a scrape-off layer
 drained by a Bohm sheath), renders a four-plane cross-section GIF for each,
 and writes a summary figure comparing particle content and limiter flux.
 
+For a short run of the limiter case without rendering the movies, use
+``drbx run examples/inputs/stellarator_turbulence.toml``.
+
 Run:
 
     PYTHONPATH=src python examples/stellarator/stellarator_turbulence.py

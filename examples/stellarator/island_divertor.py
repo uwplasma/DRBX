@@ -9,6 +9,9 @@ Three views of the analytic island-divertor field (sheared iota crossing the
 3. four-field turbulence draining through the emergent open-endpoint masks vs
    a closed reference.
 
+For a smaller open-field run with two resonances and no plots, use
+``drbx run examples/inputs/island_divertor.toml``.
+
 Run:
 
     PYTHONPATH=src python examples/stellarator/island_divertor.py
@@ -45,7 +48,6 @@ from drbx.validation.publication_plotting import (
 _T0 = time.perf_counter()
 
 # ----------------------------- PARAMETERS -----------------------------------
-FIELD = IslandDivertorField()
 SHAPE = (16, 24, 12)     # (radial, poloidal, toroidal) cell-centered grid
 MASK_MAX_TRANSITS = 25   # field lines leaving within this many transits are open
 
@@ -63,6 +65,7 @@ CONNECTION_MAX_TRANSITS = 60               # tracing cutoff for the map
 OUTPUT_DIR = Path("output/island_divertor")
 # ----------------------------------------------------------------------------
 
+FIELD = IslandDivertorField()
 OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
 print("[topology] tracing Poincare section...")
 sections = trace_island_divertor_poincare(
