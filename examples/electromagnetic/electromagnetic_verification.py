@@ -5,6 +5,7 @@ Middle: energies over one Alfven-wave period; the sum E x B + magnetic + electro
 Right: error of the solved A_par and of dw/dt against grid size for a manufactured solution (slope -2 expected).
 
 Run:  PYTHONPATH=src python examples/electromagnetic/electromagnetic_verification.py   (about 2 minutes)
+The deck run of the same model is examples/inputs/electromagnetic_turbulence.toml.
 Writes OUTPUT_DIR/electromagnetic_verification.png.
 """
 

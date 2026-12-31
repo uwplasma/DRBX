@@ -102,6 +102,8 @@ phase of phi.
 | electrostatic limit of the same drift-Alfven case | | 1.206 | resolved: 35% lower with A_par |
 | beta -> 0: max RHS difference to electrostatic / max RHS | 8.5e-7 (beta 1e-6), 8.5e-9 (1e-8) | linear in beta | |
 | energy ExB + magnetic + electron kinetic over one period | drift 0.55% (amplitude 1e-3), 2.7% (0.05) | conserved | ExB and magnetic swing 100% and 74% |
+| magnetic energy as a quadratic form of A_par, rotating ellipse 6x8x6 and 8x12x8 | smallest eigenvalue 14.05 and 15.51 (zero-gradient wall: -5.04 and -6.59) | positive | |
+| manufactured solution on the rotating ellipse, 8x16x16 and 16x32x32 | A: 4.1e-2, 1.07e-2; normal flutter at the walls: 0.118, 0.016 | order 2; 0 | observed 1.95 for A |
 | manufactured solution, N = 8, 16, 24 | A: 3.0e-4, 9.6e-5, 4.2e-5; dw/dt: 0.349, 0.079, 0.034 | order 2 | observed 2.1 |
 
 Each row is anchored as follows. The shear-Alfven dispersion with electron
@@ -137,7 +139,8 @@ ion kinetic), max A_par, max vorticity and the density fluctuation spread, and
 a short movie of the density, vorticity and A_par in one toroidal plane.
 
 The figure and movie use the two-pass density correction
-(`ampere_full_density = false`, `ampere_iterations = 2`).
+(`ampere_full_density = false`, `ampere_iterations = 2`) and the earlier
+zero-gradient wall for A_par.
 
 ![Electromagnetic turbulence](media/electromagnetic_turbulence.webp)
 
@@ -150,12 +153,12 @@ arrays, and `final_energy_components` in the summary.
 
 On a rotating ellipse with 32 × 32 transverse cells, one A100 took
 21 and 47 ms per RK4 step at 16 and 32 toroidal planes. At 32 planes,
-four A100s took 69 ms. These are medians of nine warm three-step calls
+four A100s took 69 ms, all with the earlier zero-gradient wall for A_par. These are medians of nine warm three-step calls
 at dt = 0.002 in double precision with plane blocks, limiter radius 0.6,
 sheath sink enabled and seed 1.
 
-Exclude the 64-plane run from scaling comparisons. At step three its
-magnetic energy was −849.36 despite a relative Ampère residual below
+Exclude the 64-plane run from scaling comparisons. With that earlier wall its
+magnetic energy at step three was −849.36 despite a relative Ampère residual below
 1e-8. Check the energy history as well as the solve residual before
 using a trajectory for physics or performance comparisons.
 
