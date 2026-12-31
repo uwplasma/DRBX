@@ -5,6 +5,7 @@ Middle: energies over one Alfven-wave period; the sum E x B + magnetic + electro
 Right: error of the solved A_par and of dw/dt against grid size for a manufactured solution (slope -2 expected).
 
 Run:  PYTHONPATH=src python examples/electromagnetic/electromagnetic_verification.py   (about 2 minutes)
+The deck run of the same model is examples/inputs/electromagnetic_turbulence.toml.
 Writes OUTPUT_DIR/electromagnetic_verification.png.
 """
 
@@ -71,7 +72,7 @@ step = jax.jit(lambda s: rk4(s, kw, period / STEPS))
 history = []
 for _ in range(STEPS + 1):
     potential = phi_solver(-state.omega, face_bc=bcs.phi_face_bc)
-    apar = closure.solve_apar(state.density, state.v_ion_parallel, state.v_electron_parallel, face_bc=bcs.v_electron_parallel_face_bc)
+    apar = closure.solve_apar(state.density, state.v_ion_parallel, state.v_electron_parallel)
     history.append([float(e) for e in em_energies(closure, state, potential, apar, g.cell_metric.J)[:3]])
     state = step(state)
 history = np.array(history)
@@ -95,7 +96,7 @@ for n in MMS_SIZES:
     field = lambda f: jax.vmap(jax.vmap(jax.vmap(f, (None, None, 0)), (None, 0, None)), (0, None, None))(cx, cy, cz)  # noqa: E731
     state = Fci4FieldState(density=field(n_f), omega=field(lambda x, y, z: jax.grad(jax.grad(phi_f, 0), 0)(x, y, z)),
                            v_ion_parallel=field(vi_f), v_electron_parallel=field(w_f))
-    a_num = kw["electromagnetic"].solve_apar(state.density, state.v_ion_parallel, state.v_electron_parallel, face_bc=bcs.v_electron_parallel_face_bc)
+    a_num = kw["electromagnetic"].solve_apar(state.density, state.v_ion_parallel, state.v_electron_parallel)
     errors.append((float(jnp.max(jnp.abs(a_num - field(a_f)))), float(jnp.max(jnp.abs(rhs(state, kw)[0].v_electron_parallel - field(dw_f))))))
     print(f"N = {n}: error of A_par {errors[-1][0]:.2e}, of dw/dt {errors[-1][1]:.2e}")
 errors = np.array(errors)

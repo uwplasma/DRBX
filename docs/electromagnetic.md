@@ -41,11 +41,40 @@ grad_par f  ->  grad_par f - {A_par, f} / (rho_star B)
 so the electron parallel force balance is
 `dw/dt = -{phi, v_e}/(rho_star B) + (mi/me) (grad_par phi - Te grad_par n / n)`
 and the vorticity equation carries the flutter current divergence
-`(B^2/n) grad_par (v_i - v_e)`. The fixed-coefficient Helmholtz operator
-`-lap_perp + beta (mi/me) n_ref` is the potential solver with
-`regularization_epsilon`; the density variation about `n_ref`
-(`reference_density`) is iterated `ampere_iterations` times (one pass is exact
-for uniform density).
+`(B^2/n) grad_par (v_i - v_e)`. By default, one GMRES solve uses the local density in
+the Helmholtz diagonal at every stage. For fixed turbulence geometry the
+plane preconditioner uses the wall condition of A_par and a
+constant shift based on `reference_density`. The shift affects convergence,
+while the stage density determines the equation. If the blocks exceed the
+memory budget, the solver warns and continues without them.
+
+For the fixed-pass density iteration, set `ampere_full_density = false`
+under `[physics]`. Only this mode uses `ampere_iterations`, default 2.
+It solves with the fixed coefficient `beta (mi/me) n_ref` and moves the
+remaining density variation to the right-hand side. One pass suffices
+when the density equals `reference_density` everywhere.
+
+Both radial walls are ideal conductors, `A_par = 0`, whatever the boundary
+condition of the electron velocity. A_par is then constant along the wall, so
+the normal component of the flutter field `grad A_par x b` vanishes there
+(Stegmeir et al., 2019, Sec. 2.2). A zero radial coordinate derivative does not
+ensure this, and on a nonorthogonal grid it also leaves a perpendicular flux
+through the wall.
+
+`ampere_tol` bounds the relative residual of each GMRES solve using the
+right-hand side after subtraction of the boundary source. A missed
+tolerance or nonfinite source norm returns NaN so the checked step
+or frame recorder can detect the failure. For `n != n_ref`, check the residual
+of the full equation separately. With `A` the returned parallel potential,
+the residual is
+
+```text
+(-lap_perp + beta (mi/me) n) A - beta n (v_i - w)
+```
+
+In fixed-pass mode, the outer density correction runs a fixed number of
+passes without a residual test. Increasing `ampere_iterations` can amplify the error if the iteration
+diverges. Tightening `ampere_tol` alone cannot guarantee a small full residual.
 
 The linear waves are
 
@@ -73,6 +102,8 @@ phase of phi.
 | electrostatic limit of the same drift-Alfven case | | 1.206 | resolved: 35% lower with A_par |
 | beta -> 0: max RHS difference to electrostatic / max RHS | 8.5e-7 (beta 1e-6), 8.5e-9 (1e-8) | linear in beta | |
 | energy ExB + magnetic + electron kinetic over one period | drift 0.55% (amplitude 1e-3), 2.7% (0.05) | conserved | ExB and magnetic swing 100% and 74% |
+| magnetic energy as a quadratic form of A_par, rotating ellipse 6x8x6 and 8x12x8 | smallest eigenvalue 14.05 and 15.51 (zero-gradient wall: -5.04 and -6.59) | positive | |
+| manufactured solution on the rotating ellipse, 8x16x16 and 16x32x32 | A: 4.1e-2, 1.07e-2; normal flutter at the walls: 0.118, 0.016 | order 2; 0 | observed 1.95 for A |
 | manufactured solution, N = 8, 16, 24 | A: 3.0e-4, 9.6e-5, 4.2e-5; dw/dt: 0.349, 0.079, 0.034 | order 2 | observed 2.1 |
 
 Each row is anchored as follows. The shear-Alfven dispersion with electron
@@ -107,6 +138,10 @@ with and without A_par and plots the energies (E x B, magnetic, electron and
 ion kinetic), max A_par, max vorticity and the density fluctuation spread, and
 a short movie of the density, vorticity and A_par in one toroidal plane.
 
+The figure and movie use the two-pass density correction
+(`ampere_full_density = false`, `ampere_iterations = 2`) and the earlier
+zero-gradient wall for A_par.
+
 ![Electromagnetic turbulence](media/electromagnetic_turbulence.webp)
 
 ![Electromagnetic turbulence movie](media/electromagnetic_turbulence.gif)
@@ -116,7 +151,19 @@ arrays, and `final_energy_components` in the summary.
 
 ## Cost
 
-`examples/electromagnetic/step_time.py` times one jitted RK4 step.
+On a rotating ellipse with 32 × 32 transverse cells, one A100 took
+21 and 47 ms per RK4 step at 16 and 32 toroidal planes. At 32 planes,
+four A100s took 69 ms, all with the earlier zero-gradient wall for A_par. These are medians of nine warm three-step calls
+at dt = 0.002 in double precision with plane blocks, limiter radius 0.6,
+sheath sink enabled and seed 1.
+
+Exclude the 64-plane run from scaling comparisons. With that earlier wall its
+magnetic energy at step three was −849.36 despite a relative Ampère residual below
+1e-8. Check the energy history as well as the solve residual before
+using a trajectory for physics or performance comparisons.
+
+`examples/electromagnetic/step_time.py` times one jitted RK4 step. The
+tables below use fixed-pass mode (`ampere_full_density = false`).
 
 | device | grid (cells) | electrostatic, ms/step | electromagnetic, ms/step | ratio |
 | --- | --- | --- | --- | --- |
@@ -127,7 +174,7 @@ arrays, and `final_energy_components` in the summary.
 
 Minimum of 16 jitted steps after warm-up (medians are 6.3, 101, 154 and 258 ms for
 the electrostatic steps and 19.7, 227, 318 and 591 ms for the electromagnetic
-ones; the hosts were shared). The closure adds two Helmholtz GMRES solves
+ones; the hosts were shared). These fixed-pass timings include two Helmholtz GMRES solves
 (`ampere_iterations = 2`) and four bracket evaluations per right-hand side, so a
 step costs about 2.5 times the electrostatic one. These grids are
 latency-bound on the GPU, which is slower than the CPU at this size; the closure
@@ -140,13 +187,12 @@ passes (A/B/A/B) on a shared host; temporary buffers of the compiled step are
 | configuration | ms/step, pass 1 and 2 |
 | --- | --- |
 | electrostatic | 87, 99 |
-| electromagnetic, `ampere_iterations = 2`, `ampere_tol = 1e-8` (default) | 197, 163 |
+| electromagnetic, `ampere_iterations = 2`, `ampere_tol = 1e-8` | 197, 163 |
 | `ampere_iterations = 1` | 148, 121 |
 | `ampere_iterations = 1`, `ampere_tol = 1e-5` | 118, 117 |
 | `ampere_iterations = 2`, `ampere_tol = 1e-5` | 182, 117 |
 
-One iteration is exact for uniform density; with density variation about
-`reference_density` it leaves the defect uncorrected. The timings vary by
+One pass leaves the density correction unapplied whenever `n != n_ref`. The timings vary by
 about 30% between passes, so the ordering of the last two rows is not resolved.
 Sharing the potential-solve preconditioner, solving once per stage, fusing the
 flutter brackets and warm-starting A from the previous step are not implemented.

@@ -61,7 +61,8 @@ def slab(shape, lengths, *, beta, mu, te=0.0, em=True, ln=None, iterations=2):
     phi_solver = PerpLaplacianInverseSolver(g, conservative, tol=1e-12, maxiter=100, restart=200,
                                             face_projectors=projectors, periodic_axes=PERIODIC, check_residual=False)
     closure = build_fci_em_closure(
-        g, EmPhysics(electromagnetic=em, beta=beta, mi_over_me=mu, ampere_iterations=iterations, ampere_tol=1e-12),
+        g, EmPhysics(electromagnetic=em, beta=beta, mi_over_me=mu, ampere_iterations=iterations,
+                     ampere_full_density=False, ampere_tol=1e-12),
         conservative_stencil_builder=conservative, face_projectors=projectors, periodic_axes=PERIODIC)
     kw = dict(geometry=g, parameters=params, curvature_coefficients=build_curvature_coefficients(g, periodic_axes=PERIODIC),
               stencil_builder=local, conservative_stencil_builder=conservative, boundary_conditions=bcs,

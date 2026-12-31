@@ -320,9 +320,10 @@ Density, vorticity and parallel velocities with a GMRES potential inversion on a
 | `physics.electromagnetic` | `bool` | `False` | Add A_par, magnetic flutter and electron inertia; `v_electron_parallel` then evolves the canonical momentum `v_e - (mi/me) A_par`. Off: the electrostatic model, unchanged. |
 | `physics.beta` | `float` | `0.001` | `mu0 n T / B^2` in the model's normalization; Alfven speed `B / sqrt(beta n)`. Positive when `electromagnetic`. |
 | `physics.mi_over_me` | `float` | `1836.0` | Ion-to-electron mass ratio (sets the electron skin depth `d_e^2 = 1 / (beta mi/me n)`). |
-| `physics.reference_density` | `float` | `1.0` | `n_ref` of the fixed-coefficient Ampere (Helmholtz) operator; density variations about it are iterated. |
-| `physics.ampere_iterations` | `int` | `2` | Defect-correction passes for the density variation (one pass is exact for uniform density). |
-| `physics.ampere_tol` | `float` | `1e-08` | Relative residual of each Ampere solve. |
+| `physics.reference_density` | `float` | `1.0` | `n_ref` sets the shift in the turbulence preconditioner and the legacy fixed-coefficient operator. |
+| `physics.ampere_iterations` | `int` | `2` | Only with `ampere_full_density = false`. Defect-correction passes for the density variation (one pass suffices when density equals `reference_density` everywhere). |
+| `physics.ampere_tol` | `float` | `1e-08` | Relative tolerance for each GMRES solve after subtracting the boundary source. |
+| `physics.ampere_full_density` | `bool` | `True` | Solve with the local density in the Helmholtz diagonal. Bypasses the fixed number of density corrections. |
 | `run.steps` | `int` | `required` | Number of RK4 steps (required). (steps) |
 | `run.dt` | `float` | `required` | Largest RK4 time step (required); capped before every frame at the explicit limit of the current state (parallel electron wave, E x B, diffusion). (time) |
 | `run.amplitude` | `float` | `0.08` | Peak relative density perturbation of the seeded multi-mode state. |

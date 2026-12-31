@@ -465,6 +465,92 @@ def test_step_limit_includes_the_radial_parallel_term(shape, expected) -> None:
     assert np.all(np.isfinite(np.asarray(jax.grad(limit)(state.density))))
 
 
+def test_ampere_rejects_an_unconverged_solve() -> None:
+    """A finite first GMRES iterate is insufficient for a nonuniform source."""
+    geometry = build_rotating_ellipse_geometry((6, 8, 6), limiter_radius=0.6)
+    closure = st.build_fci_em_closure(
+        geometry, st.EmPhysics(electromagnetic=True, ampere_iterations=1),
+        conservative_stencil_builder=ConservativeStencilBuilder(build_conservative_stencil_from_field.build_fn),
+        maxiter=1, restart=1,
+    )
+    zero = jnp.zeros(geometry.shape)
+    solve = jax.jit(lambda w: closure.solve_apar(jnp.ones_like(w), zero, w))
+    np.testing.assert_array_equal(solve(zero), zero)
+    assert jnp.isnan(solve(jnp.arange(zero.size, dtype=zero.dtype).reshape(zero.shape))).all()
+    for bad in (jnp.inf, -jnp.inf, 1e308):
+        assert jnp.isnan(solve(zero.at[2, 3, 1].set(bad))).all()
+
+
+@pytest.mark.parametrize("boundary", [st.radial_dirichlet_face_bc, st.radial_neumann_face_bc])
+def test_full_density_ampere_with_nonzero_boundary(boundary) -> None:
+    """Compare the field and its density and wall response to a dense solve."""
+    g = build_rotating_ellipse_geometry((6, 8, 6), limiter_radius=0.6)
+    physics = st.EmPhysics(electromagnetic=True, ampere_tol=1e-11)
+    closure = st.build_fci_em_closure(
+        g, physics, conservative_stencil_builder=ConservativeStencilBuilder(build_conservative_stencil_from_field.build_fn),
+    )
+    bc = boundary(g)
+    wall = bc.value_x.at[0].set(0.001).at[-1].set(-0.0003)
+    zero = jnp.zeros(g.shape)
+    phase = jnp.arange(zero.size).reshape(g.shape)
+    velocity = jnp.cos(phase)
+    n = 3.0 + 0.3 * jnp.sin(phase)
+    solver = closure.solver
+
+    def solve(t):
+        return solver(physics.beta * t * n * velocity, face_bc=bc.replace(value_x=t * wall),
+                      diagonal_shift=physics.beta * physics.mi_over_me * t * n)
+
+    def apply(a):
+        return solver._apply_A(a, bc.replace(value_x=wall), solver.cut_wall_bc, False)
+
+    with pytest.raises(ValueError, match="shape"):
+        solver(zero, diagonal_shift=n[0])
+    with pytest.raises(ValueError, match="diagnostics"):
+        solver(zero, diagonal_shift=n, return_diagnostics=True)
+
+    lift = apply(zero)
+    assert np.linalg.norm(lift) > 0
+    matrix = np.asarray(jax.jacfwd(apply)(zero)).reshape(zero.size, zero.size)
+    mass = physics.beta * physics.mi_over_me
+    assert solver.regularization_epsilon == 0
+    matrix = matrix + np.diag(np.ravel(mass * n))
+    rhs = np.ravel(physics.beta * n * velocity - lift)
+    expected = np.linalg.solve(matrix, rhs)
+    tangent = np.linalg.solve(matrix, rhs - mass * np.ravel(n) * expected)
+    field, response = jax.jit(lambda t: jax.jvp(solve, (t,), (1.0,)))(1.0)
+    assert np.linalg.norm(matrix @ field.ravel() - rhs) < 2e-11 * np.linalg.norm(rhs)
+    np.testing.assert_allclose(field.ravel(), expected, atol=1e-12, rtol=1e-8)
+    np.testing.assert_allclose(response.ravel(), tangent, atol=1e-12, rtol=1e-8)
+    projected = jax.jit(jax.grad(lambda t: jnp.sum(velocity * solve(t))))(1.0)
+    np.testing.assert_allclose(projected, np.ravel(velocity) @ tangent, atol=1e-12, rtol=1e-8)
+
+
+def test_ampere_plane_blocks_use_conducting_wall_and_reference_shift(monkeypatch):
+    """The blocks for A_par are those for phi, which has the same wall, plus the shift."""
+    physics = st.EmPhysics(electromagnetic=True, reference_density=1.7)
+    geometry = build_rotating_ellipse_geometry((6, 8, 6), limiter_radius=0.6)
+    actions = []
+
+    def probe(apply, shape, **kwargs):
+        actions.append(apply(jnp.ones(shape)))
+
+    class SetupComplete(Exception):
+        pass
+
+    def stop(*args, **kwargs):
+        raise SetupComplete
+
+    monkeypatch.setattr(st, "build_plane_block_preconditioner", probe)
+    monkeypatch.setattr(st, "multi_mode_state", stop)
+    with pytest.raises(SetupComplete):
+        st.run_stellarator_turbulence(geometry, steps=1, dt=1e-3, physics=physics)
+    assert len(actions) == 2
+    assert np.max(np.abs(actions[0])) > 0
+    np.testing.assert_allclose(actions[1] - actions[0], physics.beta * physics.mi_over_me * physics.reference_density,
+                               rtol=1e-12, atol=1e-12)
+
+
 @pytest.mark.parametrize("axis", [1, 2])
 def test_periodic_face_normal_derivative_uses_unique_faces(axis) -> None:
     geometry = build_rotating_ellipse_geometry((6, 8, 12))

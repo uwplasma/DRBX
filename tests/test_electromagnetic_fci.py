@@ -16,9 +16,16 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from drbx.geometry import build_open_slab_geometry
-from drbx.native.electromagnetic import em_energies
+from drbx.geometry import (
+    ConservativeStencilBuilder,
+    build_conservative_stencil_from_field,
+    build_open_slab_geometry,
+    build_rotating_ellipse_geometry,
+    rotating_ellipse_position,
+)
+from drbx.native.electromagnetic import EmPhysics, build_fci_em_closure, em_energies
 from drbx.native.fci_4_field_rhs import Fci4FieldState
+from drbx.native.fci_operators import _lift_cell_field_to_faces
 from drbx.validation.electromagnetic_waves import (
     dispersion_matrix,
     laplacian,
@@ -105,7 +112,7 @@ def test_energy_is_conserved_over_a_wave_period_with_the_magnetic_energy_include
 
     def components(state):
         phi = phi_solver(-state.omega, face_bc=bcs.phi_face_bc)
-        apar = closure.solve_apar(state.density, state.v_ion_parallel, state.v_electron_parallel, face_bc=bcs.v_electron_parallel_face_bc)
+        apar = closure.solve_apar(state.density, state.v_ion_parallel, state.v_electron_parallel)
         return np.array([float(e) for e in em_energies(closure, state, phi, apar, jac)[:3]])
 
     for amp, limit in ((1e-3, 0.01), (0.05, 0.05)):  # linear; then amplitudes where flutter and 1/n are active
@@ -143,7 +150,7 @@ def test_ampere_and_flutter_converge_to_manufactured_solution():
         dw = lambda x, y, z: -bracket(phi_f, ve_f)(x, y, z) + mu * (gpar(phi_f)(x, y, z) - te * gpar(n_f)(x, y, z) / n_f(x, y, z))  # noqa: E731
         state = Fci4FieldState(density=field(n_f), omega=field(lambda x, y, z: jax.grad(jax.grad(phi_f, 0), 0)(x, y, z)),
                                v_ion_parallel=field(vi_f), v_electron_parallel=field(w_f))
-        a_num = kw["electromagnetic"].solve_apar(state.density, state.v_ion_parallel, state.v_electron_parallel, face_bc=bcs.v_electron_parallel_face_bc)
+        a_num = kw["electromagnetic"].solve_apar(state.density, state.v_ion_parallel, state.v_electron_parallel)
         dw_num = rhs(state, kw)[0].v_electron_parallel
         errors.append((float(jnp.max(jnp.abs(a_num - field(a_f)))), float(jnp.max(jnp.abs(dw_num - field(dw))))))
     errors = np.array(errors)
@@ -222,3 +229,54 @@ def test_flutter_follows_the_perturbed_field_line():
         out.append(np.asarray(-rhs.v_ion_parallel * f)[2:-2])  # = Te grad_par f
     assert np.max(np.abs(out[1])) > 0.2  # the plain parallel gradient alone is O(1)
     assert np.max(np.abs(out[0])) < 0.1 * np.max(np.abs(out[1]))
+
+
+def rotating_ellipse_closure(shape, beta, mu):
+    geometry = build_rotating_ellipse_geometry(shape)  # nonorthogonal: g^12 and g^13 are not zero on the walls
+    return geometry, build_fci_em_closure(
+        geometry, EmPhysics(electromagnetic=True, beta=beta, mi_over_me=mu, ampere_tol=1e-10),
+        conservative_stencil_builder=ConservativeStencilBuilder(build_conservative_stencil_from_field.build_fn))
+
+
+def test_conducting_wall_on_a_nonorthogonal_grid_converges_with_no_normal_flutter():
+    """A(x, theta, zeta) = 0 on the walls: A_par, the wall flutter (grad A x b)^x and the magnetic energy at O(h^2)."""
+    beta, mu, errors = 0.05, 100.0, []
+    a_f = lambda u: jnp.sin(jnp.pi * (u[0] - 0.2) / 0.8) * jnp.cos(u[1] - u[2])  # noqa: E731
+    n_f = lambda u: 1 + 0.3 * u[0] * jnp.sin(u[1])  # noqa: E731
+
+    def flux(u):  # J (g^ij - b^i b^j) d_j A, with b along (0, iota, 1)
+        e = jax.jacfwd(lambda v: rotating_ellipse_position(*v))(u)
+        g, b = e.T @ e, jnp.array([0.0, 0.9, 1.0])
+        return jnp.sqrt(jnp.linalg.det(g)) * (jnp.linalg.inv(g) - jnp.outer(b, b) / (b @ g @ b)) @ jax.grad(a_f)(u)
+
+    for shape in ((8, 16, 16), (16, 32, 32)):
+        g, closure = rotating_ellipse_closure(shape, beta, mu)
+        u = jnp.stack(jnp.meshgrid(g.grid.x.centers, g.grid.y.centers, g.grid.z.centers, indexing="ij"), -1)
+        field = lambda f: jax.vmap(jax.vmap(jax.vmap(f)))(u)  # noqa: E731
+        cell = g.spacing.dx * g.spacing.dy * g.spacing.dz
+        current = -field(lambda v: jnp.trace(jax.jacfwd(flux)(v))) / g.cell_metric.J / beta
+        density, zero = field(n_f), jnp.zeros(shape)
+        w = -current / density - mu * field(a_f)
+        apar = closure.solve_apar(density, zero, w)
+        # Tangential derivatives of A extrapolated to the two walls.
+        wall = _lift_cell_field_to_faces(apar, axis=0, periodic=False)[jnp.array([0, -1])]
+        d = lambda axis: (jnp.roll(wall, -1, axis) - jnp.roll(wall, 1, axis)) * shape[axis] / (4 * np.pi)  # noqa: E731
+        metric, bfield = g.face_metric.x, g.face_bfield.x
+        b = (jnp.einsum("...ij,...j->...i", metric.g_cov, bfield.B_contra) / bfield.Bmag[..., None])[jnp.array([0, -1])]
+        flutter = (d(1) * b[..., 2] - d(2) * b[..., 1]) / metric.J[jnp.array([0, -1])]
+        state = Fci4FieldState(density=density, omega=zero, v_ion_parallel=zero, v_electron_parallel=w)
+        magnetic = em_energies(closure, state, zero, apar, g.cell_metric.J * cell)[1]
+        exact = jnp.sum(field(lambda v: jax.grad(a_f)(v) @ flux(v)) * cell) / (2 * beta)  # |grad_perp A|^2 / 2 beta
+        errors.append([float(e) for e in (jnp.max(jnp.abs(apar - field(a_f))), jnp.max(jnp.abs(flutter)), abs(magnetic / exact - 1))])
+    errors = np.array(errors)
+    assert np.all(errors[0] / errors[1] > 3.3), errors
+    assert np.all(errors[1] < [0.02, 0.03, 0.02]), errors
+
+
+def test_magnetic_energy_is_positive_for_every_state():
+    """<A j> / 2 is a quadratic form of A: its symmetric part has only positive eigenvalues on a nonorthogonal grid."""
+    g, closure = rotating_ellipse_closure((6, 8, 6), 0.05, 100.0)
+    solver, zero = closure.solver, jnp.zeros(g.shape)
+    minus_laplacian = jax.jacfwd(lambda a: solver._apply_A(a, closure.face_bc, solver.cut_wall_bc, False))(zero)
+    form = np.ravel(g.cell_metric.J)[:, None] * np.asarray(minus_laplacian).reshape(zero.size, zero.size)
+    assert np.linalg.eigvalsh(form + form.T).min() > 0
