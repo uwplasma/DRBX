@@ -133,6 +133,7 @@ or the environment before JAX is imported:
 | `DRBX_DISTRIBUTED=1` | off | With several `srun`/`mpirun` tasks, `drbx run` calls `initialize_distributed_runtime()` and the first task writes the outputs. Stepping across processes is not validated |
 | `DRBX_PRECISION` / `--precision` | `float64` | Sets `float64` or `float32` across all ranks |
 | `DRBX_CACHE_DIR`, `DRBX_DISABLE_COMPILATION_CACHE` | user cache dir / off | Sets the compilation cache directory or disables the cache |
+| `DRBX_CACHE_MAX_GB` | `2` | Size limit of the compilation cache, `0` for no limit |
 | `XLA_PYTHON_CLIENT_PREALLOCATE=false` | JAX preallocates | Lets several processes share a GPU |
 
 Run the same deck locally or on a cluster. No scheduler or directory setup is
@@ -155,8 +156,11 @@ automatic discovery. Disable caching with `DRBX_DISABLE_COMPILATION_CACHE=1`
 or `JAX_ENABLE_COMPILATION_CACHE=false`. JAX loads executable code from the
 cache. Never give untrusted users write access.
 
-The first run in a new location compiles from cold. Existing entries stay
-in place. Reuse a persistent location across jobs for faster restarts, or
+The first run in a new location compiles from cold. At
+startup, at most once a day, DRBX deletes the least recently used entries
+above `DRBX_CACHE_MAX_GB` (2 GB). The limit covers all automatic directories
+of one location together. A cache set up through JAX itself is left alone. A
+deleted entry only costs one compilation. Reuse a persistent location across jobs for faster restarts, or
 choose a private directory per job to isolate concurrent writers. Remove
 old entries only while no job uses them. To reduce writes on a slow
 filesystem, raise `DRBX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS` from zero.

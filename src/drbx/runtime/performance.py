@@ -4,6 +4,7 @@ import os
 import shlex
 import stat
 import sys
+import time
 from pathlib import Path
 from typing import Any
 
@@ -170,6 +171,7 @@ def configure_jax_runtime(
     cache_dir = _compilation_cache_dir()
     if cache_dir is None:
         return None
+    _prune_compilation_cache(cache_dir)
     jax.config.update("jax_compilation_cache_dir", str(cache_dir))
     for setting, cast in (("persistent_cache_min_compile_time_secs", float),
                           ("persistent_cache_min_entry_size_bytes", int)):
@@ -254,6 +256,39 @@ def _compilation_cache_dir() -> Path | None:
     except (OSError, RuntimeError):
         pass  # A read-only filesystem or unavailable home must not prevent a solve.
     return None
+
+
+def _prune_compilation_cache(cache_dir: Path) -> None:
+    """Delete the least recently used entries above the size limit, at most once a day.
+
+    JAX's own ``jax_compilation_cache_max_size`` rescans the directory at every
+    write, needs ``filelock`` and, before JAX 0.12, fails on entries it wrote
+    without a limit.
+    """
+    limit = float(os.environ.get("DRBX_CACHE_MAX_GB") or 2.0) * 1e9
+    stamp = cache_dir / ".pruned"
+    try:
+        if limit <= 0 or (stamp.exists() and time.time() - stamp.stat().st_mtime < 86400):
+            return
+        stamp.touch()
+        # An automatic location holds one directory per CPU count: count them together.
+        directories = [cache_dir]
+        if not os.environ.get("DRBX_CACHE_DIR"):
+            directories = cache_dir.parent.glob(cache_dir.name.split("-cpu")[0] + "*")
+        entries = []
+        for directory in directories:
+            for entry in os.scandir(directory):
+                if entry.name.endswith("-cache"):
+                    info = entry.stat()
+                    entries.append((max(info.st_atime, info.st_mtime), info.st_size, entry.path))
+        excess = sum(size for _, size, _ in entries) - limit
+        for _, size, path in sorted(entries):
+            if excess <= 0:
+                break
+            Path(path).unlink(missing_ok=True)
+            excess -= size
+    except OSError:
+        pass  # Another process may be pruning too, and a full cache must not prevent a solve.
 
 
 def _trusted_directory(path: Path, *, private: bool = False) -> bool:

@@ -262,6 +262,30 @@ def test_unsafe_cache_is_skipped_without_modifying_it(cache_paths, tmp_path, mon
     assert cache_paths() is None
 
 
+def test_cache_size_limit_deletes_the_least_recently_used_entries(cache_paths, monkeypatch):
+    from drbx.runtime.performance import _prune_compilation_cache
+
+    cache = cache_paths()
+    old = cache.parent / "jax_compilation_cache"
+    old.mkdir()
+    for age, path in enumerate((cache / "new-cache", cache / "used-cache", old / "stale-cache", old / "keep.txt")):
+        path.write_bytes(b"x" * 1000)
+        os.utime(path, (1e9 - age, 1e9 - age))
+    monkeypatch.setenv("DRBX_CACHE_MAX_GB", "0")
+    _prune_compilation_cache(cache)
+    assert (old / "stale-cache").exists()
+    monkeypatch.setenv("DRBX_CACHE_MAX_GB", "2.5e-6")
+    _prune_compilation_cache(cache)
+    assert not (old / "stale-cache").exists() and (old / "keep.txt").exists()
+    assert (cache / "used-cache").exists() and (cache / "new-cache").exists()
+    monkeypatch.setenv("DRBX_CACHE_MAX_GB", "1e-6")
+    _prune_compilation_cache(cache)
+    assert (cache / "used-cache").exists()  # pruned less than a day ago
+    os.utime(cache / ".pruned", (0, 0))
+    _prune_compilation_cache(cache)
+    assert not (cache / "used-cache").exists() and (cache / "new-cache").exists()
+
+
 def test_existing_jax_cache_is_respected(cache_paths, tmp_path, monkeypatch):
     monkeypatch.delenv("DRBX_DISABLE_COMPILATION_CACHE", raising=False)
     monkeypatch.setenv("PYTHONPATH", str(Path(__file__).resolve().parents[1] / "src"))
