@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import io
 from collections.abc import Mapping
 from pathlib import Path
@@ -214,48 +215,28 @@ def _periodic_upsample(field: np.ndarray, coarse: np.ndarray, fine: np.ndarray) 
     )
 
 
-def load_or_run_stellarator_turbulence(
-    cache_path: str | Path | None,
-    geometry,
-    *,
-    steps: int,
-    dt: float,
-    amplitude: float = 0.08,
-    seed: int = 0,
-    sheath_sink: bool = False,
-    frame_stride: int = 1,
-):
-    """Load cached stellarator turbulence frames from ``cache_path`` or run and cache them."""
+def load_or_run_stellarator_turbulence(cache_path: str | Path, geometry, **run_options):
+    """Run ``run_stellarator_turbulence``, reusing ``cache_path`` if geometry and options are unchanged."""
+
+    import jax
 
     from ..native.stellarator_turbulence import (
         TurbulenceRun,
         run_stellarator_turbulence,
     )
 
-    cache = Path(cache_path) if cache_path is not None else None
-    if cache is not None and cache.exists():
+    digest = hashlib.sha256(repr(sorted((k, v) for k, v in run_options.items() if k != "say")).encode())
+    for leaf in jax.tree.leaves(geometry):
+        digest.update(np.asarray(leaf).tobytes())
+    key, cache = digest.hexdigest(), Path(cache_path)
+    if cache.exists():
         with np.load(cache) as data:
-            return TurbulenceRun(data["density"], data["omega"], data["times"], data["content"], data["flux"])
-
-    run = run_stellarator_turbulence(
-        geometry,
-        steps=steps,
-        dt=dt,
-        amplitude=amplitude,
-        seed=seed,
-        sheath_sink=sheath_sink,
-        frame_stride=frame_stride,
-    )
-    if cache is not None:
-        cache.parent.mkdir(parents=True, exist_ok=True)
-        np.savez_compressed(
-            cache,
-            density=run.density_frames,
-            omega=run.omega_frames,
-            times=run.times,
-            content=run.particle_content,
-            flux=run.target_flux,
-        )
+            if "key" in data.files and str(data["key"]) == key:
+                return TurbulenceRun(data["density"], data["omega"], data["times"], data["content"], data["flux"])
+    run = run_stellarator_turbulence(geometry, **run_options)
+    cache.parent.mkdir(parents=True, exist_ok=True)
+    np.savez_compressed(cache, key=key, density=run.density_frames, omega=run.omega_frames, times=run.times,
+                        content=run.particle_content, flux=run.target_flux)
     return run
 
 

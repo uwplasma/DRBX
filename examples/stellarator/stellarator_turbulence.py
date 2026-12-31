@@ -53,6 +53,12 @@ STEPS = 144              # number of RK4 steps
 FRAME_STRIDE = 4         # record a movie frame every this many steps
 SEED = 1                 # RNG seed for the random mode phases/amplitudes
 AMPLITUDE = 0.08         # peak relative density perturbation
+MODES = ((2, 1), (3, 2), (4, 1), (5, 3))  # seeded (poloidal m, toroidal n) modes
+
+RHO_STAR = 1.0           # drift scale, sets the interchange drive strength
+PHI_TOL = 5.0e-5         # GMRES tolerance of the potential solve
+PHI_MAXITER = 100        # GMRES iteration limit of each solve
+PHI_RESTART = 200        # GMRES restart length
 
 UPSAMPLE = 4             # smooth rendering: interpolate the coarse grid
 MOVIE_FPS = 10           # GIF frames per second
@@ -68,6 +74,8 @@ open_geometry = build_rotating_ellipse_geometry(
 )
 print(f"[geometry] shape={SHAPE}, open SOL beyond x > {LIMITER_RADIUS}")
 
+SOLVER = {"modes": MODES, "rho_star": RHO_STAR, "phi_tol": PHI_TOL, "phi_maxiter": PHI_MAXITER,
+          "phi_restart": PHI_RESTART}
 closed = load_or_run_stellarator_turbulence(
     OUTPUT_DIR / "closed_frames.npz",
     closed_geometry,
@@ -77,6 +85,7 @@ closed = load_or_run_stellarator_turbulence(
     seed=SEED,
     sheath_sink=False,
     frame_stride=FRAME_STRIDE,
+    **SOLVER,
 )
 open_run = load_or_run_stellarator_turbulence(
     OUTPUT_DIR / "open_frames.npz",
@@ -87,6 +96,7 @@ open_run = load_or_run_stellarator_turbulence(
     seed=SEED,
     sheath_sink=True,
     frame_stride=FRAME_STRIDE,
+    **SOLVER,
 )
 
 for label, run, geom, title in (

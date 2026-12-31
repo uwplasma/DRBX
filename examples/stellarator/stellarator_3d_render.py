@@ -59,6 +59,12 @@ STEPS = 500              # number of RK4 steps
 FRAME_STRIDE = 10        # record a movie frame every this many steps
 SEED = 1                 # RNG seed for the random mode phases/amplitudes
 AMPLITUDE = 0.08         # peak relative density perturbation
+MODES = ((2, 1), (3, 2), (4, 1), (5, 3))  # seeded (poloidal m, toroidal n) modes
+
+RHO_STAR = 1.0           # drift scale, sets the interchange drive strength
+PHI_TOL = 5.0e-5         # GMRES tolerance of the potential solve
+PHI_MAXITER = 100        # GMRES iteration limit of each solve
+PHI_RESTART = 200        # GMRES restart length
 
 WEDGE = 0.25 * 2.0 * np.pi          # cutaway opening angle
 FINE_THETA, FINE_ZETA = 96, 120     # upsampled surface resolution
@@ -102,6 +108,7 @@ run = load_or_run_stellarator_turbulence(
     seed=SEED,
     sheath_sink=False,
     frame_stride=FRAME_STRIDE,
+    modes=MODES, rho_star=RHO_STAR, phi_tol=PHI_TOL, phi_maxiter=PHI_MAXITER, phi_restart=PHI_RESTART,
 )
 
 print("[movie] rendering cutaway turbulence movie...")

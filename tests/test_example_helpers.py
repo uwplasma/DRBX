@@ -15,6 +15,7 @@ from drbx.geometry import (
     IslandDivertorField,
     build_rotating_ellipse_geometry,
 )
+from drbx.native import stellarator_turbulence
 from drbx.native.stellarator_turbulence import TurbulenceRun
 from drbx.runtime import restart_segment_paths, stitch_portable_histories
 from drbx.runtime.model_guide import (
@@ -138,7 +139,7 @@ def test_extract_2d_slice_and_save_restart_qa_plots(tmp_path: Path) -> None:
         assert paths[key] is not None and paths[key].stat().st_size > 0
 
 
-def test_stellarator_render_and_cache_helpers(tmp_path: Path) -> None:
+def test_stellarator_render_and_cache_helpers(tmp_path: Path, monkeypatch) -> None:
     shape = (6, 8, 8)
     geometry = build_rotating_ellipse_geometry(shape, r0=3.0, x_min=0.2, x_max=1.0, elongation=0.35, n_field_periods=1, iota=0.9)
     n_frames = 4
@@ -148,11 +149,23 @@ def test_stellarator_render_and_cache_helpers(tmp_path: Path) -> None:
     content = np.linspace(1.0, 0.95, n_frames)
     flux = np.linspace(0.0, 0.02, n_frames)
 
+    calls = []
+
+    def fake_run(_geometry, **options):
+        calls.append(options)
+        return TurbulenceRun(density, omega, times, content, flux)
+
+    monkeypatch.setattr(stellarator_turbulence, "run_stellarator_turbulence", fake_run)
     cache = tmp_path / "frames.npz"
-    np.savez_compressed(cache, density=density, omega=omega, times=times, content=content, flux=flux)
-    loaded = load_or_run_stellarator_turbulence(cache, geometry, steps=1, dt=1e-3)
+    load_or_run_stellarator_turbulence(cache, geometry, steps=1, dt=1e-3, rho_star=1.0)
+    loaded = load_or_run_stellarator_turbulence(cache, geometry, steps=1, dt=1e-3, rho_star=1.0)
     assert isinstance(loaded, TurbulenceRun)
     assert loaded.density_frames.shape == (n_frames, *shape)
+    assert len(calls) == 1
+    load_or_run_stellarator_turbulence(cache, geometry, steps=1, dt=1e-3, rho_star=2.0)
+    other = build_rotating_ellipse_geometry(shape, r0=3.0, x_min=0.2, x_max=1.0, elongation=0.35, n_field_periods=1, iota=0.8)
+    load_or_run_stellarator_turbulence(cache, other, steps=1, dt=1e-3, rho_star=2.0)
+    assert len(calls) == 3
 
     field_lines_png = render_rotating_ellipse_field_lines(
         tmp_path / "field_lines.png",

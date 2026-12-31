@@ -55,6 +55,12 @@ DT = 2.0e-3              # RK4 timestep (normalized time units)
 STEPS = 30               # number of RK4 steps per turbulence run
 SEED = 2                 # RNG seed for the random mode phases/amplitudes
 AMPLITUDE = 0.08         # peak relative density perturbation
+MODES = ((2, 1), (3, 2), (4, 1), (5, 3))  # seeded (poloidal m, toroidal n) modes
+
+RHO_STAR = 1.0           # drift scale, sets the interchange drive strength
+PHI_TOL = 5.0e-5         # GMRES tolerance of the potential solve
+PHI_MAXITER = 100        # GMRES iteration limit of each solve
+PHI_RESTART = 200        # GMRES restart length
 
 POINCARE_LINES = 120     # traced field lines in the Poincare section
 POINCARE_TRANSITS = 600  # toroidal transits per traced line
@@ -82,11 +88,13 @@ open_geometry = build_island_divertor_geometry(
     SHAPE, field=FIELD, open_field_line_masks=True, mask_max_transits=MASK_MAX_TRANSITS
 )
 
+SOLVER = {"modes": MODES, "rho_star": RHO_STAR, "phi_tol": PHI_TOL, "phi_maxiter": PHI_MAXITER,
+          "phi_restart": PHI_RESTART}
 closed_run = run_stellarator_turbulence(
-    closed_geometry, steps=STEPS, dt=DT, amplitude=AMPLITUDE, seed=SEED, sheath_sink=False, frame_stride=1
+    closed_geometry, steps=STEPS, dt=DT, amplitude=AMPLITUDE, seed=SEED, sheath_sink=False, frame_stride=1, **SOLVER
 )
 open_run = run_stellarator_turbulence(
-    open_geometry, steps=STEPS, dt=DT, amplitude=AMPLITUDE, seed=SEED, sheath_sink=True, frame_stride=1
+    open_geometry, steps=STEPS, dt=DT, amplitude=AMPLITUDE, seed=SEED, sheath_sink=True, frame_stride=1, **SOLVER
 )
 
 print("[figure] rendering the three-panel island-divertor figure...")
