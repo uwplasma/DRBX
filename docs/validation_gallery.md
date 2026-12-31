@@ -33,15 +33,15 @@ related JAX solver papers).
 
 ## Linear Dispersion And Turbulence
 
-![Linear dispersion benchmark](media/linear_dispersion.png)
+![Linear dispersion benchmark](media/linear_dispersion.webp)
 
-![Linearized DRB survey](media/linear_drb_survey.png)
+![Linearized DRB survey](media/linear_drb_survey.webp)
 
-![Drift-wave turbulence](media/drift_wave_turbulence.gif)
+![Drift-wave turbulence](media/drift_wave_turbulence.webp)
 
 Every analytic limit of the dispersion operators is reproduced to
 1e-12–1e-16 in `tests/test_linear_dispersion.py`, and the nonlinear
-Hasegawa-Wakatani flagship reproduces the B2 eigenvalue to machine precision
+Hasegawa-Wakatani benchmark reproduces the B2 eigenvalue to machine precision
 (`tests/test_hasegawa_wakatani.py`). Pages:
 [Linear Dispersion Benchmark](linear_dispersion_benchmark.md),
 [Drift-Wave Turbulence](drift_wave_turbulence.md).
@@ -57,15 +57,15 @@ tests. Details: [Fluid 1D MMS Convergence](fluid_1d_mms_convergence.md).
 
 ## Open SOL, Recycling, Detachment
 
-![Open SOL flux tube](media/open_sol_flux_tube.png)
+![Open SOL flux tube](media/open_sol_flux_tube.webp)
 
-![Recycling SOL](media/recycling_sol.png)
+![Recycling SOL](media/recycling_sol.webp)
 
 ![B6 SD1D scan](media/b6_detachment.png)
 
 The 1D model is also compared with Hermes-3 on five grids at three operating points (grid-converged, pinned versions, swap tests of the sheath closure): [`benchmarks/hermes3_1d/README.md`](../benchmarks/hermes3_1d/README.md). The remaining difference is +3.4% in `n_up` and +5% in `T_t` at equal recycled-neutral energy and is not yet attributed to a process.
 
-![Detachment control](media/detachment_control.png)
+![Detachment control](media/detachment_control.webp)
 
 The open-slab two-point steady state, the coupled recycling SOL with the
 hermes-3 AMJUEL reactions, the SD1D-matched 13.6 eV scan, and gradient-based
@@ -77,9 +77,9 @@ target-temperature control. Gates: `tests/test_open_field_line_sol.py`,
 
 ## Rotating-Ellipse FCI
 
-![Rotating-ellipse FCI](media/rotating_ellipse_fci.png)
+![Rotating-ellipse FCI](media/rotating_ellipse_fci.webp)
 
-The classical rotating-ellipse (`l = 2`) stellarator — the canonical minimal
+The classical rotating-ellipse (`l = 2`) stellarator, the canonical minimal
 non-axisymmetric field. Its metric is built by automatic differentiation of
 the analytic embedding (exact, and differentiable with respect to the shape),
 and the FCI parallel gradient converges at second order for both the direct
@@ -93,7 +93,7 @@ PYTHONPATH=src python examples/stellarator/rotating_ellipse_fci.py
 
 ## Stellarator Turbulence And Geometry
 
-![Stellarator turbulence summary](media/stellarator_turbulence_summary.png)
+![Stellarator turbulence summary](media/stellarator_turbulence_summary.webp)
 
 ![Island divertor](media/island_divertor.png)
 
@@ -143,11 +143,11 @@ Details and commands: [Autodiff And Scaling Examples](autodiff_and_scaling_examp
 
 ## Performance Evidence
 
-![Turbulence performance](media/performance.png)
+![Turbulence performance](media/performance.webp)
 
-![Differentiation methods](media/differentiation_methods.png)
+![Differentiation methods](media/differentiation_methods.webp)
 
-![Strong scaling](media/strong_scaling.png)
+![Strong scaling](media/strong_scaling.webp)
 
 ![Fixed-work diffusion scaling](media/strong_scaling_diffusion.png)
 
@@ -174,23 +174,23 @@ Asset names for the per-campaign figures are listed in
 
 ## Comparison with other edge and SOL codes
 
-✅ supported, 🟡 partial or reduced, ❌ not supported, ❔ not verified from a public source.
-For DRBX, ✅ means the feature is on `main` and covered by tests.
+Legend: `yes` supported, `partial` partial or reduced, `no` not supported, `?` not verified from a public source.
+For DRBX, `yes` means the feature is on `main` and covered by tests.
 
 | Feature | DRBX | BOUT++ / Hermes-3 | GRILLIX | GBS | SOLPS-ITER | EMC3-EIRENE | SOLEDGE3X |
 |---|---|---|---|---|---|---|---|
-| 3D turbulence | ✅ | ✅ [1b] | ✅ [3] | ✅ [5] | ❌ [7] | ❌ [8] | ✅ [9] |
-| Stellarator / non-axisymmetric geometry | ✅ | 🟡 [2] | 🟡 [3] | ✅ [6] | ❌ [7] | ✅ [8] | ❔ |
-| FCI | ✅ | 🟡 [2] | ✅ [3] | ❔ | ❌ [7] | ❌ [8] | ❔ |
-| Open + closed field lines | ✅ | ✅ [1] | ✅ [3] | ✅ [5] | ✅ [7] | ✅ [8] | ✅ [9] |
-| Fluid neutrals | 🟡 [a] | ✅ [1] | ✅ [4] | ❔ | ❔ | ❌ [8] | ❔ |
-| Kinetic neutrals (EIRENE) | ❌ | ❔ | ❔ | 🟡 [5] | ✅ [7] | ✅ [8] | ✅ [9] |
-| Sheath boundary conditions | 🟡 [b] | ✅ [1] | ✅ [3] | ✅ [5] | ✅ [7] | ✅ [8] | ✅ [9] |
-| Implicit time integration | 🟡 [c] | ✅ [1] | ✅ [10] | ❔ | ❔ | ❔ | ❔ |
-| GPU support | 🟡 [d] | ❔ | ❌ [10] | 🟡 [5] | ❔ | ❔ | ❔ |
-| Automatic differentiation / gradients | ✅ | ❔ | ❔ | ❔ | ❔ | ❔ | ❔ |
-| Python / TOML interface | ✅ | 🟡 [1] | ❔ | ❔ | ❔ | ❔ | ❔ |
-| Open source | ✅ | ✅ [1] | ❔ | ❔ | ❔ | ❔ | ❔ |
+| 3D turbulence | yes | yes [1b] | yes [3] | yes [5] | no [7] | no [8] | yes [9] |
+| Stellarator / non-axisymmetric geometry | yes | partial [2] | partial [3] | yes [6] | no [7] | yes [8] | ? |
+| FCI | yes | partial [2] | yes [3] | ? | no [7] | no [8] | ? |
+| Open + closed field lines | yes | yes [1] | yes [3] | yes [5] | yes [7] | yes [8] | yes [9] |
+| Fluid neutrals | partial [a] | yes [1] | yes [4] | ? | ? | no [8] | ? |
+| Kinetic neutrals (EIRENE) | no | ? | ? | partial [5] | yes [7] | yes [8] | yes [9] |
+| Sheath boundary conditions | partial [b] | yes [1] | yes [3] | yes [5] | yes [7] | yes [8] | yes [9] |
+| Implicit time integration | partial [c] | yes [1] | yes [10] | ? | ? | ? | ? |
+| GPU support | partial [d] | ? | no [10] | partial [5] | ? | ? | ? |
+| Automatic differentiation / gradients | yes | ? | ? | ? | ? | ? | ? |
+| Python / TOML interface | yes | partial [1] | ? | ? | ? | ? | ? |
+| Open source | yes | yes [1] | ? | ? | ? | ? | ? |
 
 <details>
 <summary>Notes and evidence</summary>
@@ -201,7 +201,7 @@ DRBX notes:
 - [c] Implicit Spitzer conduction in the 1D detachment model (`tests/test_native_detachment_sol.py`); the 3D turbulence steps are explicit.
 - [d] Runs on GPU through JAX and was measured by hand on an A4000; GPU is not exercised in CI.
 
-Other codes (❔ means no public source was checked for that cell; it is not a claim that the feature is absent):
+Other codes (? means no public source was checked for that cell; it is not a claim that the feature is absent):
 1. Hermes-3: Dudson et al., Comput. Phys. Commun. 296, 108991 (2024), [arXiv:2303.12131](https://arxiv.org/abs/2303.12131): CVODE, backward-Euler (PETSc) and IMEX-BDF2 time integration (sec. 2.1); fluid deuterium atoms coupled by reactions; Bohm–Chodura sheath boundaries; BOUT++ input files with Python post-processing; GPL-3 at [github.com/boutproject/hermes-3](https://github.com/boutproject/hermes-3). Kinetic neutrals, FCI and GPU are not discussed in that paper.
    1b. 3D turbulence: Dudson et al., TCV-X21 validation, [arXiv:2506.12180](https://arxiv.org/abs/2506.12180) (neutrals omitted there).
 2. FCI and stellarator turbulence have been run in BOUT++ (BSTING: Shanahan, Dudson & Hill, PPCF 61, 025007 (2019), rotating ellipse and W7-X grids, no sheath boundaries in those runs); not established for Hermes-3 itself.
@@ -221,6 +221,6 @@ Other codes (❔ means no public source was checked for that cell; it is not a c
 The current inline gallery is regenerated entirely by committed example
 scripts (`examples/tokamak/`, `examples/sol/`, `examples/stellarator/`,
 `examples/benchmarks/`, `examples/autodiff/`) plus
-`scripts/run_fluid_1d_mms_convergence.py` — no external inputs required.
-The imported-geometry figures additionally need the ESSOS or VMEX
+`scripts/run_fluid_1d_mms_convergence.py`, with no external inputs required.
+The imported-geometry figures also need the ESSOS or VMEX
 checkout named on their pages.

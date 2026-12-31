@@ -9,7 +9,7 @@ The core closed-field-line drift-wave turbulence model (Hasegawa-Wakatani,
 FFT-spectral RK4) is `jit`-compiled and differentiable end-to-end. Two measured
 numbers quantify the "fast and differentiable" claim:
 
-![Performance and differentiability](media/performance.png)
+![Performance and differentiability](media/performance.webp)
 
 - **Throughput** is roughly grid-size-independent at about **2 million
   cell-updates per second** on a single CPU in float64 (each step is a dealiased
@@ -36,7 +36,7 @@ never the answer (gated to machine agreement in
 `tests/test_autodiff_methods.py`). Measured on 200 turbulence steps at `n = 64`
 (one scalar parameter, CPU f64):
 
-![Differentiation methods](media/differentiation_methods.png)
+![Differentiation methods](media/differentiation_methods.webp)
 
 - **Forward mode** (`jax.jacfwd`) is the most efficient for a *few* parameters:
   one tangent rides along the rollout, no reverse sweep, no stored trajectory,
@@ -77,7 +77,7 @@ core-binding, a 1.05M-cell (`256 x 128 x 32`) two-field step scales as
 step), with the cross-device checksums bit-identical at every count
 (re-measured 2026-07-18).
 
-![Strong scaling](media/strong_scaling.png)
+![Strong scaling](media/strong_scaling.webp)
 
 These ratios are lower than the earlier `lineax`-era curve (which reached
 7.4x at 16) for a good reason: the single-device baseline is now much faster.

@@ -108,7 +108,7 @@ drift waves saturate into turbulence with zonal flows. The adiabaticity
 `alpha` sets the regime, from streamer-like transport at small `alpha` to
 wave-like transport at large `alpha`. The movie is the default run (96x96 modes, t = 400, about 2 min on a laptop CPU), shown from t = 124, after the energy (right) saturates.
 
-<img src="docs/media/drift_wave_turbulence.gif" width="700" alt="Drift-wave turbulence">
+<img src="docs/media/drift_wave_turbulence.webp" width="700" alt="Drift-wave turbulence">
 
 ```bash
 python examples/tokamak/drift_wave_turbulence.py
@@ -126,7 +126,7 @@ shows low-order band structures rather than fine-scale turbulence. The script
 also writes the closed and limiter-terminated open field lines of the same
 geometry. About 7 min on a laptop CPU.
 
-<img src="docs/media/stellarator_3d_turbulence.gif" width="700" alt="Stellarator turbulence in 3D">
+<img src="docs/media/stellarator_3d_turbulence.webp" width="700" alt="Stellarator turbulence in 3D">
 
 ```bash
 python examples/stellarator/stellarator_3d_render.py
@@ -143,9 +143,9 @@ The shear-Alfven wave follows `omega = k_par v_A / sqrt(1 + k_perp^2 d_e^2)` to
 2.5% on a 12x3x16 slab, and the drift-Alfven wave in a density gradient to 0.24%
 (left: measured against theory). The step costs about 2.5 times the electrostatic one (laptop CPU and RTX A4000). Also verified: the beta -> 0 limit (RHS difference 8.5e-9 at beta 1e-8, linear in beta), energy conservation over a wave period (0.55%) and a manufactured solution (order 2.1); the citations, numbers and figures are on the page [Electromagnetic model](docs/electromagnetic.md).
 
-<img src="docs/media/electromagnetic_verification.png" width="700" alt="Electromagnetic verification">
+<img src="docs/media/electromagnetic_verification.webp" width="700" alt="Electromagnetic verification">
 
-<img src="docs/media/alfven_dispersion.png" width="700" alt="Alfven wave dispersion">
+<img src="docs/media/alfven_dispersion.webp" width="700" alt="Alfven wave dispersion">
 
 ```bash
 drbx run examples/inputs/electromagnetic_turbulence.toml
@@ -163,7 +163,7 @@ surfaces, no wall), the parallel gradient b·∇f converges at second order
 tests the bulk only; the wall, where FCI is harder, is not included. The
 operator is differentiable with respect to the shape. About 40 s.
 
-<img src="docs/media/rotating_ellipse_fci.png" width="700" alt="Rotating-ellipse FCI convergence">
+<img src="docs/media/rotating_ellipse_fci.webp" width="700" alt="Rotating-ellipse FCI convergence">
 
 ```bash
 python examples/stellarator/rotating_ellipse_fci.py
@@ -220,7 +220,7 @@ python examples/geometry-3D/essos-field-lines/closed_open_vacuum_poincare.py
 
 Four-field turbulence on the Landreman-Paul precise-QA field
 ([`landreman_paul_turbulence.py`](examples/stellarator/landreman_paul_turbulence.py))
-additionally needs the QA `wout` from an ESSOS checkout:
+also needs the QA `wout` from an ESSOS checkout:
 `DRBX_ESSOS_ROOT=/path/to/ESSOS python examples/stellarator/landreman_paul_turbulence.py`.
 
 ## Sheath-bounded SOL, neutrals and detachment
@@ -237,7 +237,7 @@ into the sheath: the Mach number of the last cell falls through 1 between
 upstream densities of 4 and 8 in normalized units, while the face keeps the
 c_s floor and the target flux stays n c_s.
 
-<img src="docs/media/recycling_sol.png" width="700" alt="Recycling SOL profiles and last-cell Mach number">
+<img src="docs/media/recycling_sol.webp" width="700" alt="Recycling SOL profiles and last-cell Mach number">
 
 ```bash
 python examples/sol/recycling_sol.py      # under 10 s
@@ -320,7 +320,7 @@ saturated fluxes are 1.00 and 0.31, a 3.2x reduction: the flux fluctuates by
 about 25%, so the 4x target is met within the scatter of the short-window
 objective. About 3 min.
 
-<img src="docs/media/hasegawa_wakatani_optimization.png" width="650" alt="Hasegawa-Wakatani inverse design">
+<img src="docs/media/hasegawa_wakatani_optimization.webp" width="650" alt="Hasegawa-Wakatani inverse design">
 
 ```bash
 python examples/tokamak/hasegawa_wakatani_optimization.py
@@ -335,7 +335,7 @@ the drift-wave operator is scanned in adiabaticity against the analytic
 frequency and growth rate. Method-of-manufactured-solutions tests check
 second-order convergence of the 1D fluid model and the FCI operators.
 
-<img src="docs/media/linear_dispersion.png" width="700" alt="Linear dispersion">
+<img src="docs/media/linear_dispersion.webp" width="700" alt="Linear dispersion">
 
 ```bash
 python examples/benchmarks/linear_dispersion.py
@@ -358,7 +358,7 @@ a 1.05M-cell step about 21x faster than a single CPU shard (measured by hand,
 not reproduced by the script). The FCI operator and domain-decomposition stack
 was contributed by Aiken Xie in [PR #3](https://github.com/uwplasma/drbx/pull/3).
 
-<img src="docs/media/sharded_fci_step.png" width="800" alt="Sharded FCI step: time per step and throughput">
+<img src="docs/media/sharded_fci_step.webp" width="800" alt="Sharded FCI step: time per step and throughput">
 
 ```bash
 python examples/benchmarks/fci_sharded_strong_scaling.py
@@ -405,7 +405,7 @@ top to bottom), each row on its own fixed colour scale (99.5th percentile of
 scale at t = 0; by t = 0.3 n - 1 is depleted in the wall layer, and Vi and Ve
 carry alternating-sign structures confined to that layer.
 
-<img src="docs/media/hsx_fci_blob.gif" width="700" alt="HSX filament: n - 1, phi, Vi and Ve on four toroidal planes">
+<img src="docs/media/hsx_fci_blob.webp" width="700" alt="HSX filament: n - 1, phi, Vi and Ve on four toroidal planes">
 
 ```bash
 python examples/stellarator/hsx_fci_blob_render.py   # runs the backend, then renders the geometry figure and the movie (drbx[viz])

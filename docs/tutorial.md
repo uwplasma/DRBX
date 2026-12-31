@@ -51,7 +51,7 @@ b.imshow(nh[-1, :, :, 0].T, origin="lower"); b.set(title="Nh, last output")
 fig.savefig("nh.png", dpi=90)
 ```
 
-![Diffusion run](media/tutorial_diffusion.png)
+![Diffusion run](media/tutorial_diffusion.webp)
 
 The initial top hat in x smooths at its edges; the deck diffuses radially only,
 so the y shape is unchanged.
@@ -74,7 +74,7 @@ steps, prints the maximum vorticity every 20 steps and plots the density,
 vorticity and potential on one toroidal plane. Edit the `PARAMETERS` block
 (`ELONGATION`, `SHAPE`, `STEPS`) and rerun.
 
-![Four-field run](media/tutorial_four_field.png)
+![Four-field run](media/tutorial_four_field.webp)
 
 The potential is obtained from the vorticity by the polarization solve. Closed versus limiter-open field lines, with a sheath sink, are covered in
 [Stellarator FCI Turbulence](tutorial_stellarator_fci.md).

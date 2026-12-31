@@ -6,7 +6,7 @@ self-contained). The physics is exercised on a 1D scrape-off-layer flux tube and
 as source terms, on the 3D flux-coordinate-independent (FCI) geometries -- closed
 and open field lines.
 
-![Coupled recycling SOL](media/recycling_sol.png)
+![Coupled recycling SOL](media/recycling_sol.webp)
 
 ## Atomic reactions ([`drbx.native.neutrals`](../src/drbx/native/neutrals/atomic_rates.py))
 
@@ -138,7 +138,7 @@ upstream density that gives a requested target temperature with Newton steps
 on `ln T_t` (four solves from 2e19 to 10.000 eV on 200 cells) and checks the
 derivative against a central difference (3e-5):
 
-![Detachment control](media/detachment_control.png)
+![Detachment control](media/detachment_control.webp)
 
 The gate [`tests/test_detachment_control.py`](../tests/test_detachment_control.py)
 checks that one Newton step with the implicit derivative lands within 1% of a
