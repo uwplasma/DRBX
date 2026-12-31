@@ -262,6 +262,125 @@ def test_unsafe_cache_is_skipped_without_modifying_it(cache_paths, tmp_path, mon
     assert cache_paths() is None
 
 
+@pytest.fixture
+def prune(cache_paths, monkeypatch):
+    """Prune the default cache with a limit in units of 4 KiB files, ignoring the daily stamp."""
+    from drbx.runtime import performance
+
+    def run(files):
+        monkeypatch.setenv("DRBX_CACHE_MAX_GB", files if isinstance(files, str) else str(files * 4096e-9))
+        cache = cache_paths()
+        (cache / ".pruned").unlink(missing_ok=True)
+        performance._prune_compilation_cache(cache)
+
+    return run
+
+
+def _cache_file(path, age=0):
+    path.parent.mkdir(exist_ok=True)
+    path.write_bytes(b"x" * 4096)
+    os.utime(path, (1e9 - age, 1e9 - age))
+    return path
+
+
+def test_cache_limit_deletes_the_least_recently_used_entries_once_a_day(cache_paths, prune):
+    from drbx.runtime.performance import _prune_compilation_cache
+
+    cache = cache_paths()
+    new, used = _cache_file(cache / "new-cache"), _cache_file(cache / "used-cache", 1)
+    stale = _cache_file(cache.parent / "jax_compilation_cache" / "stale-cache", 2)
+    other = _cache_file(stale.with_name("keep.txt"), 3)
+    prune(0)
+    assert stale.exists()
+    prune(2.5)
+    assert not stale.exists() and other.exists() and used.exists() and new.exists()
+    prune(1.5)
+    assert not used.exists() and new.exists()
+    old = _cache_file(cache / "old-cache", 9)
+    _prune_compilation_cache(cache)
+    assert old.exists()  # pruned less than a day ago
+
+
+@pytest.mark.skipif(os.name != "posix", reason="Unix symlinks")
+def test_cache_limit_never_follows_symlinks(cache_paths, prune, tmp_path):
+    cache = cache_paths()
+    outside = _cache_file(tmp_path / "elsewhere" / "outside-cache")
+    (cache.parent / "jax_compilation_cache-cpu9").symlink_to(outside.parent)
+    (cache / "link-cache").symlink_to(outside)
+    prune(0.5)
+    assert outside.exists() and (cache / "link-cache").is_symlink()
+
+
+@pytest.mark.parametrize("value", ["nan", "inf", "-1", "2GB"])
+def test_invalid_cache_limit_warns_once_and_uses_the_default(prune, cache_paths, value, caplog):
+    entry = _cache_file(cache_paths() / "kept-cache")
+    prune(value)
+    prune(value)
+    assert entry.exists() and caplog.text.count("DRBX_CACHE_MAX_GB") == 1
+
+
+@pytest.mark.skipif(os.name != "posix", reason="Unix symlinks")
+def test_cache_limit_skips_entries_it_cannot_delete(cache_paths, prune):
+    cache = cache_paths()
+    entry = _cache_file(cache / "z-cache")
+    (cache.parent / "jax_compilation_cache-cpu3").write_text("file")
+    (cache.parent / "jax_compilation_cache-cpu4").symlink_to("missing")
+    (cache / "a-cache").mkdir()
+    (cache / "b-cache").symlink_to("missing")
+    prune(0.5)
+    assert not entry.exists() and (cache / "a-cache").is_dir()
+
+
+@pytest.mark.skipif(not hasattr(os.stat_result, "st_blocks"), reason="no block count")
+def test_cache_limit_counts_disk_blocks(cache_paths, prune):
+    small = [cache_paths() / f"{i}-cache" for i in range(20)]
+    for path in small:
+        path.write_bytes(b"x")
+    if small[0].stat().st_blocks == 0:
+        pytest.skip("the filesystem stores small files inline")
+    prune(0.5)
+    assert sum(path.exists() for path in small) < 20
+
+
+@pytest.mark.parametrize("location", ["user", "scratch"])
+def test_cache_limit_only_prunes_folders_drbx_creates(cache_paths, prune, tmp_path, monkeypatch, location):
+    if location == "scratch":
+        if os.name != "posix":
+            pytest.skip("Unix scratch permissions")
+        tmp_path.chmod(0o700)
+        monkeypatch.setenv("SCRATCH", str(tmp_path))
+    root, stem = cache_paths().parent, cache_paths().name.removesuffix("-cpu2")
+    names = ["jax_compilation_cache-backup", ".drbx-jax-cache-other", ".drbx-jax-cache", f"{stem}-cpu", f"{stem}-cpu0", f"{stem}-cpu2-old"]
+    if location == "scratch":
+        names.append("jax_compilation_cache")
+    foreign = [_cache_file(root / name / "old-cache", 9) for name in names]
+    own = _cache_file(root / f"{stem}-cpu16" / "old-cache", 1)
+    prune(0.5)
+    assert all(path.exists() for path in foreign) and not own.exists()
+
+
+def test_cache_limit_counts_files_deleted_by_another_process(cache_paths, prune, monkeypatch):
+    cache = cache_paths()
+    new, old = _cache_file(cache / "new-cache"), _cache_file(cache / "old-cache", 1)
+    unlink = Path.unlink
+
+    def vanish_first(path, missing_ok=False):
+        if path.name == "old-cache":
+            os.unlink(path)
+        unlink(path, missing_ok=missing_ok)
+
+    monkeypatch.setattr(Path, "unlink", vanish_first)
+    prune(1.5)
+    assert new.exists() and not old.exists()
+
+
+def test_cache_limit_leaves_a_chosen_directory_alone(cache_paths, prune, tmp_path, monkeypatch):
+    monkeypatch.setenv("DRBX_CACHE_DIR", str(tmp_path / "chosen"))
+    entry = _cache_file(cache_paths() / "mine-cache")
+    prune(0.5)
+    assert entry.exists()
+
+
 def test_existing_jax_cache_is_respected(cache_paths, tmp_path, monkeypatch):
     monkeypatch.delenv("DRBX_DISABLE_COMPILATION_CACHE", raising=False)
     monkeypatch.setenv("PYTHONPATH", str(Path(__file__).resolve().parents[1] / "src"))

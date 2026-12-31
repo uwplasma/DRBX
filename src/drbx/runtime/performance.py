@@ -1,9 +1,16 @@
 from __future__ import annotations
 
+import contextlib
+import functools
+import logging
+import math
 import os
+import re
 import shlex
 import stat
 import sys
+import time
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
@@ -11,6 +18,7 @@ from platformdirs import user_cache_dir
 
 from ..config.boutinp import BoutConfig
 
+_CACHE_MAX_GB = 2.0
 _VALID_PRECISIONS = {"float32", "float64"}
 _HOST_DEVICE_FLAG_PREFIX = "--xla_force_host_platform_device_count="
 def initialize_distributed_runtime() -> tuple[int, int]:
@@ -170,6 +178,7 @@ def configure_jax_runtime(
     cache_dir = _compilation_cache_dir()
     if cache_dir is None:
         return None
+    _prune_compilation_cache(cache_dir)
     jax.config.update("jax_compilation_cache_dir", str(cache_dir))
     for setting, cast in (("persistent_cache_min_compile_time_secs", float),
                           ("persistent_cache_min_entry_size_bytes", int)):
@@ -254,6 +263,70 @@ def _compilation_cache_dir() -> Path | None:
     except (OSError, RuntimeError):
         pass  # A read-only filesystem or unavailable home must not prevent a solve.
     return None
+
+
+@functools.lru_cache  # Warn once per value.
+def _cache_limit_bytes(value: str | None) -> float:
+    try:
+        limit = float(value or _CACHE_MAX_GB)
+    except ValueError:
+        limit = -1.0
+    if not (math.isfinite(limit) and limit >= 0):
+        logging.getLogger(__name__).warning(
+            "DRBX_CACHE_MAX_GB=%r is not a number of zero or more, using %g", value, _CACHE_MAX_GB)
+        limit = _CACHE_MAX_GB
+    return limit * 1e9
+
+
+def _real_entries(directory: Path, pattern: str, *, folders: bool) -> Iterator[os.DirEntry]:
+    """Matching files or folders of a directory, without symlinks and unreadable entries."""
+    try:
+        for entry in os.scandir(directory):
+            if re.fullmatch(pattern, entry.name):
+                if entry.is_dir(follow_symlinks=False) if folders else entry.is_file(follow_symlinks=False):
+                    yield entry
+    except OSError:
+        pass
+
+
+def _prune_compilation_cache(cache_dir: Path) -> None:
+    """Delete the least recently used entries of the default cache above the limit, once a day.
+
+    A folder chosen with ``DRBX_CACHE_DIR`` may hold files of others and is left
+    alone. JAX's own ``jax_compilation_cache_max_size`` rescans the directory at
+    every write, needs ``filelock`` and, before JAX 0.11.2, fails on entries it
+    wrote without a limit.
+    """
+    limit = _cache_limit_bytes(os.environ.get("DRBX_CACHE_MAX_GB"))
+    if limit == 0 or os.environ.get("DRBX_CACHE_DIR"):
+        return
+    stamp = cache_dir / ".pruned"
+    try:
+        if stamp.exists() and time.time() - stamp.stat().st_mtime < 86400:
+            return
+        stamp.touch()
+        root = cache_dir.parent.resolve()
+    except (OSError, RuntimeError):
+        return
+    entries = []
+    # The default location holds one folder per CPU count: count them together.
+    # Earlier versions wrote to jax_compilation_cache without a count.
+    stem = cache_dir.name.split("-cpu")[0]
+    count = "(-cpu[1-9][0-9]*)" + ("?" if stem == "jax_compilation_cache" else "")
+    for folder in _real_entries(root, re.escape(stem) + count, folders=True):
+        for entry in _real_entries(Path(folder.path), ".*-cache", folders=False):
+            with contextlib.suppress(OSError):
+                info = entry.stat(follow_symlinks=False)
+                size = info.st_blocks * 512 if hasattr(info, "st_blocks") else info.st_size
+                entries.append((max(info.st_atime, info.st_mtime), size, entry.path))
+    excess = sum(size for _, size, _ in entries) - limit
+    for _, size, path in sorted(entries):
+        if excess <= 0:
+            break
+        with contextlib.suppress(OSError, RuntimeError):
+            if root in Path(path).resolve().parents:
+                Path(path).unlink(missing_ok=True)  # Another process may have deleted it.
+                excess -= size
 
 
 def _trusted_directory(path: Path, *, private: bool = False) -> bool:
