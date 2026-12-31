@@ -115,7 +115,7 @@ magnetic (`<A j_par>/2`) and electron kinetic energies is the quadratic
 invariant of the cold model, and the manufactured source is built from the
 analytic fields with `jax.grad`.
 
-![Verification](media/electromagnetic_verification.png)
+![Verification](media/electromagnetic_verification.webp)
 
 `examples/electromagnetic/electromagnetic_verification.py` writes the figure:
 the relative right-hand-side difference to the electrostatic model against beta
@@ -123,7 +123,7 @@ the relative right-hand-side difference to the electrostatic model against beta
 0.55%) and the error of A_par and dw/dt against grid size (dw/dt converges at
 order 2.1; the A_par error is 3.0e-4, 1.6e-4, 9.6e-5, 4.2e-5 at N = 8, 12, 16, 24).
 
-![Alfven dispersion](media/alfven_dispersion.png)
+![Alfven dispersion](media/alfven_dispersion.webp)
 
 `examples/electromagnetic/alfven_dispersion.py` writes the figure: the shear-Alfven
 frequency against `1/sqrt(1 + k_perp^2 d_e^2)` and the drift-Alfven frequency
@@ -139,7 +139,7 @@ a short movie of the density, vorticity and A_par in one toroidal plane.
 The figure and movie use the two-pass density correction
 (`ampere_full_density = false`, `ampere_iterations = 2`).
 
-![Electromagnetic turbulence](media/electromagnetic_turbulence.png)
+![Electromagnetic turbulence](media/electromagnetic_turbulence.webp)
 
 ![Electromagnetic turbulence movie](media/electromagnetic_turbulence.gif)
 

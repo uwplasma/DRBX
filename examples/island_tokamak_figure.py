@@ -9,6 +9,11 @@ amplitudes, island width checked against W = 4 sqrt(eps / (m |iota'|))), ``evolu
 
 Writes ``output/island_tokamak/``; set ``OUT_DIR = Path("docs/media")`` to regenerate the
 documentation media (only from a production npz).
+
+There is no TOML deck for this tokamak case, and the data come from
+examples/island_tokamak_profiles.py. For a related open-field-line stellarator
+island-divertor example with different resonances, see
+examples/inputs/island_divertor.toml.
 """
 
 from __future__ import annotations
@@ -115,7 +120,7 @@ def fig_poincare():
                  "Poincare sections and the pendulum-model width",
                  fontweight="bold", fontsize=12)
     fig.tight_layout(rect=(0, 0, 1, 0.90))
-    fig.savefig(OUT_DIR / "island_tokamak_poincare.png", dpi=150)
+    fig.savefig(OUT_DIR / "island_tokamak_poincare.webp", dpi=150, pil_kwargs={"lossless": True, "method": 6})
     small = eps_scan <= 0.004
     rms = float(np.sqrt(np.mean((Wm[small] / Wp[small] - 1) ** 2)))
     print(f"poincare figure written; pendulum-regime rms dev {100*rms:.0f}%")
@@ -184,7 +189,7 @@ def fig_evolution(npz_path):
     fig.suptitle("Source-driven profile evolution across the internal island chain",
                  fontweight="bold", fontsize=12)
     fig.tight_layout(rect=(0, 0, 1, 0.91))
-    fig.savefig(OUT_DIR / "island_tokamak_evolution.png", dpi=150)
+    fig.savefig(OUT_DIR / "island_tokamak_evolution.webp", dpi=150, pil_kwargs={"lossless": True, "method": 6})
     print("evolution figure written")
 
     # the movie: zeta = 0 density cross-section over time
@@ -309,7 +314,7 @@ def fig_3d(npz_path, eps_run=0.03):
     fig.suptitle("The tokamak with an internal (2,1) island chain",
                  fontweight="bold", fontsize=12.5)
     fig.tight_layout(rect=(0, 0, 1, 0.94))
-    fig.savefig(OUT_DIR / "island_tokamak_3d.png", dpi=150)
+    fig.savefig(OUT_DIR / "island_tokamak_3d.webp", dpi=150, pil_kwargs={"lossless": True, "method": 6})
     print("3-D figure written")
 
 def fig_dashboard(npz_path, eps_run=0.03):
@@ -322,7 +327,7 @@ def fig_dashboard(npz_path, eps_run=0.03):
     Row 2, the standard flux-driven diagnostics (GBS / TOKAM3X practice):
     the evolving mean profile against the initial one with the island band
     marked, the evolving turbulent radial particle-flux profile, and the
-    time traces (fluctuation energy, sinks/source) with a time cursor.
+    time traces (fluctuation energy, sinks/source) with a moving time marker.
     """
     import json as _json
 
@@ -485,7 +490,7 @@ for name in FIGURES:
     if name != "poincare" and not NPZ_PATH.exists():
         print(f"[{name}] skipped: {NPZ_PATH} missing (run island_tokamak_profiles.py)")
         continue
-    print(f"[{name}] rendering into {OUT_DIR}/ ...", flush=True)
+    print(f"[{name}] rendering into {OUT_DIR}/ ...")
     {"poincare": lambda: fig_poincare(), "evolution": lambda: fig_evolution(NPZ_PATH),
      "3d": lambda: fig_3d(NPZ_PATH, EPS_RUN),
      "dashboard": lambda: fig_dashboard(NPZ_PATH, EPS_RUN)}[name]()

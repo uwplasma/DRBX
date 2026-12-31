@@ -44,7 +44,7 @@ low-order rational surface inside the tube; `elongation = 0.35` is a visibly
 non-circular but well-conditioned cross-section; `n_field_periods = 1` makes
 one full ellipse rotation per toroidal turn.
 
-![Rotating-ellipse FCI verification](media/rotating_ellipse_fci.png)
+![Rotating-ellipse FCI verification](media/rotating_ellipse_fci.webp)
 
 ## 2. Verifying the FCI operators before doing physics
 
@@ -166,11 +166,11 @@ rotating physical cross-sections. Completed runs are cached in
 `closed_frames.npz` / `open_frames.npz`, so re-rendering movies does not
 re-run the physics.
 
-![Closed field lines](media/stellarator_turbulence_closed.gif)
+![Closed field lines](media/stellarator_turbulence_closed.webp)
 
-![Open field lines (limiter SOL)](media/stellarator_turbulence_open.gif)
+![Open field lines (limiter SOL)](media/stellarator_turbulence_open.webp)
 
-![Closed vs open summary](media/stellarator_turbulence_summary.png)
+![Closed vs open summary](media/stellarator_turbulence_summary.webp)
 
 ```bash
 PYTHONPATH=src python examples/stellarator/stellarator_turbulence.py
@@ -184,7 +184,7 @@ PYTHONPATH=src python examples/stellarator/stellarator_turbulence.py
   stochastic SOL.
 - **3-D rendering**: [`examples/stellarator/stellarator_3d_render.py`](../examples/stellarator/stellarator_3d_render.py)
   draws the turbulence on the traced flux surfaces
-  (`media/stellarator_3d_turbulence.gif`).
+  (`media/stellarator_3d_turbulence.webp`).
 - **Differentiable flux tube**:
   [`examples/stellarator/fci_differentiable.py`](../examples/stellarator/fci_differentiable.py)
   and [Differentiable FCI Flux Tube](stellarator_fci_differentiable.md) take
