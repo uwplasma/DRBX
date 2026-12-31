@@ -423,7 +423,7 @@ that variable XLA threads already use the cores. Stepping across processes
 | `DRBX_HOST_DEVICE_COUNT` / `configure_jax_runtime(host_device_count=N)` | unset (XLA threads across cores) | Sets `--xla_force_host_platform_device_count=N` before JAX import for multi-core CPU `shard_map` stepping |
 | `DRBX_PRECISION` / `--precision` (`float64` \| `float32`) | `float64` | Selects runtime floating-point precision |
 | `DRBX_CACHE_DIR` / `DRBX_DISABLE_COMPILATION_CACHE` | user cache dir / enabled | Points persistent XLA compilation cache to fast shared scratch on clusters (or disables it) |
-| `DRBX_CACHE_MAX_GB` | `2` | Size limit of the compilation cache. The least recently used entries are deleted at startup, at most once a day. `0` removes the limit |
+| `DRBX_CACHE_MAX_GB` | `2` | Size limit on disk of the compilation cache in the default folder. The least recently used entries are deleted at startup, at most once a day. `0` removes the limit |
 | `DRBX_DISTRIBUTED=1` | off | Under `srun`/`mpirun` with several tasks, `drbx run` joins them through `jax.distributed` and the first task writes the outputs. Without it a step of N tasks runs N independent copies |
 | `XLA_PYTHON_CLIENT_PREALLOCATE=false` | JAX preallocates | Lets several processes share a GPU |
 
